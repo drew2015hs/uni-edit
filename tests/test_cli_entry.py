@@ -1,0 +1,169 @@
+from __future__ import annotations
+
+import json
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+UNI_EDIT = ROOT / "uni-edit"
+
+
+class CliEntryTests(unittest.TestCase):
+    def run_cli(self, *args: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [str(UNI_EDIT), *args],
+            cwd=cwd or ROOT,
+            capture_output=True,
+            text=True,
+        )
+
+    def test_cli_inspect_json_outputs_profile(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            path = root / "sample.txt"
+            path.write_text("hello\n", encoding="utf-8")
+
+            result = self.run_cli("inspect", str(path), "--json")
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            payload = json.loads(result.stdout)
+            self.assertEqual(payload["encoding"], "ascii")
+            self.assertEqual(payload["newline"], "lf")
+            self.assertIn("sha256", payload)
+
+    def test_cli_read_plain_stdout(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            path = root / "sample.txt"
+            path.write_bytes("你好\n".encode("gbk"))
+
+            result = self.run_cli("read", str(path))
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, "你好\n")
+
+    def test_cli_read_json_includes_text_and_profile(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            path = root / "sample.txt"
+            path.write_text("alpha\n", encoding="utf-8")
+
+            result = self.run_cli("read", str(path), "--json")
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            payload = json.loads(result.stdout)
+            self.assertEqual(payload["text"], "alpha\n")
+            self.assertEqual(payload["encoding"], "ascii")
+
+    def test_cli_replace_json_success(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            path = root / "sample.txt"
+            path.write_text("before\n", encoding="utf-8")
+
+            inspect_result = self.run_cli("inspect", str(path), "--json")
+            sha256 = json.loads(inspect_result.stdout)["sha256"]
+
+            result = self.run_cli(
+                "replace",
+                str(path),
+                "--old",
+                "before\n",
+                "--new",
+                "after\n",
+                "--expect-hash",
+                sha256,
+                "--json",
+            )
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            payload = json.loads(result.stdout)
+            self.assertTrue(payload["changed"])
+            self.assertEqual(path.read_text(encoding="utf-8"), "after\n")
+
+    def test_cli_replace_ambiguous_match_emits_error_json(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            path = root / "sample.txt"
+            path.write_text("dup\ndup\n", encoding="utf-8")
+
+            inspect_result = self.run_cli("inspect", str(path), "--json")
+            sha256 = json.loads(inspect_result.stdout)["sha256"]
+
+            result = self.run_cli(
+                "replace",
+                str(path),
+                "--old",
+                "dup\n",
+                "--new",
+                "x\n",
+                "--expect-hash",
+                sha256,
+                "--json",
+            )
+
+            self.assertEqual(result.returncode, 1)
+            payload = json.loads(result.stderr)
+            self.assertEqual(payload["error"], "ambiguous_match")
+
+    def test_cli_verify_failure_exit_code(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            config_path = root / ".uni-edit.toml"
+            config_path.write_text(
+                '[defaults]\nencoding = "utf-8-sig"\nnewline = "lf"\n',
+                encoding="utf-8",
+            )
+            path = root / "sample.txt"
+            path.write_text("hello\n", encoding="utf-8")
+
+            result = self.run_cli("verify", str(path), "--json", cwd=root)
+
+            self.assertEqual(result.returncode, 1, result.stdout)
+            payload = json.loads(result.stdout)
+            self.assertFalse(payload["ok"])
+
+    def test_cli_error_emits_json_on_stderr(self) -> None:
+        result = self.run_cli("verify", "--json")
+
+        self.assertEqual(result.returncode, 1)
+        payload = json.loads(result.stderr)
+        self.assertFalse(payload["ok"])
+        self.assertEqual(payload["error"], "invalid_arguments")
+
+    def test_cli_apply_from_spec(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            path = root / "sample.txt"
+            spec_path = root / "edit.json"
+            path.write_text("one\ntwo\n", encoding="utf-8")
+
+            inspect_result = self.run_cli("inspect", str(path), "--json")
+            sha256 = json.loads(inspect_result.stdout)["sha256"]
+            spec_path.write_text(
+                json.dumps(
+                    {
+                        "file": str(path),
+                        "expect_hash": sha256,
+                        "edits": [
+                            {
+                                "type": "replace",
+                                "old": "two\n",
+                                "new": "2\n",
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            result = self.run_cli("apply", str(spec_path), "--json")
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(path.read_text(encoding="utf-8"), "one\n2\n")
+
+
+if __name__ == "__main__":
+    unittest.main()

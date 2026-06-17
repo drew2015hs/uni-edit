@@ -319,6 +319,223 @@ class UniEditTests(unittest.TestCase):
             self.assertEqual(result["count"], 1)
             self.assertEqual(result["files"][0]["relative_path"], "sample.txt")
 
+    def test_inspect_utf16_le_with_bom(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            path = root / "utf16le.txt"
+            path.write_bytes(b"\xff\xfe" + "hello\r\n".encode("utf-16-le"))
+
+            profile = inspect_file(path)
+
+            self.assertEqual(profile.encoding, "utf-16-le")
+            self.assertEqual(profile.bom, "utf-16-le")
+            self.assertEqual(profile.newline, "crlf")
+
+    def test_inspect_utf16_be_without_bom(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            path = root / "utf16be.txt"
+            path.write_bytes("éééé".encode("utf-16-be"))
+
+            profile = inspect_file(path)
+
+            self.assertEqual(profile.encoding, "utf-16-be")
+            self.assertEqual(profile.bom, "none")
+            self.assertEqual(profile.encoding_source, "utf16-heuristic")
+
+    def test_replace_preserves_utf16_le_with_bom(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            path = root / "utf16le.txt"
+            original = "line1\r\nline2\r\n"
+            path.write_bytes(b"\xff\xfe" + original.encode("utf-16-le"))
+
+            read_before = read_file(path)
+            result = replace_in_file(
+                path,
+                old_text="line2\n",
+                new_text="changed\n",
+                expect_hash=read_before["sha256"],
+            )
+
+            updated_raw = path.read_bytes()
+            self.assertTrue(result["changed"])
+            self.assertTrue(updated_raw.startswith(b"\xff\xfe"))
+            self.assertEqual(
+                updated_raw[2:].decode("utf-16-le"),
+                "line1\r\nchanged\r\n",
+            )
+
+    def test_inspect_mixed_newlines(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            path = root / "mixed.txt"
+            path.write_bytes(b"first\r\nsecond\nthird\r\n")
+
+            profile = inspect_file(path)
+
+            self.assertEqual(profile.newline, "mixed")
+            self.assertEqual(profile.dominant_newline, "crlf")
+            self.assertTrue(profile.mixed_newlines)
+            self.assertEqual(profile.newline_counts["crlf"], 2)
+            self.assertEqual(profile.newline_counts["lf"], 1)
+
+    def test_replace_normalizes_inserted_text_to_dominant_newline(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            path = root / "mixed.txt"
+            path.write_bytes(b"alpha\r\nbeta\n")
+
+            read_before = read_file(path)
+            result = replace_in_file(
+                path,
+                old_text="beta\n",
+                new_text="gamma\n",
+                expect_hash=read_before["sha256"],
+            )
+
+            self.assertTrue(result["changed"])
+            self.assertEqual(path.read_bytes(), b"alpha\r\ngamma\r\n")
+
+    def test_verify_reports_mixed_newlines_when_rule_forces_lf(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            config_path = root / ".uni-edit.toml"
+            config_path.write_text(
+                "\n".join(
+                    [
+                        "[defaults]",
+                        'encoding = "utf-8"',
+                        'newline = "lf"',
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            path = root / "mixed.txt"
+            path.write_bytes(b"first\r\nsecond\n")
+
+            result = verify_file(path)
+
+            self.assertFalse(result["ok"])
+            self.assertTrue(
+                any("mixed" in issue for issue in result["issues"]),
+                result["issues"],
+            )
+
+    def test_replace_rejects_ambiguous_match_without_occurrence(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            path = root / "sample.txt"
+            path.write_text("dup\ndup\n", encoding="utf-8")
+            read_before = read_file(path)
+
+            with self.assertRaises(UniEditError) as context:
+                replace_in_file(
+                    path,
+                    old_text="dup\n",
+                    new_text="x\n",
+                    expect_hash=read_before["sha256"],
+                )
+
+            self.assertEqual(context.exception.code, "ambiguous_match")
+
+    def test_replace_with_occurrence_selects_correct_match(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            path = root / "sample.txt"
+            path.write_text("dup\ndup\n", encoding="utf-8")
+            read_before = read_file(path)
+
+            result = replace_in_file(
+                path,
+                old_text="dup\n",
+                new_text="second\n",
+                occurrence=2,
+                expect_hash=read_before["sha256"],
+            )
+
+            self.assertTrue(result["changed"])
+            self.assertEqual(path.read_text(encoding="utf-8"), "dup\nsecond\n")
+            self.assertEqual(result["match_count"], 2)
+
+    def test_read_returns_utf8_view_for_gbk(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            path = root / "legacy.txt"
+            path.write_bytes("中文内容\n".encode("gbk"))
+
+            payload = read_file(path)
+
+            self.assertEqual(payload["text"], "中文内容\n")
+            self.assertEqual(payload["encoding"], "gbk")
+
+    def test_replace_no_change_when_text_identical(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            path = root / "sample.txt"
+            original = b"same\n"
+            path.write_bytes(original)
+            read_before = read_file(path)
+
+            result = replace_in_file(
+                path,
+                old_text="same\n",
+                new_text="same\n",
+                expect_hash=read_before["sha256"],
+            )
+
+            self.assertFalse(result["changed"])
+            self.assertEqual(path.read_bytes(), original)
+            self.assertEqual(result["before_sha256"], result["after_sha256"])
+
+    def test_apply_spec_rejects_empty_edits(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            path = root / "sample.txt"
+            spec_path = root / "edit.json"
+            path.write_text("alpha\n", encoding="utf-8")
+            spec_path.write_text(
+                json.dumps({"file": str(path), "edits": []}),
+                encoding="utf-8",
+            )
+
+            with self.assertRaises(UniEditError) as context:
+                apply_spec(spec_path)
+
+            self.assertEqual(context.exception.code, "invalid_spec")
+
+    def test_replace_span_mismatch_raises(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            path = root / "sample.txt"
+            spec_path = root / "edit.json"
+            path.write_text("alpha\n", encoding="utf-8")
+            read_before = read_file(path)
+            spec_path.write_text(
+                json.dumps(
+                    {
+                        "file": str(path),
+                        "expect_hash": read_before["sha256"],
+                        "edits": [
+                            {
+                                "type": "replace_span",
+                                "start": 0,
+                                "end": 5,
+                                "old": "wrong",
+                                "new": "beta",
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            with self.assertRaises(UniEditError) as context:
+                apply_spec(spec_path)
+
+            self.assertEqual(context.exception.code, "span_mismatch")
+
 
 if __name__ == "__main__":
     unittest.main()
+
