@@ -1,0 +1,11 @@
+{
+  "name": "uni-edit",
+  "displayName": "uni-edit",
+  "description": "Byte-preserving editing policy and skills for mixed-encoding repositories",
+  "version": "0.1.0",
+  "author": {
+    "name": "Frank"
+  },
+  "skills": "./skills/",
+  "hooks": "./hooks/hooks-cursor.json"
+}

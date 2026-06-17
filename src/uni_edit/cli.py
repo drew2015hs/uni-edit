@@ -1,0 +1,185 @@
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+import sys
+
+from .core import (
+    UniEditError,
+    apply_spec,
+    inspect_file,
+    read_file,
+    replace_in_file,
+    verify_changed,
+    verify_file,
+)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    try:
+        if args.command == "inspect":
+            result = inspect_file(Path(args.file), config_path=_path_or_none(args.config))
+            emit(result.to_dict(), args.json, render_profile)
+            return 0
+
+        if args.command == "read":
+            result = read_file(Path(args.file), config_path=_path_or_none(args.config))
+            if args.json:
+                print(json.dumps(result, ensure_ascii=False, indent=2))
+            else:
+                sys.stdout.write(result["text"])
+            return 0
+
+        if args.command == "replace":
+            result = replace_in_file(
+                Path(args.file),
+                old_text=load_text_arg(args.old, args.old_file),
+                new_text=load_text_arg(args.new, args.new_file),
+                occurrence=args.occurrence,
+                expect_hash=args.expect_hash,
+                config_path=_path_or_none(args.config),
+            )
+            emit(result, args.json, render_write_result)
+            return 0
+
+        if args.command == "apply":
+            result = apply_spec(Path(args.spec), config_path=_path_or_none(args.config))
+            emit(result, args.json, render_write_result)
+            return 0
+
+        if args.command == "verify":
+            if args.changed:
+                start_path = Path(args.file) if args.file else Path.cwd()
+                result = verify_changed(start_path, config_path=_path_or_none(args.config))
+            else:
+                if not args.file:
+                    raise UniEditError("verify requires FILE unless --changed is used", code="invalid_arguments")
+                result = verify_file(Path(args.file), config_path=_path_or_none(args.config))
+            emit(result, args.json, render_verify_result)
+            return 0 if result["ok"] else 1
+    except UniEditError as error:
+        payload = {"ok": False, "error": error.code, "message": str(error)}
+        if getattr(args, "json", False):
+            print(json.dumps(payload, ensure_ascii=False, indent=2), file=sys.stderr)
+        else:
+            print(f"{error.code}: {error}", file=sys.stderr)
+        return 1
+
+    parser.error("unknown command")
+    return 2
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="uni-edit")
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    inspect_parser = subparsers.add_parser("inspect", help="Inspect file encoding and newline profile")
+    inspect_parser.add_argument("file")
+    inspect_parser.add_argument("--config")
+    inspect_parser.add_argument("--json", action="store_true")
+
+    read_parser = subparsers.add_parser("read", help="Read a file as UTF-8 text")
+    read_parser.add_argument("file")
+    read_parser.add_argument("--config")
+    read_parser.add_argument("--json", action="store_true")
+
+    replace_parser = subparsers.add_parser("replace", help="Replace one text fragment safely")
+    replace_parser.add_argument("file")
+    replace_parser.add_argument("--old")
+    replace_parser.add_argument("--old-file")
+    replace_parser.add_argument("--new")
+    replace_parser.add_argument("--new-file")
+    replace_parser.add_argument("--occurrence", type=int)
+    replace_parser.add_argument("--expect-hash")
+    replace_parser.add_argument("--config")
+    replace_parser.add_argument("--json", action="store_true")
+
+    apply_parser = subparsers.add_parser("apply", help="Apply a JSON edit spec")
+    apply_parser.add_argument("spec")
+    apply_parser.add_argument("--config")
+    apply_parser.add_argument("--json", action="store_true")
+
+    verify_parser = subparsers.add_parser("verify", help="Verify file profile against configured expectations")
+    verify_parser.add_argument("file", nargs="?")
+    verify_parser.add_argument("--changed", action="store_true", help="Verify changed Git files")
+    verify_parser.add_argument("--config")
+    verify_parser.add_argument("--json", action="store_true")
+
+    return parser
+
+
+def load_text_arg(direct_value: str | None, file_value: str | None) -> str:
+    if direct_value is not None and file_value is not None:
+        raise UniEditError("use either the literal value or --*-file, not both", code="invalid_arguments")
+    if file_value is not None:
+        return Path(file_value).read_text(encoding="utf-8")
+    if direct_value is None:
+        raise UniEditError("missing required text argument", code="invalid_arguments")
+    return direct_value
+
+
+def emit(payload: dict[str, object], as_json: bool, renderer) -> None:
+    if as_json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return
+    print(renderer(payload))
+
+
+def render_profile(payload: dict[str, object]) -> str:
+    counts = payload["newline_counts"]
+    return "\n".join(
+        [
+            f"path: {payload['path']}",
+            f"sha256: {payload['sha256']}",
+            f"encoding: {payload['encoding']} ({payload['encoding_source']})",
+            f"bom: {payload['bom']}",
+            f"newline: {payload['newline']}",
+            f"dominant_newline: {payload['dominant_newline']}",
+            f"mixed_newlines: {payload['mixed_newlines']}",
+            f"newline_counts: crlf={counts['crlf']} lf={counts['lf']} cr={counts['cr']}",
+            f"config_path: {payload['config_path']}",
+            f"matched_rule: {payload['matched_rule']}",
+        ]
+    )
+
+
+def render_write_result(payload: dict[str, object]) -> str:
+    profile = payload["profile"]
+    return "\n".join(
+        [
+            f"changed: {payload['changed']}",
+            f"before_sha256: {payload['before_sha256']}",
+            f"after_sha256: {payload['after_sha256']}",
+            f"match_count: {payload['match_count']}",
+            f"path: {profile['path']}",
+            f"encoding: {profile['encoding']}",
+            f"bom: {profile['bom']}",
+            f"newline: {profile['newline']}",
+        ]
+    )
+
+
+def render_verify_result(payload: dict[str, object]) -> str:
+    lines = [f"ok: {payload['ok']}"]
+    if "files" in payload:
+        lines.append(f"root: {payload['root']}")
+        lines.append(f"count: {payload['count']}")
+        for item in payload["files"]:
+            label = item.get("relative_path", item.get("path", "<unknown>"))
+            lines.append(f"file: {label} ok={item['ok']}")
+            for issue in item.get("issues", []):
+                lines.append(f"issue[{label}]: {issue}")
+        return "\n".join(lines)
+
+    for issue in payload["issues"]:
+        lines.append(f"issue: {issue}")
+    lines.append(f"path: {payload['profile']['path']}")
+    return "\n".join(lines)
+
+
+def _path_or_none(value: str | None) -> Path | None:
+    return Path(value).resolve() if value else None

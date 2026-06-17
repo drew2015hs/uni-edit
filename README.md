@@ -1,0 +1,134 @@
+# uni-edit
+
+`uni-edit` is a byte-preserving editing tool for AI agents working in repositories that mix encodings, BOMs, and line endings.
+
+It exists to stop this failure mode:
+
+1. the agent changes one line,
+2. its native edit tool rewrites the whole file,
+3. the save path silently changes `gbk` to `utf-8`, drops BOMs, or normalizes `CRLF` to `LF`.
+
+`uni-edit` separates those concerns:
+
+- agents see a UTF-8 text view,
+- the tool keeps the file's original byte profile,
+- writeback happens through one controlled CLI.
+
+## What is in this repo
+
+- `src/uni_edit/`: Python implementation
+- `uni-edit`: local runner so agents can call `./uni-edit ...` without installation
+- `skills/using-uni-edit/`: behavior contract for skill-aware agents
+- `hooks/`: session-start hook for Claude-style plugin systems
+- `.opencode/plugins/uni-edit.js`: OpenCode adapter
+- `docs/architecture.md`: design document
+- `docs/implementation-plan.md`: phased plan
+
+## Quick start
+
+Run locally from the repository:
+
+```bash
+./uni-edit inspect path/to/file --json
+./uni-edit read path/to/file --json
+./uni-edit replace path/to/file --old-file /tmp/old.txt --new-file /tmp/new.txt --expect-hash SHA256 --json
+./uni-edit verify path/to/file --json
+./uni-edit verify --changed --json
+```
+
+Or install it as a CLI:
+
+```bash
+python3 -m pip install -e .
+uni-edit inspect path/to/file --json
+```
+
+## Commands
+
+### `inspect`
+
+Returns the current file profile:
+
+- sha256
+- encoding and encoding candidates
+- BOM
+- newline distribution
+- text-like and ambiguous-encoding flags
+- config path and matched rule
+
+### `read`
+
+Returns a UTF-8 text view of the file. With `--json`, includes the file profile and hash.
+
+### `replace`
+
+Safely replaces one text fragment. By default it fails if the target matches more than once.
+
+### `apply`
+
+Applies a structured JSON edit spec. Supported edit types are `replace`, `insert_before`, `insert_after`, `replace_span`, and `replace_bytes`:
+
+```json
+{
+  "file": "legacy/sample.txt",
+  "expect_hash": "sha256-here",
+  "edits": [
+    {
+      "type": "replace",
+      "old": "before\n",
+      "new": "after\n",
+      "occurrence": 1
+    },
+    {
+      "type": "insert_after",
+      "anchor": "after\n",
+      "text": "inserted\n"
+    }
+  ]
+}
+```
+
+### `verify`
+
+Checks whether the current file still round-trips cleanly and still matches configured expectations. `verify --changed` checks changed Git files plus untracked files.
+
+## Configuration
+
+The default config file is `.uni-edit.toml`.
+
+Example:
+
+```toml
+[defaults]
+encoding = "auto"
+newline = "preserve"
+
+[[rules]]
+glob = "legacy/**/*.cpp"
+encoding = "gbk"
+newline = "crlf"
+```
+
+## Agent integration
+
+This repository includes multiple integration layers:
+
+- `AGENTS.md`: generic repository policy for Codex and other repo-aware agents
+- `CLAUDE.md`: Claude Code repository policy
+- `GEMINI.md`: Gemini extension bootstrap
+- `.codex/INSTALL.md`: Codex skill install notes
+- `.opencode/INSTALL.md`: OpenCode plugin install notes
+- `.claude-plugin/` and `.cursor-plugin/`: plugin metadata
+
+## Current scope
+
+The current implementation supports:
+
+- `ascii`
+- `utf-8`
+- `utf-8` with BOM
+- `utf-16-le`
+- `utf-16-be`
+- `gbk`
+
+It also supports `utf-8-sig` configuration, ambiguity reporting for UTF-8/GBK candidates, structured insertion/span edits, byte-span replacement, permission-preserving atomic writes, and `verify --changed`. It does not yet implement AST-aware edits or an MCP server.

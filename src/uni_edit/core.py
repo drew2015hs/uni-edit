@@ -1,0 +1,865 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+import hashlib
+import json
+import os
+import subprocess
+import tempfile
+
+from .config import Config, ConfigError, Rule, discover_config
+
+
+BOM_BYTES = {
+    "none": b"",
+    "utf-8": b"\xef\xbb\xbf",
+    "utf-16-le": b"\xff\xfe",
+    "utf-16-be": b"\xfe\xff",
+}
+
+SUPPORTED_ENCODINGS = {
+    "ascii",
+    "utf-8",
+    "utf-16-le",
+    "utf-16-be",
+    "gbk",
+}
+
+SUPPORTED_CONFIG_ENCODINGS = SUPPORTED_ENCODINGS | {"auto", "utf-8-sig"}
+
+NEWLINE_CHARS = {
+    "lf": "\n",
+    "crlf": "\r\n",
+    "cr": "\r",
+    "none": "\n",
+}
+
+
+class UniEditError(RuntimeError):
+    def __init__(self, message: str, code: str = "uni_edit_error") -> None:
+        super().__init__(message)
+        self.code = code
+
+
+@dataclass(slots=True)
+class FileProfile:
+    path: str
+    sha256: str
+    size: int
+    encoding: str
+    encoding_source: str
+    bom: str
+    newline: str
+    dominant_newline: str
+    mixed_newlines: bool
+    newline_counts: dict[str, int]
+    text_like: bool
+    config_path: str | None
+    matched_rule: str
+    encoding_candidates: list[str]
+    ambiguous_encoding: bool
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "path": self.path,
+            "sha256": self.sha256,
+            "size": self.size,
+            "encoding": self.encoding,
+            "encoding_source": self.encoding_source,
+            "bom": self.bom,
+            "newline": self.newline,
+            "dominant_newline": self.dominant_newline,
+            "mixed_newlines": self.mixed_newlines,
+            "newline_counts": self.newline_counts,
+            "text_like": self.text_like,
+            "config_path": self.config_path,
+            "matched_rule": self.matched_rule,
+            "encoding_candidates": self.encoding_candidates,
+            "ambiguous_encoding": self.ambiguous_encoding,
+        }
+
+
+@dataclass(slots=True)
+class LoadedFile:
+    path: Path
+    raw: bytes
+    text: str
+    profile: FileProfile
+    config: Config
+    rule: Rule
+
+
+def inspect_file(file_path: Path, config_path: Path | None = None) -> FileProfile:
+    loaded = load_file(file_path, config_path=config_path)
+    return loaded.profile
+
+
+def read_file(file_path: Path, config_path: Path | None = None) -> dict[str, object]:
+    loaded = load_file(file_path, config_path=config_path)
+    data = loaded.profile.to_dict()
+    data["text"] = loaded.text
+    return data
+
+
+def replace_in_file(
+    file_path: Path,
+    old_text: str,
+    new_text: str,
+    occurrence: int | None = None,
+    expect_hash: str | None = None,
+    config_path: Path | None = None,
+) -> dict[str, object]:
+    loaded = load_file(file_path, config_path=config_path)
+    check_expected_hash(loaded, expect_hash, file_path)
+    ensure_write_safe(loaded)
+
+    target_newline = resolve_write_newline(loaded.rule.newline, loaded.profile.dominant_newline)
+    updated_text, match_count, used_old = apply_replace(
+        loaded.text,
+        old_text,
+        new_text,
+        target_newline=target_newline,
+        occurrence=occurrence,
+    )
+    return finalize_write(loaded, updated_text, match_count=match_count, used_old=used_old)
+
+
+def apply_spec(spec_path: Path, config_path: Path | None = None) -> dict[str, object]:
+    spec_file = spec_path.resolve()
+    try:
+        with spec_file.open("r", encoding="utf-8") as handle:
+            spec = json.load(handle)
+    except json.JSONDecodeError as error:
+        raise UniEditError(f"invalid JSON in apply spec: {error}", code="invalid_spec") from error
+    except OSError as error:
+        raise UniEditError(f"cannot read apply spec {spec_file}: {error}", code="invalid_spec") from error
+
+    if not isinstance(spec, dict):
+        raise UniEditError("apply spec must be a JSON object", code="invalid_spec")
+
+    file_field = spec.get("file")
+    if not isinstance(file_field, str) or not file_field.strip():
+        raise UniEditError("apply spec requires a non-empty 'file' field", code="invalid_spec")
+
+    file_path = Path(file_field)
+    if not file_path.is_absolute():
+        file_path = (Path.cwd() / file_path).resolve()
+
+    loaded = load_file(file_path, config_path=config_path)
+    check_expected_hash(loaded, spec.get("expect_hash"), file_path)
+    ensure_write_safe(loaded)
+
+    edits = spec.get("edits")
+    if not isinstance(edits, list) or not edits:
+        raise UniEditError("apply spec requires a non-empty 'edits' array", code="invalid_spec")
+
+    target_newline = resolve_write_newline(loaded.rule.newline, loaded.profile.dominant_newline)
+    write_bom = resolve_write_bom(loaded.rule.encoding, loaded.profile.bom)
+    text = loaded.text
+    total_matches = 0
+    last_used_old = ""
+    for index, edit in enumerate(edits, start=1):
+        if not isinstance(edit, dict):
+            raise UniEditError(f"edit #{index} must be an object", code="invalid_spec")
+        text, match_count, used_old = apply_structured_edit(
+            text,
+            edit,
+            index=index,
+            target_newline=target_newline,
+            encoding=loaded.profile.encoding,
+            bom=write_bom,
+        )
+        total_matches += match_count
+        last_used_old = used_old
+
+    return finalize_write(loaded, text, match_count=total_matches, used_old=last_used_old)
+
+
+def verify_file(file_path: Path, config_path: Path | None = None) -> dict[str, object]:
+    loaded = load_file(file_path, config_path=config_path)
+    write_bom = resolve_write_bom(loaded.rule.encoding, loaded.profile.bom)
+    expected_bytes = encode_text(loaded.text, loaded.profile.encoding, write_bom)
+    issues: list[str] = []
+
+    if expected_bytes != loaded.raw:
+        issues.append("decode/encode roundtrip changed bytes")
+
+    if not loaded.profile.text_like:
+        issues.append("file contains binary or control characters")
+
+    if loaded.profile.ambiguous_encoding and loaded.rule.encoding == "auto":
+        candidates = ", ".join(loaded.profile.encoding_candidates)
+        issues.append(f"ambiguous encoding candidates ({candidates}); add a config rule")
+
+    issues.extend(encoding_rule_issues(loaded.rule.encoding, loaded.profile))
+
+    if loaded.rule.newline != "preserve" and loaded.profile.newline != "none":
+        expected_newline = validate_newline(loaded.rule.newline)
+        actual = loaded.profile.dominant_newline
+        if loaded.profile.newline == "mixed":
+            issues.append(
+                f"expected newline {expected_newline}, got mixed (dominant {actual})"
+            )
+        elif actual != expected_newline:
+            issues.append(f"expected newline {expected_newline}, got {actual}")
+
+    return {
+        "ok": not issues,
+        "issues": issues,
+        "profile": loaded.profile.to_dict(),
+    }
+
+
+def verify_changed(start_path: Path | None = None, config_path: Path | None = None) -> dict[str, object]:
+    root = find_git_root(start_path or Path.cwd())
+    changed_paths = collect_git_changed_files(root)
+    files: list[dict[str, object]] = []
+
+    for relative in changed_paths:
+        path = (root / relative).resolve()
+        if not path.is_file():
+            continue
+        try:
+            result = verify_file(path, config_path=config_path)
+        except UniEditError as error:
+            result = {
+                "ok": False,
+                "issues": [str(error)],
+                "error": error.code,
+                "profile": {"path": str(path)},
+            }
+        result["path"] = str(path)
+        result["relative_path"] = relative
+        files.append(result)
+
+    return {
+        "ok": all(bool(item["ok"]) for item in files),
+        "root": str(root),
+        "count": len(files),
+        "files": files,
+    }
+
+
+def load_file(file_path: Path, config_path: Path | None = None) -> LoadedFile:
+    path = file_path.resolve()
+    if not path.is_file():
+        raise UniEditError(f"file not found: {path}", code="file_not_found")
+
+    try:
+        config = discover_config(path, explicit_path=config_path)
+    except ConfigError as error:
+        raise UniEditError(str(error), code="invalid_config") from error
+    rule = config.resolve_for(path)
+
+    raw = path.read_bytes()
+    encoding, bom, source, candidates = detect_encoding(raw, rule.encoding)
+    if encoding not in SUPPORTED_ENCODINGS:
+        raise UniEditError(f"unsupported encoding: {encoding}", code="unsupported_encoding")
+
+    text = decode_text(raw, encoding, bom)
+    newline, dominant_newline, mixed_newlines, newline_counts = analyze_newlines(text)
+    profile = FileProfile(
+        path=str(path),
+        sha256=sha256_hex(raw),
+        size=len(raw),
+        encoding=encoding,
+        encoding_source=source,
+        bom=bom,
+        newline=newline,
+        dominant_newline=dominant_newline,
+        mixed_newlines=mixed_newlines,
+        newline_counts=newline_counts,
+        text_like=looks_text_like(text),
+        config_path=str(config.config_path) if config.config_path else None,
+        matched_rule=rule.glob,
+        encoding_candidates=candidates,
+        ambiguous_encoding=len(candidates) > 1 and source in {"utf-8", "gbk"},
+    )
+    return LoadedFile(path=path, raw=raw, text=text, profile=profile, config=config, rule=rule)
+
+
+def detect_encoding(raw: bytes, forced_encoding: str) -> tuple[str, str, str, list[str]]:
+    normalized_forced = normalize_encoding_name(forced_encoding)
+    if normalized_forced != "auto":
+        encoding, bom = detect_forced_encoding(raw, normalized_forced)
+        return encoding, bom, "config", [encoding]
+
+    bom_encoding = detect_bom(raw)
+    if bom_encoding:
+        return bom_encoding, bom_encoding, "bom", [bom_encoding]
+
+    if is_ascii(raw):
+        return "ascii", "none", "ascii", ["ascii", "utf-8", "gbk"]
+
+    utf16_guess = detect_utf16_without_bom(raw)
+    if utf16_guess:
+        return utf16_guess, "none", "utf16-heuristic", [utf16_guess]
+
+    candidates: list[str] = []
+    if can_decode(raw, "utf-8"):
+        candidates.append("utf-8")
+    if can_decode(raw, "gbk"):
+        candidates.append("gbk")
+
+    if "utf-8" in candidates:
+        return "utf-8", "none", "utf-8", candidates
+    if "gbk" in candidates:
+        return "gbk", "none", "gbk", candidates
+
+    raise UniEditError("unable to detect a supported text encoding", code="encoding_detection_failed")
+
+
+def detect_forced_encoding(raw: bytes, normalized: str) -> tuple[str, str]:
+    if normalized == "utf-8-sig":
+        bom = "utf-8" if raw.startswith(BOM_BYTES["utf-8"]) else "none"
+        return "utf-8", bom
+    if normalized not in SUPPORTED_ENCODINGS:
+        raise UniEditError(f"unsupported configured encoding: {normalized}", code="unsupported_encoding")
+
+    bom = "none"
+    if normalized in {"utf-16-le", "utf-16-be"}:
+        prefix = BOM_BYTES[normalized]
+        if raw.startswith(prefix):
+            bom = normalized
+    elif normalized == "utf-8" and raw.startswith(BOM_BYTES["utf-8"]):
+        bom = "utf-8"
+    return normalized, bom
+
+
+def normalize_encoding_name(value: str) -> str:
+    normalized = value.strip().lower().replace("_", "-")
+    aliases = {
+        "utf8": "utf-8",
+        "utf8-sig": "utf-8-sig",
+        "utf-8-bom": "utf-8-sig",
+        "utf16-le": "utf-16-le",
+        "utf16-be": "utf-16-be",
+        "cp936": "gbk",
+    }
+    normalized = aliases.get(normalized, normalized)
+    if normalized not in SUPPORTED_CONFIG_ENCODINGS:
+        raise UniEditError(f"unsupported configured encoding: {value}", code="unsupported_encoding")
+    return normalized
+
+
+def detect_bom(raw: bytes) -> str | None:
+    if raw.startswith(BOM_BYTES["utf-8"]):
+        return "utf-8"
+    if raw.startswith(BOM_BYTES["utf-16-le"]):
+        return "utf-16-le"
+    if raw.startswith(BOM_BYTES["utf-16-be"]):
+        return "utf-16-be"
+    return None
+
+
+def detect_utf16_without_bom(raw: bytes) -> str | None:
+    if len(raw) < 4 or len(raw) % 2 != 0:
+        return None
+
+    even_nuls = sum(1 for index in range(0, len(raw), 2) if raw[index] == 0)
+    odd_nuls = sum(1 for index in range(1, len(raw), 2) if raw[index] == 0)
+    pairs = len(raw) // 2
+    even_ratio = even_nuls / pairs
+    odd_ratio = odd_nuls / pairs
+
+    if odd_ratio >= 0.3 and even_ratio <= 0.1 and can_decode(raw, "utf-16-le"):
+        return "utf-16-le"
+    if even_ratio >= 0.3 and odd_ratio <= 0.1 and can_decode(raw, "utf-16-be"):
+        return "utf-16-be"
+    return None
+
+
+def decode_text(raw: bytes, encoding: str, bom: str) -> str:
+    prefix = BOM_BYTES[bom]
+    body = raw[len(prefix):] if prefix and raw.startswith(prefix) else raw
+    try:
+        return body.decode(encoding)
+    except UnicodeDecodeError as error:
+        raise UniEditError(f"cannot decode file as {encoding}: {error}", code="decode_failed") from error
+
+
+def encode_text(text: str, encoding: str, bom: str) -> bytes:
+    return BOM_BYTES[bom] + encode_text_fragment(text, encoding)
+
+
+def encode_text_fragment(text: str, encoding: str) -> bytes:
+    try:
+        return text.encode(encoding)
+    except UnicodeEncodeError as error:
+        raise UniEditError(f"cannot encode text as {encoding}: {error}", code="encode_failed") from error
+
+
+def analyze_newlines(text: str) -> tuple[str, str, bool, dict[str, int]]:
+    crlf_count = text.count("\r\n")
+    remainder = text.replace("\r\n", "")
+    lf_count = remainder.count("\n")
+    cr_count = remainder.count("\r")
+    counts = {"crlf": crlf_count, "lf": lf_count, "cr": cr_count}
+    active = [style for style, count in counts.items() if count > 0]
+
+    if not active:
+        return "none", "none", False, counts
+    if len(active) == 1:
+        style = active[0]
+        return style, style, False, counts
+
+    dominant = max(("crlf", "lf", "cr"), key=lambda item: counts[item])
+    return "mixed", dominant, True, counts
+
+
+def apply_structured_edit(
+    haystack: str,
+    edit: dict[str, object],
+    *,
+    index: int,
+    target_newline: str,
+    encoding: str,
+    bom: str,
+) -> tuple[str, int, str]:
+    edit_type_value = edit.get("type", "replace")
+    if not isinstance(edit_type_value, str) or not edit_type_value.strip():
+        raise UniEditError(f"edit #{index} type must be a non-empty string", code="invalid_spec")
+    edit_type = edit_type_value.strip()
+    occurrence = _optional_occurrence(edit, index)
+
+    if edit_type == "replace":
+        old_text = _require_string_any(edit, ("old", "target", "anchor"), index)
+        new_text = _require_string_any(edit, ("new", "replacement", "text"), index)
+        return apply_replace(haystack, old_text, new_text, target_newline, occurrence)
+
+    if edit_type in {"insert_before", "insert_after"}:
+        anchor_text = _require_string_any(edit, ("anchor", "target", "old"), index)
+        insert_text = _require_string_any(edit, ("text", "new", "insert"), index)
+        return apply_insert(
+            haystack,
+            anchor_text,
+            insert_text,
+            before=edit_type == "insert_before",
+            target_newline=target_newline,
+            occurrence=occurrence,
+        )
+
+    if edit_type == "replace_span":
+        start = _require_int_any(edit, ("start", "start_char", "start_offset"), index)
+        end = _require_int_any(edit, ("end", "end_char", "end_offset"), index)
+        new_text = _require_string_any(edit, ("new", "replacement", "text"), index)
+        expected_old = _optional_string_any(edit, ("old", "expected_old"), index)
+        return apply_replace_span(
+            haystack,
+            start=start,
+            end=end,
+            new_text=new_text,
+            expected_old=expected_old,
+            target_newline=target_newline,
+        )
+
+    if edit_type in {"replace_bytes", "replace_byte_span"}:
+        start = _require_int_any(edit, ("start_byte", "byte_start", "start"), index)
+        end = _require_int_any(edit, ("end_byte", "byte_end", "end"), index)
+        new_text = _require_string_any(edit, ("new", "replacement", "text"), index)
+        expected_old = _optional_string_any(edit, ("old", "expected_old"), index)
+        expected_old_hex = _optional_string_any(edit, ("old_hex", "expected_old_hex"), index)
+        return apply_replace_bytes(
+            haystack,
+            start=start,
+            end=end,
+            new_text=new_text,
+            expected_old=expected_old,
+            expected_old_hex=expected_old_hex,
+            target_newline=target_newline,
+            encoding=encoding,
+            bom=bom,
+        )
+
+    raise UniEditError(f"unsupported edit type: {edit_type}", code="unsupported_edit")
+
+
+def apply_replace(
+    haystack: str,
+    old_text: str,
+    new_text: str,
+    target_newline: str,
+    occurrence: int | None,
+) -> tuple[str, int, str]:
+    matches, active_old = find_matching_text(haystack, old_text, target_newline, "old text")
+    occurrence = resolve_occurrence(matches, occurrence)
+    position = matches[occurrence - 1]
+    normalized_new = normalize_newlines(new_text, target_newline)
+    updated = haystack[:position] + normalized_new + haystack[position + len(active_old):]
+    return updated, len(matches), active_old
+
+
+def apply_insert(
+    haystack: str,
+    anchor_text: str,
+    insert_text: str,
+    *,
+    before: bool,
+    target_newline: str,
+    occurrence: int | None,
+) -> tuple[str, int, str]:
+    matches, active_anchor = find_matching_text(haystack, anchor_text, target_newline, "anchor text")
+    occurrence = resolve_occurrence(matches, occurrence)
+    anchor_position = matches[occurrence - 1]
+    position = anchor_position if before else anchor_position + len(active_anchor)
+    normalized_insert = normalize_newlines(insert_text, target_newline)
+    updated = haystack[:position] + normalized_insert + haystack[position:]
+    return updated, len(matches), active_anchor
+
+
+def apply_replace_span(
+    haystack: str,
+    *,
+    start: int,
+    end: int,
+    new_text: str,
+    expected_old: str | None,
+    target_newline: str,
+) -> tuple[str, int, str]:
+    validate_span(start, end, len(haystack), "character")
+    actual_old = haystack[start:end]
+    if expected_old is not None:
+        normalized_expected = normalize_newlines(expected_old, target_newline)
+        if actual_old not in {expected_old, normalized_expected}:
+            raise UniEditError("replace_span expected old text did not match", code="span_mismatch")
+    normalized_new = normalize_newlines(new_text, target_newline)
+    updated = haystack[:start] + normalized_new + haystack[end:]
+    return updated, 1, actual_old
+
+
+def apply_replace_bytes(
+    haystack: str,
+    *,
+    start: int,
+    end: int,
+    new_text: str,
+    expected_old: str | None,
+    expected_old_hex: str | None,
+    target_newline: str,
+    encoding: str,
+    bom: str,
+) -> tuple[str, int, str]:
+    current_raw = encode_text(haystack, encoding, bom)
+    validate_span(start, end, len(current_raw), "byte")
+    actual_old = current_raw[start:end]
+
+    if expected_old is not None:
+        expected_text_bytes = encode_text_fragment(normalize_newlines(expected_old, target_newline), encoding)
+        if actual_old != expected_text_bytes:
+            raise UniEditError("replace_bytes expected old text did not match", code="span_mismatch")
+    if expected_old_hex is not None:
+        try:
+            expected_bytes = bytes.fromhex(expected_old_hex)
+        except ValueError as error:
+            raise UniEditError("replace_bytes expected hex is invalid", code="invalid_spec") from error
+        if actual_old != expected_bytes:
+            raise UniEditError("replace_bytes expected old bytes did not match", code="span_mismatch")
+
+    replacement_bytes = encode_text_fragment(normalize_newlines(new_text, target_newline), encoding)
+    updated_raw = current_raw[:start] + replacement_bytes + current_raw[end:]
+    updated_text = decode_text(updated_raw, encoding, bom)
+    return updated_text, 1, actual_old.hex()
+
+
+def find_matching_text(
+    haystack: str,
+    text: str,
+    target_newline: str,
+    label: str,
+) -> tuple[list[int], str]:
+    if not text:
+        raise UniEditError(f"{label} must not be empty", code="invalid_edit")
+
+    exact_matches = find_occurrences(haystack, text)
+    if exact_matches:
+        return exact_matches, text
+
+    normalized_text = normalize_newlines(text, target_newline)
+    matches = find_occurrences(haystack, normalized_text)
+    if matches:
+        return matches, normalized_text
+
+    raise UniEditError("target text not found", code="target_not_found")
+
+
+def resolve_occurrence(matches: list[int], occurrence: int | None) -> int:
+    if occurrence is None:
+        if len(matches) != 1:
+            raise UniEditError(
+                f"target text matched {len(matches)} times; specify occurrence",
+                code="ambiguous_match",
+            )
+        return 1
+
+    if occurrence < 1 or occurrence > len(matches):
+        raise UniEditError(
+            f"occurrence {occurrence} out of range; only {len(matches)} matches found",
+            code="occurrence_out_of_range",
+        )
+    return occurrence
+
+
+def find_occurrences(haystack: str, needle: str) -> list[int]:
+    positions: list[int] = []
+    start = 0
+    while True:
+        index = haystack.find(needle, start)
+        if index == -1:
+            return positions
+        positions.append(index)
+        start = index + len(needle)
+
+
+def normalize_newlines(text: str, newline_style: str) -> str:
+    canonical = text.replace("\r\n", "\n").replace("\r", "\n")
+    target = NEWLINE_CHARS[newline_style]
+    if target == "\n":
+        return canonical
+    return canonical.replace("\n", target)
+
+
+def resolve_write_newline(rule_newline: str, dominant_newline: str) -> str:
+    if rule_newline != "preserve":
+        return validate_newline(rule_newline)
+
+    if dominant_newline == "none":
+        return "lf"
+    return validate_newline(dominant_newline)
+
+
+def resolve_write_bom(rule_encoding: str, current_bom: str) -> str:
+    normalized = normalize_encoding_name(rule_encoding)
+    if normalized == "utf-8-sig":
+        return "utf-8"
+    return current_bom
+
+
+def validate_newline(newline_style: str) -> str:
+    if newline_style not in {"lf", "crlf", "cr"}:
+        raise UniEditError(f"unsupported newline style: {newline_style}", code="invalid_config")
+    return newline_style
+
+
+def validate_span(start: int, end: int, limit: int, label: str) -> None:
+    if start < 0 or end < start or end > limit:
+        raise UniEditError(
+            f"invalid {label} span {start}:{end}; valid range is 0:{limit}",
+            code="span_out_of_range",
+        )
+
+
+def encoding_rule_issues(rule_encoding: str, profile: FileProfile) -> list[str]:
+    expected = normalize_encoding_name(rule_encoding)
+    if expected == "auto":
+        return []
+    if expected == "utf-8-sig":
+        issues: list[str] = []
+        if profile.encoding not in {"ascii", "utf-8"}:
+            issues.append(f"expected encoding utf-8-sig, got {profile.encoding}")
+        if profile.bom != "utf-8":
+            issues.append(f"expected BOM utf-8, got {profile.bom}")
+        return issues
+    if expected == "utf-8" and profile.encoding in {"ascii", "utf-8"}:
+        return []
+    if expected == "gbk" and profile.encoding in {"ascii", "gbk"}:
+        return []
+    if profile.encoding != expected:
+        return [f"expected encoding {expected}, got {profile.encoding}"]
+    return []
+
+
+def ensure_write_safe(loaded: LoadedFile) -> None:
+    if loaded.profile.ambiguous_encoding and loaded.rule.encoding == "auto":
+        candidates = ", ".join(loaded.profile.encoding_candidates)
+        raise UniEditError(
+            f"ambiguous encoding candidates ({candidates}); add a config rule before writing",
+            code="ambiguous_encoding",
+        )
+
+
+def check_expected_hash(loaded: LoadedFile, expect_hash: object, file_path: Path) -> None:
+    if expect_hash is None:
+        return
+    if not isinstance(expect_hash, str) or not expect_hash:
+        raise UniEditError("expect_hash must be a non-empty string", code="invalid_arguments")
+    if loaded.profile.sha256 != expect_hash:
+        raise UniEditError(
+            f"hash mismatch for {file_path}: expected {expect_hash}, got {loaded.profile.sha256}",
+            code="hash_mismatch",
+        )
+
+
+def can_decode(raw: bytes, encoding: str) -> bool:
+    try:
+        raw.decode(encoding)
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
+def is_ascii(raw: bytes) -> bool:
+    try:
+        raw.decode("ascii")
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
+def looks_text_like(text: str) -> bool:
+    if not text:
+        return True
+    allowed_controls = {"\t", "\n", "\r", "\f"}
+    bad_count = 0
+    for char in text:
+        code_point = ord(char)
+        if char in allowed_controls:
+            continue
+        if code_point < 32 or code_point == 127:
+            bad_count += 1
+    return bad_count == 0 or bad_count / len(text) <= 0.01
+
+
+def finalize_write(
+    loaded: LoadedFile,
+    updated_text: str,
+    match_count: int,
+    used_old: str,
+) -> dict[str, object]:
+    write_bom = resolve_write_bom(loaded.rule.encoding, loaded.profile.bom)
+    output_bytes = encode_text(updated_text, loaded.profile.encoding, write_bom)
+    changed = output_bytes != loaded.raw
+    before_hash = loaded.profile.sha256
+
+    if changed:
+        write_atomic(loaded.path, output_bytes)
+
+    refreshed = load_file(loaded.path, config_path=loaded.config.config_path)
+    return {
+        "changed": changed,
+        "before_sha256": before_hash,
+        "after_sha256": refreshed.profile.sha256,
+        "match_count": match_count,
+        "matched_text": used_old,
+        "profile": refreshed.profile.to_dict(),
+    }
+
+
+def write_atomic(path: Path, data: bytes) -> None:
+    original_stat = path.stat()
+    fd, temp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    temp_path = Path(temp_name)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(temp_path, original_stat.st_mode & 0o7777)
+        os.replace(temp_path, path)
+    finally:
+        if temp_path.exists():
+            temp_path.unlink()
+
+
+def find_git_root(start_path: Path) -> Path:
+    start = start_path.resolve()
+    if start.is_file():
+        start = start.parent
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(start), "rev-parse", "--show-toplevel"],
+            check=False,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+    except FileNotFoundError as error:
+        raise UniEditError("git executable not found", code="git_not_found") from error
+
+    if result.returncode != 0:
+        detail = result.stderr.strip() or str(start)
+        raise UniEditError(f"not inside a git repository: {detail}", code="not_git_repository")
+    return Path(result.stdout.strip()).resolve()
+
+
+def collect_git_changed_files(root: Path) -> list[str]:
+    seen: set[str] = set()
+    ordered: list[str] = []
+    commands = [
+        ["diff", "--name-only", "--diff-filter=ACMRTUXB"],
+        ["diff", "--cached", "--name-only", "--diff-filter=ACMRTUXB"],
+        ["ls-files", "--others", "--exclude-standard"],
+    ]
+    for args in commands:
+        for relative in run_git_lines(root, args):
+            if relative and relative not in seen:
+                seen.add(relative)
+                ordered.append(relative)
+    return ordered
+
+
+def run_git_lines(root: Path, args: list[str]) -> list[str]:
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(root), *args],
+            check=False,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+    except FileNotFoundError as error:
+        raise UniEditError("git executable not found", code="git_not_found") from error
+
+    if result.returncode != 0:
+        detail = result.stderr.strip() or "git command failed"
+        raise UniEditError(detail, code="git_failed")
+    return [line.strip() for line in result.stdout.splitlines() if line.strip()]
+
+
+def sha256_hex(raw: bytes) -> str:
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _require_string(payload: dict[str, object], key: str, index: int) -> str:
+    value = payload.get(key)
+    if not isinstance(value, str):
+        raise UniEditError(f"edit #{index} requires string field '{key}'", code="invalid_spec")
+    return value
+
+
+def _require_string_any(payload: dict[str, object], keys: tuple[str, ...], index: int) -> str:
+    for key in keys:
+        if key in payload:
+            return _require_string(payload, key, index)
+    expected = " or ".join(repr(key) for key in keys)
+    raise UniEditError(f"edit #{index} requires string field {expected}", code="invalid_spec")
+
+
+def _optional_string_any(payload: dict[str, object], keys: tuple[str, ...], index: int) -> str | None:
+    for key in keys:
+        if key in payload:
+            return _require_string(payload, key, index)
+    return None
+
+
+def _require_int_any(payload: dict[str, object], keys: tuple[str, ...], index: int) -> int:
+    for key in keys:
+        if key in payload:
+            value = payload[key]
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise UniEditError(f"edit #{index} field '{key}' must be an integer", code="invalid_spec")
+            return value
+    expected = " or ".join(repr(key) for key in keys)
+    raise UniEditError(f"edit #{index} requires integer field {expected}", code="invalid_spec")
+
+
+def _optional_occurrence(payload: dict[str, object], index: int) -> int | None:
+    occurrence = payload.get("occurrence")
+    if occurrence is None:
+        return None
+    if isinstance(occurrence, bool) or not isinstance(occurrence, int) or occurrence < 1:
+        raise UniEditError(
+            f"edit #{index} occurrence must be a positive integer",
+            code="invalid_spec",
+        )
+    return occurrence

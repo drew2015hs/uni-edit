@@ -1,0 +1,6 @@
+{
+  "name": "uni-edit",
+  "version": "0.1.0",
+  "type": "module",
+  "main": ".opencode/plugins/uni-edit.js"
+}

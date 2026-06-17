@@ -1,0 +1,12 @@
+{
+  "file": "legacy/sample.txt",
+  "expect_hash": "replace-with-real-sha256",
+  "edits": [
+    {
+      "type": "replace",
+      "old": "before\n",
+      "new": "after\n",
+      "occurrence": 1
+    }
+  ]
+}
