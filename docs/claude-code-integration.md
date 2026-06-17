@@ -1,0 +1,597 @@
+# Claude Code 接入方案
+
+本文档整理 uni-edit 与 Claude Code 的集成设计，基于：
+
+- uni-edit 当前实现（CLI、plugin、skill、hooks）
+- Claude Code 提取源码（`readFileState`、`FileEditTool`、`PreToolUse` hooks 等）
+- 讨论中形成的分层方案（可叠加，非互斥）
+
+## 图表速览
+
+| 图 | 标题 | 说明 |
+|----|------|------|
+| 图 1 | [CC Edit 检查顺序](#图-1-claude-code-editwrite-检查顺序) | `readFileState` → mtime → `old_string` |
+| 图 2 | [两条写路径对比](#图-2-两条写路径对比) | CC 原生 vs uni-edit |
+| 图 3 | [写路径与 read 检查关系](#图-3-写路径与-read-检查关系) | 谁更新 `readFileState`、谁绕过 |
+| 图 4 | [方案层叠](#图-4-方案层叠可组合) | A/B/C/D 叠加顺序 |
+| 图 5 | [仅拦 Edit 的漏洞](#图-5-仅拦-editwrite-的漏洞-vs-完整闭环) | 为何需要 Bash 拦截 + verify |
+| 图 6 | [PreToolUse 时序](#图-6-pretooluse-时序) | hook 挂给谁、何时触发 |
+| 图 7 | [受管文件判定](#图-7-受管文件判定流程) | `pre-tool-guard` 决策树 |
+| 图 8 | [总体架构](#图-8-总体架构) | plugin + CC + CLI 关系 |
+| 图 9 | [三层职责](#图-9-uni-edit-项目内三层职责) | CLI / adapter / policy 分层 |
+
+
+## 背景：两套不同的「先读后写」
+
+Claude Code 与 uni-edit 各自有写前约束，目的不同，**不能互相替代**。
+
+| 机制 | 防什么 | 在哪 enforced |
+|------|--------|---------------|
+| CC `read-before-write` | 会话里未用 Read 读过、或磁盘已变，仍用 Edit/Write | `readFileState` LRU，仅在 **Edit/Write** 工具内 |
+| Edit 的 `old_string` | 替换片段是否与磁盘内容精确匹配 | Edit 工具内，在 read 检查之后 |
+| uni-edit 工作流 | 编码/BOM/换行被整文件保存破坏 | `inspect` → `read` → `replace`/`apply` + `expect_hash` |
+
+### Claude Code 源码要点
+
+- `readFileState` 是会话内 LRU 缓存（`utils/fileStateCache.ts`）。
+- `FileEditTool` / `FileWriteTool` 在 `checkPermissions` 中检查：
+  - 无缓存或 `isPartialView` → `File has not been read yet...`
+  - mtime 变化 → `File has been modified since read...`
+- 只有 **Read 工具**（及 Edit/Write 自身成功后）会写入 `readFileState`。
+- 普通 **Bash**（含 `./uni-edit read`）**不**更新 `readFileState`。
+- Bash 子进程写文件（`./uni-edit replace`、`sed -i` 等）**不经过** Edit/Write 的 read 检查。
+
+### `old_string` 与 read-before-write 的关系
+
+- `old_string` 让「完全不知道内容」的瞎改很难成功，但是**内容级**约束。
+- CC 仍要求先用 **Read** 暖 `readFileState`，这是**会话级**约束。
+- 内容可能来自 Grep、用户粘贴、过期上下文，不等于 Read 过当前文件。
+- **Write** 无 `old_string`，覆盖已有文件同样要先 Read。
+- 即使 `old_string` 正确，Edit 仍可能破坏 GBK/BOM/换行（整文件保存路径问题）。
+
+uni-edit 的 `replace` 同样有 `old` 文本要求，并额外用 **`expect_hash`** 绑定「读过之后、磁盘仍是该版本」。
+
+### 图 1：Claude Code Edit/Write 检查顺序
+
+CC 在 `FileEditTool` / `FileWriteTool` 的 `checkPermissions` 中按顺序执行（源码：`FileEditTool.ts`）：
+
+```mermaid
+flowchart TD
+    Start([Agent 调用 Edit 或 Write]) --> RFS{readFileState
+有记录且非 isPartialView?}
+    RFS -->|否| E1[拒绝: File has not been read yet]
+    RFS -->|是| MTIME{磁盘 mtime
+大于读取时?}
+    MTIME -->|是且内容也变| E2[拒绝: File has been modified since read]
+    MTIME -->|否或内容未变| EditOnly{是 Edit?}
+    EditOnly -->|是| Match{old_string
+精确匹配?}
+    EditOnly -->|否 Write| Write[整文件写入]
+    Match -->|否| E3[拒绝: String to replace not found]
+    Match -->|是| Patch[替换并写盘]
+    Write --> Done([更新 readFileState])
+    Patch --> Done
+```
+
+### 图 2：两条写路径对比
+
+```mermaid
+flowchart TB
+    subgraph cc_path [路径 A — CC 原生 Edit/Write]
+        direction TB
+        R1[Read 工具] --> RFS[(readFileState LRU)]
+        RFS --> EW[Edit / Write]
+        EW --> D1[(磁盘文件)]
+        Note1[检查: 会话是否 Read 过
+风险: 整文件保存可能破坏编码/BOM/换行]
+    end
+
+    subgraph ue_path [路径 B — uni-edit CLI / MCP]
+        direction TB
+        I[inspect] --> RD[read 得 sha256 + 文本]
+        RD --> P[replace / apply
+带 expect_hash]
+        P --> D2[(磁盘文件)]
+        V[verify] --> D2
+        Note2[检查: hash + old 文本
+写回: 保留原字节画像]
+    end
+
+    Agent([Agent 想改文件]) --> cc_path
+    Agent --> ue_path
+```
+
+### 图 3：写路径与 read 检查关系
+
+```mermaid
+flowchart LR
+    subgraph warms [会更新 readFileState]
+        ReadT[Read 工具]
+        EditOk[Edit 成功后]
+        WriteOk[Write 成功后]
+    end
+
+    subgraph bypass [不经过 readFileState 检查]
+        BashWrite[Bash: sed / echo / python]
+        UniEdit[Bash: ./uni-edit replace]
+        MCPWrite[MCP uni-edit 工具]
+    end
+
+    subgraph blocked [受 readFileState 门闩约束]
+        EditT[Edit 工具]
+        WriteT[Write 工具]
+    end
+
+    ReadT --> RFS[(readFileState)]
+    EditOk --> RFS
+    WriteOk --> RFS
+    RFS --> EditT
+    RFS --> WriteT
+
+    BashWrite --> Disk[(磁盘)]
+    UniEdit --> Disk
+    MCPWrite --> Disk
+
+    style bypass fill:#fff3cd
+    style blocked fill:#f8d7da
+```
+
+要点：
+
+- `./uni-edit read` **不**写入 `readFileState`；不能让后续 Edit/Write 直接可用。
+- `./uni-edit replace` **绕过** Edit/Write 的 read 门闩，改走字节保真写路径（**intentional**）。
+
+
+## 集成原则
+
+1. **不改 Claude Code 源码**；通过 plugin hooks、MCP、skill 扩展。
+2. **方案 A/B/C/D 可叠加**，不是四选一。
+3. 目标不是「保住 CC 的 read-before-write」，而是**禁止错误的写路径**，并**强制执行 uni-edit 工作流**。
+4. 只拦 Edit/Write **不够**；须配合 Bash 写盘拦截与 PostToolUse verify。
+
+## 方案总览（可组合）
+
+### 图 4：方案层叠（可组合）
+
+```
+SessionStart + Skill（软约束，已有）
+        ↓
+PreToolUse 拦截 Edit/Write（A，硬约束）
+        ↓
+PreToolUse 拦截 Bash 直写（A+，补洞）
+        ↓
+MCP 工具 / Bash 调 uni-edit（C 或 CLI，正确写路径）
+        ↓
+PostToolUse verify（B，事后兜底）
+```
+
+```mermaid
+flowchart TB
+    L0[SessionStart + Skill
+软约束 · 已有]
+    L1[PreToolUse: Edit|Write
+方案 A · 硬拦截]
+    L2[PreToolUse: Bash 直写
+方案 A+ · 补洞]
+    L3[MCP / Bash uni-edit
+方案 C / CLI · 正确写路径]
+    L4[PostToolUse verify
+方案 B · 事后兜底]
+
+    L0 --> L1 --> L2 --> L3 --> L4
+
+    D[方案 D: plugin skills 声明] -.->|打底| L0
+```
+
+### 图 5：仅拦 Edit|Write 的漏洞 vs 完整闭环
+
+```mermaid
+flowchart TD
+    Goal([Agent 想改受管文件])
+
+    Goal --> OnlyEW{只拦 Edit|Write?}
+
+    OnlyEW -->|是| Bypass[Bash: sed -i / echo / python]
+    Bypass --> Bad[绕过 uni-edit
+可能破坏编码 ❌]
+    Bad --> NoVerify[无 verify 则漏检]
+
+    OnlyEW -->|否| Full{完整方案}
+    Full --> BlockEW[PreToolUse deny Edit|Write]
+    Full --> BlockBash[PreToolUse deny Bash 直写]
+    BlockEW --> AllowUE[放行 ./uni-edit / MCP]
+    BlockBash --> AllowUE
+    AllowUE --> Good[byte-preserving 写入 ✓]
+    Good --> PostV[PostToolUse verify]
+    PostV --> OK{verify ok?}
+    OK -->|否| Feedback[additionalContext 反馈模型]
+    OK -->|是| Done([完成])
+```
+
+| 层 | 作用 | 改谁 | 与其他的关系 |
+|----|------|------|--------------|
+| SessionStart + skill（已有） | 会话注入规则 | uni-edit plugin | 软约束，与下述均可并存 |
+| D：plugin skills 声明 | CC 自动发现 skill | `.claude-plugin/plugin.json` | 打底 |
+| A：PreToolUse | 阻止受管文件走 Edit/Write | plugin `hooks/` 脚本 | 不挡 MCP/Bash uni-edit |
+| A+：PreToolUse Bash | 阻止 sed/重定向等直写 | 同上 | 与 A 配合闭环 |
+| C：MCP server | 原生工具入口 | `uni_edit.mcp` + plugin | 替代手写 Bash |
+| B：PostToolUse | 改完后 verify | plugin `hooks/` 脚本 | 抓漏网 |
+
+**E（不建议）**：hack `readFileState`、用 `seed_read_state` 骗过 Edit、fork CC 改 `FileEditTool`。
+
+---
+
+## 方案 A：PreToolUse 硬拦截 Edit/Write
+
+### 挂给谁
+
+挂在 **uni-edit Claude Code plugin** 的 `hooks/hooks.json`，**不是**改 CC 源码。
+
+用户在本机启用 plugin 后，CC 内置 hook 调度器在每次 **Edit/Write** 执行前运行 `pre-tool-guard.sh`。
+
+### 图 6：PreToolUse 时序
+
+```mermaid
+sequenceDiagram
+    participant Agent as Agent 模型
+    participant CC as Claude Code 宿主
+    participant Hook as pre-tool-guard.sh
+    participant UE as uni-edit CLI
+    participant Edit as FileEditTool
+
+    Note over CC,Hook: plugin 启用后自动注册；不改 CC 源码
+
+    Agent->>CC: tool_use Edit(file)
+    CC->>Hook: PreToolUse stdin JSON
+    Hook->>UE: inspect file（判定受管）
+    alt 受管文件
+        Hook-->>CC: permissionDecision deny
+        CC-->>Agent: 拒绝 + 请用 uni-edit
+        Agent->>CC: tool_use Bash(./uni-edit replace ...)
+        Note over CC,UE: 不经过 readFileState
+    else 非受管 / 无 .uni-edit.toml
+        Hook-->>CC: exit 0 放行
+        CC->>Edit: checkPermissions
+        Edit->>Edit: readFileState 检查
+        Edit-->>Agent: 执行结果
+    end
+```
+
+
+### hooks.json 示例
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/run-hook.cmd\" pre-tool-guard",
+            "async": false
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+### Hook stdin（CC 注入）
+
+```json
+{
+  "hook_event_name": "PreToolUse",
+  "tool_name": "Edit",
+  "tool_input": { "file_path": "...", "old_string": "...", "new_string": "..." },
+  "tool_use_id": "..."
+}
+```
+
+### 受管时 deny 的 stdout
+
+```json
+{
+  "hookSpecificOutput": {
+    "hookEventName": "PreToolUse",
+    "permissionDecision": "deny",
+    "permissionDecisionReason": "Managed file: use ./uni-edit replace/apply instead of Edit/Write. Run inspect + read first."
+  }
+}
+```
+
+### 「受管文件」定义
+
+**受管文件** = 在本 uni-edit 项目中、按策略必须用 uni-edit 修改的文本文件。非 CC 内置术语，hook 自行判定。
+
+#### 检查步骤
+
+1. **项目是否启用**：从 `file_path` 向上查找 `.uni-edit.toml`（同 `discover_config`）。找不到 → 放行 Edit/Write。
+2. **路径范围**：文件须在 config 所在 `root_dir` 下。否则放行。
+3. **是否文本**：`./uni-edit inspect FILE --json`，看 `text_like`。`false` → 放行（二进制等）。
+4. **规则策略**（项目须选定其一）：
+
+| 策略 | 条件 | 适用 |
+|------|------|------|
+| **策略 1（宽，推荐起步）** | 有 `.uni-edit.toml` + 在项目内 + `text_like` | 默认仅 `[defaults]`、无 `[[rules]]` 时，约等于全仓库文本受管 |
+| **策略 2（窄）** | 仅 `matched_rule` 命中显式 `[[rules]]` glob，`*` 默认规则不放行拦截 | 仅 legacy 等高危目录 |
+| **策略 3** | 扩展名白名单 | 快但不准，不推荐单独使用 |
+
+`inspect` 返回的 `matched_rule` 来自 `config.resolve_for()` 的 glob 匹配（见 `src/uni_edit/config.py`）。
+
+#### 图 7：受管文件判定流程
+
+```mermaid
+flowchart TD
+    Start([PreToolUse: Edit|Write]) --> Parse[从 stdin 取 file_path]
+    Parse --> Empty{路径为空?}
+    Empty -->|是| Allow1[exit 0 放行]
+    Empty -->|否| Config{向上找到
+.uni-edit.toml?}
+    Config -->|否| Allow2[非 uni-edit 项目 · 放行]
+    Config -->|是| InRoot{文件在
+root_dir 内?}
+    InRoot -->|否| Allow3[放行]
+    InRoot -->|是| Inspect[./uni-edit inspect --json]
+    Inspect --> TextLike{text_like?}
+    TextLike -->|false| Allow4[二进制等 · 放行]
+    TextLike -->|true| Policy{规则策略}
+    Policy -->|策略 1 宽| Deny[deny · 请用 uni-edit]
+    Policy -->|策略 2 窄| RuleMatch{matched_rule
+为显式 glob?}
+    RuleMatch -->|否 *| Allow5[放行]
+    RuleMatch -->|是| Deny
+```
+
+#### pre-tool-guard 伪代码
+
+```bash
+FILE=$(jq -r '.tool_input.file_path // empty')
+[ -z "$FILE" ] && exit 0
+
+# 1. 无 .uni-edit.toml → 不管
+CONFIG_ROOT=$(find_config_root "$FILE") || exit 0
+
+# 2. 不在项目根下 → 不管
+is_under_root "$FILE" "$CONFIG_ROOT" || exit 0
+
+# 3. inspect
+PROFILE=$(./uni-edit inspect "$FILE" --json)
+TEXT_LIKE=$(echo "$PROFILE" | jq -r '.text_like')
+RULE=$(echo "$PROFILE" | jq -r '.matched_rule')
+
+[ "$TEXT_LIKE" != "true" ] && exit 0
+
+# 策略 2 时：
+# [ "$RULE" = "*" ] && exit 0
+
+# deny
+emit_pre_tool_deny "Use ./uni-edit instead of Edit/Write for this file."
+```
+
+### 方案 A 扩展：PreToolUse 拦截 Bash 直写
+
+只拦 Edit/Write 时，agent 仍可用 `sed -i`、`echo >`、`python open(w)` 等绕过。须增加：
+
+```json
+{
+  "matcher": "Bash",
+  "hooks": [{ "type": "command", "command": "... pre-tool-bash-guard" }]
+}
+```
+
+`pre-tool-bash-guard` 逻辑：
+
+- 解析 `tool_input.command`。
+- 若对**受管路径**存在明显写盘操作 → deny。
+- **放行**：`./uni-edit`、`uni-edit` 子命令。
+- 可参考 CC 源码 `BashTool/pathValidation.ts`、`readOnlyValidation.ts` 的解析思路。
+
+---
+
+## 方案 B：PostToolUse 验证（安全网）
+
+无论通过何种路径修改文件，事后用 uni-edit 检查字节语义是否仍正确。
+
+```json
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/run-hook.cmd\" post-tool-verify",
+            "async": false
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+`post-tool-verify`：
+
+- **Edit/Write**：对 `tool_input.file_path` 执行 `./uni-edit verify FILE --json`。
+- **Bash**：执行 `./uni-edit verify --changed --json`（已有 git 集成）。
+- 失败时通过 `additionalContext` 将 issues 反馈给模型。
+
+---
+
+## 方案 C：MCP 原生工具（中期）
+
+Claude Code plugin 支持 `mcpServers`（见 CC 源码 `types/plugin.ts`）。在 `.claude-plugin/plugin.json` 或 `.mcp.json` 中挂载 stdio server：
+
+```json
+{
+  "mcpServers": {
+    "uni-edit": {
+      "command": "python3",
+      "args": ["-m", "uni_edit.mcp"],
+      "cwd": "${CLAUDE_PLUGIN_ROOT}"
+    }
+  }
+}
+```
+
+暴露工具建议：`inspect`、`read`、`replace`、`apply`、`verify`。
+
+注意：
+
+- MCP 工具同样**不更新** `readFileState`。
+- 受管文件**不应**再走 Edit/Write；MCP + 方案 A 是正确组合。
+- 对应 `implementation-plan.md` Phase 4 待办项。
+
+---
+
+## 方案 D：补齐 Plugin 元数据
+
+当前 `.claude-plugin/plugin.json` 较精简。建议对齐 `.cursor-plugin/plugin.json`：
+
+```json
+{
+  "name": "uni-edit",
+  "description": "...",
+  "version": "0.1.0",
+  "skills": "./skills/",
+  "hooks": "./hooks/hooks.json"
+}
+```
+
+使 CC 自动发现 `skills/using-uni-edit/SKILL.md`，减少对 SessionStart 全文注入的依赖。
+
+---
+
+## 图表
+
+### 图 8：总体架构
+
+```mermaid
+flowchart TD
+    subgraph cc [Claude Code 内置]
+        Edit[Edit / Write]
+        Bash[Bash]
+        MCP[MCP 工具]
+        RFS[readFileState]
+    end
+
+    subgraph plugin [uni-edit Plugin]
+        SS[SessionStart + Skill]
+        PreE[PreToolUse: Edit|Write]
+        PreB[PreToolUse: Bash]
+        Post[PostToolUse: verify]
+        MCPsrv[MCP Server]
+    end
+
+    subgraph cli [uni-edit CLI]
+        inspect[inspect]
+        read[read]
+        replace[replace]
+        verify[verify]
+    end
+
+    SS -->|软约束| Edit
+    PreE -->|deny 受管文件| Edit
+    Edit --> RFS
+    PreB -->|deny 直写| Bash
+    Bash -->|uni-edit 命令| cli
+    MCP --> MCPsrv --> cli
+    Edit --> Post
+    Bash --> Post
+    Post --> verify
+```
+
+### 图 9：uni-edit 项目内三层职责
+
+与 `docs/architecture.md` 一致，Claude Code 接入落在第 2 层（agent adapter）：
+
+```mermaid
+flowchart TB
+    subgraph L1 [第 1 层 — uni-edit CLI]
+        CLI[inspect / read / replace / apply / verify]
+    end
+
+    subgraph L2 [第 2 层 — agent adapter · 本文档]
+        Plugin[Claude Code Plugin]
+        Hooks[Pre/PostToolUse hooks]
+        Skill[using-uni-edit skill]
+        MCPnode[MCP server 待实现]
+    end
+
+    subgraph L3 [第 3 层 — project policy]
+        Toml[.uni-edit.toml]
+        ClaudeMd[CLAUDE.md / AGENTS.md]
+        Tests[单元测试]
+    end
+
+    Agent([Claude Code Agent]) --> L2
+    L2 --> L1
+    L3 --> L1
+    L3 --> L2
+```
+
+---
+
+## 推荐实施顺序
+
+### Phase 1（优先）
+
+- [ ] `hooks/pre-tool-guard.sh` — PreToolUse，matcher `Edit|Write`
+- [ ] `hooks/pre-tool-bash-guard.sh` — PreToolUse，matcher `Bash`
+- [ ] `hooks/post-tool-verify.sh` — PostToolUse
+- [ ] 更新 `hooks/hooks.json`
+- [ ] 补全 `.claude-plugin/plugin.json` 的 `skills` 路径
+- [ ] 在文档中明确项目采用**策略 1 或策略 2**
+
+### Phase 2
+
+- [ ] 实现 `src/uni_edit/mcp.py`（或独立 MCP 包）
+- [ ] plugin 挂载 `mcpServers`
+- [ ] 更新 `skills/using-uni-edit/SKILL.md`：优先 MCP，Bash 作 fallback
+
+### Phase 3（可选）
+
+- [ ] `FileChanged` hook：外部改动时触发 verify
+- [ ] `.claude/INSTALL.md` 安装说明
+- [ ] 与 `verify --changed` 接入 CI / pre-commit
+
+---
+
+## 与现有仓库组件的对应
+
+| 已有 | 本方案中的角色 |
+|------|----------------|
+| `CLAUDE.md` / `AGENTS.md` | 仓库级策略 |
+| `skills/using-uni-edit/SKILL.md` | 行为契约 |
+| `hooks/session-start` | SessionStart 软注入 |
+| `hooks/hooks.json` | 扩展 Pre/PostToolUse |
+| `.uni-edit.toml` | 受管范围与编码规则 |
+| `./uni-edit` | hook 脚本与 agent 调用的 CLI |
+
+---
+
+## 常见问题
+
+### Q: PreToolUse deny Edit 后，是否绕过了 CC 的 read-before-write？
+
+是，agent 改走 Bash/uni-edit 时不经过 `readFileState`。这是**刻意的**：受管文件不应走 Edit/Write。读写在 uni-edit 侧用 `inspect` + `read` + `expect_hash` 完成。
+
+### Q: 只提供 old_string 够不够？
+
+对 Edit 的内容匹配有帮助，但不能替代 read-before-write，也不能解决编码破坏。Write 无 old_string。Bash 直写两者都无。
+
+### Q: 没有 `.uni-edit.toml` 的仓库怎么办？
+
+hook 第一步应放行：整个 uni-edit 策略不生效，Edit/Write 行为与未装 plugin 时一致。
+
+---
+
+## 参考
+
+- CC 源码（提取）：`FileEditTool.ts`、`FileWriteTool.ts`、`fileStateCache.ts`、`utils/hooks.ts`
+- CC 官方文档：[Tools reference — Edit tool behavior](https://code.claude.com/docs/en/tools-reference#edit-tool-behavior)
+- 本仓库：`docs/architecture.md`、`docs/implementation-plan.md`、`skills/using-uni-edit/SKILL.md`
