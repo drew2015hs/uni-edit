@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=lib.sh
+source "${SCRIPT_DIR}/lib.sh"
+export UNI_EDIT_REPO_ROOT="${_REPO_ROOT}"
+
+input="$(cat)"
+export HOOK_INPUT="$input"
+tool_name="$(_hook_python parse_tool_name)"
+
+case "$tool_name" in
+  Edit|Write)
+    export HOOK_INPUT="$input"
+    file_path="$(_hook_python parse_file_path)"
+    if [ -z "$file_path" ]; then
+      printf '{}\n'
+      exit 0
+    fi
+    if ! is_managed_file "$file_path"; then
+      printf '{}\n'
+      exit 0
+    fi
+    report="$(_hook_python verify_file_report "$file_path")"
+    if [ -n "$report" ]; then
+      emit_post_tool_context "uni-edit verify failed after ${tool_name}:\n${report}\nRe-read the file and repair through uni-edit."
+      exit 0
+    fi
+    ;;
+  Bash)
+    export HOOK_INPUT="$input"
+    command="$(_hook_python parse_command)"
+    if [ -z "$command" ]; then
+      printf '{}\n'
+      exit 0
+    fi
+    if ! _hook_python bash_should_verify_changed "$command"; then
+      printf '{}\n'
+      exit 0
+    fi
+    report="$(_hook_python verify_changed_managed_report)"
+    if [ -n "$report" ]; then
+      emit_post_tool_context "uni-edit verify found managed-file issues after Bash:\n${report}\nInspect and repair through uni-edit."
+      exit 0
+    fi
+    ;;
+esac
+
+printf '{}\n'

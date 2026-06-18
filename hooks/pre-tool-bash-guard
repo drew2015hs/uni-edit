@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=lib.sh
+source "${SCRIPT_DIR}/lib.sh"
+export UNI_EDIT_REPO_ROOT="${_REPO_ROOT}"
+
+input="$(cat)"
+export HOOK_INPUT="$input"
+command="$(_hook_python parse_command)"
+
+if [ -z "$command" ]; then
+  printf '{}\n'
+  exit 0
+fi
+
+if _hook_python is_uni_edit_command "$command"; then
+  printf '{}\n'
+  exit 0
+fi
+
+if ! _hook_python has_write_pattern "$command"; then
+  printf '{}\n'
+  exit 0
+fi
+
+if _hook_python command_targets_managed_file "$command"; then
+  emit_pre_tool_deny "${BASH_DENY_MESSAGE}"
+  exit 0
+fi
+
+printf '{}\n'

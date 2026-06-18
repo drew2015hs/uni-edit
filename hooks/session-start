@@ -21,8 +21,21 @@ escape_for_json() {
   printf '%s' "$s"
 }
 
+# shellcheck source=lib.sh
+source "${SCRIPT_DIR}/lib.sh"
+
 skill_content="$(cat "${SKILL_FILE}")"
-session_context="<EXTREMELY_IMPORTANT>\nYou are working in a repository that uses uni-edit.\n\nBelow is the full content of the using-uni-edit skill. Follow it for managed text files:\n\n$(escape_for_json "${skill_content}")\n</EXTREMELY_IMPORTANT>"
+session_context="<EXTREMELY_IMPORTANT>\nYou are working in a repository that uses uni-edit.\n\nBelow is the full content of the using-uni-edit skill. Follow it for managed text files:\n\n$(escape_for_json "${skill_content}")"
+
+resolved_cli=""
+if resolved_cli="$(uni_edit_cmd 2>/dev/null)"; then
+  :
+fi
+if [ -n "${resolved_cli}" ]; then
+  session_context="${session_context}\n\nResolved uni-edit CLI for Bash tool calls: ${resolved_cli}. Claude Code Bash does not inherit CLAUDE_PLUGIN_ROOT. Prefer uni-edit on PATH (scripts/install-cli-path.sh) or ./uni-edit in the project root. Do not search the filesystem for the binary."
+fi
+
+session_context="${session_context}\n</EXTREMELY_IMPORTANT>"
 
 if [ -n "${CURSOR_PLUGIN_ROOT:-}" ]; then
   printf '{\n  "additional_context": "%s"\n}\n' "$session_context"
