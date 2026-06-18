@@ -417,7 +417,7 @@ emit_pre_tool_deny "Use ./uni-edit instead of Edit/Write for this file."
 `post-tool-verify`：
 
 - **Edit/Write**：对 `tool_input.file_path` 执行 `./uni-edit verify FILE --json`。
-- **Bash**：执行 `./uni-edit verify --changed --json`（已有 git 集成）。
+- **Bash**：仅在写操作后执行 `uni-edit verify --changed --json`（`replace`/`apply` 或 shell 写模式）；只读 Bash（`inspect`/`read`/`ls` 等）跳过。
 - 失败时通过 `additionalContext` 将 issues 反馈给模型。
 
 ---
@@ -536,18 +536,106 @@ flowchart TB
 
 ---
 
+## 已定决策（grill session）
+
+以下决策来自 Claude Code 硬约束集成的讨论，术语见根目录 `CONTEXT.md`，`readFileState` 绕过见 `docs/adr/0001-managed-files-bypass-readfilestate.md`。
+
+| # | 议题 | 决定 |
+|---|------|------|
+| 1 | 受管范围 | **策略 1（宽）**：有 `.uni-edit.toml` + 项目内 + `text_like` |
+| 2 | Bash 拦截 | **写模式黑名单** + uni-edit 白名单 |
+| 3 | verify 失败 | **软反馈**（`additionalContext`，不阻断） |
+| 4 | verify 触发 | Bash：**仅写操作后** `verify --changed` + **受管过滤** + **会话去重**；Edit/Write：每次 `verify FILE` |
+| 5 | CLI 路径 | **Plugin-bundled CLI 优先** → PATH fallback |
+| 6 | plugin.json | **skills** 声明；Claude Code **自动加载** `hooks/hooks.json`，manifest 中勿重复声明 `hooks` |
+| 13 | Phase 2 时机 | **先安装 plugin、收集反馈、修完 Phase 1 问题后再做 MCP**（见 ADR-0002） |
+| 7 | 平台范围 | **仅 Claude Code**（Cursor 暂不纳入） |
+| 8 | readFileState | **故意绕过**；Read proof = anchor text + `expect_hash` |
+| 9 | deny 消息 | **完整四步工作流** |
+| 10 | Bash 黑名单 | **标准集**（`sed -i`、`perl -pi`、重定向、`tee`、`open(...,'w')` 等） |
+| 11 | 多重匹配消歧 | **上下文优先** + `occurrence` 退路，不新增行号 |
+| 12 | 消歧文档落点 | **skill + deny 双写** |
+
+### 受管文件判定（策略 1）
+
+1. 从 `file_path` 向上找不到 `.uni-edit.toml` → 放行。
+2. `inspect` 返回 `text_like: false` → 放行。
+3. 否则 → 受管，PreToolUse deny Edit/Write 与 Bash 直写。
+
+### Bash 写模式标准集
+
+拦截：`sed -i`、`perl -pi`、`>` / `>>`、`tee`、`open(...,'w'/'w')`、`.write*`。始终放行 `uni-edit` 子命令。
+
+### Anchor text 消歧
+
+- 默认扩大 `old` 锚文本（含前后行）以获得唯一匹配。
+- 仍歧义时设置 `occurrence`（1-based）。
+- 多匹配且未指定 `occurrence` 时 CLI 返回 `ambiguous_match`，拒绝写入。
+
 ## 推荐实施顺序
 
 ### Phase 1（优先）
 
-- [ ] `hooks/pre-tool-guard.sh` — PreToolUse，matcher `Edit|Write`
-- [ ] `hooks/pre-tool-bash-guard.sh` — PreToolUse，matcher `Bash`
-- [ ] `hooks/post-tool-verify.sh` — PostToolUse
-- [ ] 更新 `hooks/hooks.json`
-- [ ] 补全 `.claude-plugin/plugin.json` 的 `skills` 路径
-- [ ] 在文档中明确项目采用**策略 1 或策略 2**
+- [x] `hooks/pre-tool-guard` — PreToolUse，matcher `Edit|Write`
+- [x] `hooks/pre-tool-bash-guard` — PreToolUse，matcher `Bash`
+- [x] `hooks/post-tool-verify` — PostToolUse
+- [x] `hooks/lib.sh` — 共享 `uni_edit_cmd`、`is_managed_file`、写模式检测
+- [x] 更新 `hooks/hooks.json`
+- [x] 补全 `.claude-plugin/plugin.json` 的 `skills` 路径（hooks 由 CC 自动加载 `hooks/hooks.json`）
+- [x] 项目采用**策略 1（宽）**
+- [x] `skills/using-uni-edit/SKILL.md` 增加 Anchor text 小节
+- [x] 本仓库 **project scope** 安装 plugin（`.claude/settings.json`）
+### Phase 1 使用反馈修复（session `session-a`）
 
-### Phase 2
+consumer-repo-b 实测：编码保护有效，但 agent 效率与 PostToolUse 噪声需修。
+
+| 问题 | 修复 |
+|------|------|
+| `./uni-edit` 在消费仓库不存在，agent 全盘搜索 CLI | `skills/using-uni-edit/SKILL.md` 明确 CLI 解析顺序：`$CLAUDE_PLUGIN_ROOT/uni-edit` → PATH；禁止搜盘与硬编码路径 |
+| 单行注释任务触发 ~10 次 Bash | skill 要求标准四步流（inspect/read/replace/verify），避免多余步骤 |
+| 每次只读 Bash 后 PostToolUse 重复注入 ambiguous-encoding 警告 | `post-tool-verify` 仅在写操作 Bash 后跑 `verify --changed`；同会话同类警告去重 |
+| 对 GBK 文件跑 `git diff` 误导 | skill 禁止对 legacy 编码文件用 `git diff` 确认；用 `uni-edit read` |
+| 输出冗长 | skill 增加简短完成模板（文件 / 改动 / 编码） |
+
+涉及文件：`hooks/lib.sh`、`hooks/post-tool-verify`、`skills/using-uni-edit/SKILL.md`、`tests/test_hooks.py`。
+### Phase 1 使用反馈修复（session `session-b`，第二轮）
+
+| 问题 | 修复 |
+|------|------|
+| Bash 子进程无 `CLAUDE_PLUGIN_ROOT`，`uni-edit` 首条命令 127 | **ADR-0003**：`scripts/install-cli-path.sh` 安装到 `~/.local/bin`；消费仓 `./uni-edit` 包装 |
+| Agent 仍 `find` 搜盘、硬编码 cache 路径 | SKILL 改为 PATH 优先；禁止搜盘；SessionStart 注入 hook 解析出的 CLI 路径 |
+| `2>/dev/null` 触发 PostToolUse `verify --changed` | `has_write_pattern` 排除 fd 重定向（`2>`、`1>&2`） |
+| permission allowlist 碎片化 | consumer-repo-b：`Bash(uni-edit *)`、`Bash(./uni-edit *)`；移除硬编码 cache 路径 |
+
+涉及：`scripts/install-cli-path.sh`、`hooks/lib.sh`、`hooks/session-start`、`skills/using-uni-edit/SKILL.md`、`docs/adr/0003-agent-cli-via-global-path.md`、consumer-repo-b `uni-edit` + `.claude/settings.local.json`。
+
+### Phase 1.5 使用反馈修复（session `session-c`，第三轮）
+
+| 问题 | 修复 |
+|------|------|
+| SessionStart 已注入 SKILL，agent 仍调 `Skill(uni-edit:using-uni-edit)` | SKILL 明确禁止重复调用 Skill 工具 |
+| native `Write` 写 `/tmp` 编辑 spec 触发 PostToolUse verify | PostToolUse 仅对 `is_managed_file` 的 Write/Edit 跑 verify；SKILL 要求用 `printf` 写 `/tmp` |
+| `uni-edit replace --help` 触发 `verify --changed`（~8s） | `is_uni_edit_write_command` 将 `--help`/`-h` 视为只读 |
+| SessionStart 显示 `uni_edit_tool//uni-edit` | `uni_edit_cmd` 去掉 `CLAUDE_PLUGIN_ROOT` 尾部 `/` |
+| Agent 把多条 shell 命令链成「脚本」 | SKILL 说明 Phase 1 只有 Bash 工具；一次 Bash 只跑一条 `uni-edit`；Phase 2 MCP 提供 typed `uni_edit_*` 工具 |
+
+详见 `docs/adr/0004-phase1-5-workflow-noise.md`。
+
+## 安装 plugin
+
+见 `.claude/INSTALL.md`。本地开发快速路径：
+
+```bash
+claude plugin marketplace add /path/to/uni_edit_tool
+claude plugin install uni-edit@uni-edit-dev --scope project
+claude plugin list   # 确认 uni-edit@uni-edit-dev enabled
+```
+
+安装后在新会话中执行 `/reload-plugins` 以加载 hooks。
+
+### Phase 2（门禁：Phase 1 验证通过）
+
+**前置条件**：plugin 已安装并在真实任务中跑通；反馈的问题已修复。详见 `docs/adr/0002-defer-mcp-until-phase1-validated.md`。
 
 - [ ] 实现 `src/uni_edit/mcp.py`（或独立 MCP 包）
 - [ ] plugin 挂载 `mcpServers`
@@ -556,7 +644,7 @@ flowchart TB
 ### Phase 3（可选）
 
 - [ ] `FileChanged` hook：外部改动时触发 verify
-- [ ] `.claude/INSTALL.md` 安装说明
+- [x] `.claude/INSTALL.md` 安装说明
 - [ ] 与 `verify --changed` 接入 CI / pre-commit
 
 ---

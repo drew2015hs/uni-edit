@@ -22,6 +22,7 @@
 - [x] 增加 `CLAUDE.md` 和 `AGENTS.md`
 - [x] 增加 OpenCode 插件入口
 - [x] 增加 Codex / OpenCode 安装说明
+- [x] 增加 Claude Code 硬约束 hooks（PreToolUse / PostToolUse）
 
 交付标准：
 
@@ -45,9 +46,13 @@
 - [x] 增加 `insert_before` / `insert_after`
 - [x] 增加更严格的歧义编码处理（输出候选集并拒绝未锁定的歧义写入）
 - [x] 增加 `verify --changed` 与 git 集成
-- [ ] 增加 MCP / plugin 级直接调用能力
+- [ ] 增加 MCP / plugin 级直接调用能力（**门禁**：Phase 1 Claude Code plugin 验证通过后再做，见 `docs/adr/0002-defer-mcp-until-phase1-validated.md`）
 - [x] 增加更细粒度字节范围替换
 
 ## 当前实现范围
 
-当前已完成 Phase 1 到 Phase 3，以及 Phase 4 中的结构化插入、歧义编码保护、`verify --changed` 和字节范围替换。MCP server 和更深的平台直接调用能力仍作为后续增强。
+当前已完成 Phase 1 到 Phase 3、Claude Code 硬约束 hooks，以及 Phase 4 中的结构化插入、歧义编码保护、`verify --changed` 和字节范围替换。
+
+MCP server 刻意延后：先在本仓库安装 plugin（`uni-edit@uni-edit-dev`）、收集使用反馈并修复 Phase 1 问题，再进入 Phase 2。安装说明见 `.claude/INSTALL.md`。
+Phase 1 使用反馈（consumer-repo-b session `session-a`）已修复：PostToolUse 仅在写操作 Bash 后触发 verify、会话级警告去重、skill 明确 CLI 路径与简短输出模板。详见 `docs/claude-code-integration.md` Phase 1 反馈小节。
+ADR-0003：`scripts/install-cli-path.sh` 将 CLI 链到 `~/.local/bin`；消费仓可放 `./uni-edit` 包装。见 `docs/adr/0003-agent-cli-via-global-path.md`。
