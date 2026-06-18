@@ -1,0 +1,286 @@
+from __future__ import annotations
+
+import json
+import os
+import shlex
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+HOOKS_DIR = REPO_ROOT / "hooks"
+HOOK_TEST_TMP = REPO_ROOT / "tests" / "_hook_tmp"
+
+
+def run_hook(
+    name: str,
+    payload: dict,
+    *,
+    cwd: Path | None = None,
+    env: dict[str, str] | None = None,
+) -> tuple[int, str]:
+    run_env = os.environ.copy()
+    run_env["UNI_EDIT_REPO_ROOT"] = str(REPO_ROOT)
+    run_env.pop("CLAUDE_PLUGIN_ROOT", None)
+    if env:
+        run_env.update(env)
+    completed = subprocess.run(
+        [str(HOOKS_DIR / name)],
+        input=json.dumps(payload),
+        text=True,
+        capture_output=True,
+        check=False,
+        cwd=str(cwd or REPO_ROOT),
+        env=run_env,
+    )
+    return completed.returncode, completed.stdout.strip()
+
+
+def run_lib_python(
+    command: str,
+    arg: str = "",
+    *,
+    env: dict[str, str] | None = None,
+) -> tuple[int, str]:
+    run_env = os.environ.copy()
+    run_env["UNI_EDIT_REPO_ROOT"] = str(REPO_ROOT)
+    run_env.pop("CLAUDE_PLUGIN_ROOT", None)
+    if env:
+        run_env.update(env)
+    script = f'source "{HOOKS_DIR}/lib.sh" && _hook_python {shlex.quote(command)}'
+    if arg:
+        script += f" {shlex.quote(arg)}"
+    completed = subprocess.run(
+        ["bash", "-c", script],
+        text=True,
+        capture_output=True,
+        check=False,
+        cwd=str(REPO_ROOT),
+        env=run_env,
+    )
+    return completed.returncode, completed.stdout.strip()
+
+
+class HookTests(unittest.TestCase):
+    def isolated_temp_dir(self) -> tempfile.TemporaryDirectory[str]:
+        HOOK_TEST_TMP.mkdir(exist_ok=True)
+        return tempfile.TemporaryDirectory(prefix="case-", dir=HOOK_TEST_TMP)
+
+    def test_pre_tool_guard_denies_managed_file(self) -> None:
+        with self.isolated_temp_dir() as temp_dir:
+            root = Path(temp_dir)
+            (root / ".uni-edit.toml").write_text(
+                '[defaults]\nencoding = "auto"\nnewline = "preserve"\n',
+                encoding="utf-8",
+            )
+            target = root / "sample.txt"
+            target.write_text("hello\n", encoding="utf-8")
+
+            code, output = run_hook(
+                "pre-tool-guard",
+                {
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "Edit",
+                    "tool_input": {"file_path": str(target)},
+                },
+                cwd=root,
+            )
+
+            self.assertEqual(code, 0)
+            payload = json.loads(output)
+            self.assertEqual(
+                payload["hookSpecificOutput"]["permissionDecision"],
+                "deny",
+            )
+            self.assertIn("inspect FILE", payload["hookSpecificOutput"]["permissionDecisionReason"])
+
+    def test_pre_tool_guard_allows_file_without_config(self) -> None:
+        with tempfile.TemporaryDirectory(
+            dir="/tmp",
+            prefix="uni-edit-hook-outside-",
+        ) as temp_dir:
+            root = Path(temp_dir)
+            target = root / "sample.txt"
+            target.write_text("hello\n", encoding="utf-8")
+
+            code, output = run_hook(
+                "pre-tool-guard",
+                {
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "Edit",
+                    "tool_input": {"file_path": str(target)},
+                },
+                cwd=root,
+            )
+
+            self.assertEqual(code, 0)
+            self.assertEqual(output, "{}")
+
+    def test_pre_tool_bash_guard_allows_uni_edit(self) -> None:
+        code, output = run_hook(
+            "pre-tool-bash-guard",
+            {
+                "hook_event_name": "PreToolUse",
+                "tool_name": "Bash",
+                "tool_input": {
+                    "command": "./uni-edit read README.md --json",
+                },
+            },
+        )
+
+        self.assertEqual(code, 0)
+        self.assertEqual(output, "{}")
+
+    def test_pre_tool_bash_guard_denies_sed_on_managed_file(self) -> None:
+        with self.isolated_temp_dir() as temp_dir:
+            root = Path(temp_dir)
+            (root / ".uni-edit.toml").write_text(
+                '[defaults]\nencoding = "auto"\nnewline = "preserve"\n',
+                encoding="utf-8",
+            )
+            target = root / "sample.txt"
+            target.write_text("hello\n", encoding="utf-8")
+
+            code, output = run_hook(
+                "pre-tool-bash-guard",
+                {
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "Bash",
+                    "tool_input": {
+                        "command": f"sed -i 's/hello/world/' {target}",
+                    },
+                },
+                cwd=root,
+            )
+
+            self.assertEqual(code, 0)
+            payload = json.loads(output)
+            self.assertEqual(
+                payload["hookSpecificOutput"]["permissionDecision"],
+                "deny",
+            )
+
+    def test_pre_tool_bash_guard_allows_read_only_grep(self) -> None:
+        code, output = run_hook(
+            "pre-tool-bash-guard",
+            {
+                "hook_event_name": "PreToolUse",
+                "tool_name": "Bash",
+                "tool_input": {"command": "grep -R uni-edit ."},
+            },
+        )
+
+        self.assertEqual(code, 0)
+        self.assertEqual(output, "{}")
+
+    def test_bash_should_verify_changed(self) -> None:
+        cases = [
+            ("uni-edit read file.txt --json", 1),
+            ("uni-edit inspect file.txt --json", 1),
+            ("uni-edit verify file.txt --json", 1),
+            ("uni-edit replace file.txt --old-file /tmp/o --new-file /tmp/n", 0),
+            ("uni-edit replace --help", 1),
+            ("uni-edit apply --help", 1),
+            ("ls -la LegacySrc", 1),
+            ("sed -i 's/a/b/' file.txt", 0),
+            ("echo $CLAUDE_PLUGIN_ROOT 2>/dev/null || true", 1),
+            ("echo hi > /tmp/out.txt", 0),
+        ]
+        for command, expected_rc in cases:
+            with self.subTest(command=command):
+                rc, _ = run_lib_python("bash_should_verify_changed", command)
+                self.assertEqual(rc, expected_rc)
+
+    def test_post_tool_verify_skips_read_only_bash(self) -> None:
+        with self.isolated_temp_dir() as temp_dir:
+            root = Path(temp_dir)
+            (root / ".uni-edit.toml").write_text(
+                '[defaults]\nencoding = "auto"\nnewline = "preserve"\n',
+                encoding="utf-8",
+            )
+            target = root / "sample.txt"
+            target.write_text("hello\n", encoding="utf-8")
+
+            code, output = run_hook(
+                "post-tool-verify",
+                {
+                    "hook_event_name": "PostToolUse",
+                    "tool_name": "Bash",
+                    "tool_input": {
+                        "command": f"{REPO_ROOT}/uni-edit read {target} --json",
+                    },
+                },
+                cwd=root,
+            )
+
+            self.assertEqual(code, 0)
+            self.assertEqual(output, "{}")
+
+    def test_post_tool_verify_skips_ls(self) -> None:
+        code, output = run_hook(
+            "post-tool-verify",
+            {
+                "hook_event_name": "PostToolUse",
+                "tool_name": "Bash",
+                "tool_input": {"command": "ls LegacySrc"},
+            },
+        )
+
+        self.assertEqual(code, 0)
+        self.assertEqual(output, "{}")
+
+    def test_filter_new_messages_dedupes_session_warnings(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="uni-edit-dedup-", dir="/tmp") as temp_dir:
+            env = {
+                "TMPDIR": temp_dir,
+                "CLAUDE_CODE_SESSION_ID": "dedup-test",
+            }
+            payload = json.dumps(["same issue", "same issue", "new issue"])
+            _, first = run_lib_python("filter_new_messages_report", payload, env=env)
+            _, second = run_lib_python(
+                "filter_new_messages_report",
+                json.dumps(["same issue", "another new issue"]),
+                env=env,
+            )
+            self.assertEqual(first.splitlines(), ["same issue", "new issue"])
+            self.assertEqual(second.splitlines(), ["another new issue"])
+
+    def test_post_tool_verify_skips_write_outside_managed_scope(self) -> None:
+        with tempfile.TemporaryDirectory(
+            dir="/tmp",
+            prefix="uni-edit-hook-write-",
+        ) as temp_dir:
+            spec = Path(temp_dir) / "edit-spec.json"
+            spec.write_text("{}", encoding="utf-8")
+
+            code, output = run_hook(
+                "post-tool-verify",
+                {
+                    "hook_event_name": "PostToolUse",
+                    "tool_name": "Write",
+                    "tool_input": {"file_path": str(spec)},
+                },
+                cwd=REPO_ROOT,
+            )
+
+            self.assertEqual(code, 0)
+            self.assertEqual(output, "{}")
+
+    def test_post_tool_verify_skips_uni_edit_replace_help(self) -> None:
+        code, output = run_hook(
+            "post-tool-verify",
+            {
+                "hook_event_name": "PostToolUse",
+                "tool_name": "Bash",
+                "tool_input": {"command": "uni-edit replace --help"},
+            },
+        )
+
+        self.assertEqual(code, 0)
+        self.assertEqual(output, "{}")
+
+
+if __name__ == "__main__":
+    unittest.main()
