@@ -1,0 +1,61 @@
+# uni-edit
+
+A byte-preserving editing layer for AI agents working in repositories that mix encodings, BOMs, and line endings.
+
+## Language
+
+**Managed file**:
+A text file inside a uni-edit-enabled project that must be read and written only through the uni-edit CLI, never through an agent's native edit or direct shell write tools.
+_Avoid_: Protected file, guarded file, controlled file
+
+**uni-edit-enabled project**:
+A repository that contains a `.uni-edit.toml` config at or above the file being edited; the config root defines the project boundary.
+_Avoid_: Managed repo, uni-edit project
+
+**Byte profile**:
+The on-disk byte semantics of a file: encoding, BOM presence, newline style, and trailing-newline behavior.
+_Avoid_: File format, encoding metadata
+
+**Text view**:
+The UTF-8 string representation of a file's contents that agents read and edit; it is a view over bytes, not the authoritative representation.
+_Avoid_: File content, decoded text
+
+**Direct shell write**:
+Modifying a managed file through a Bash command, such as a redirect, in-place editor, or scripted open-for-write, instead of through uni-edit.
+_Avoid_: Shell bypass, raw write, native bash edit
+
+**Verify safety net**:
+A post-tool check that detects byte-profile violations after a write has already happened and reports them back to the agent without blocking or undoing the write.
+_Avoid_: Post-hook, rollback, hard verify
+
+**Scoped verify feedback**:
+A verify safety net that may scan broadly, such as all Git-changed files, but only reports issues for managed files back to the agent.
+_Avoid_: Full verify dump, filtered hook output
+
+**Plugin-bundled CLI**:
+The uni-edit executable shipped inside an agent plugin installation, resolved before project-local runners or PATH lookups.
+_Avoid_: Local runner, global install
+
+**Read proof**:
+Evidence that an agent read the current file version before writing. In uni-edit, established by anchor text (`old`) matching disk content together with `expect_hash` from a prior `read`.
+_Avoid_: Read-before-write, readFileState, session read
+
+**Hard constraint**:
+A tool-level gate that blocks the wrong write path before it executes, such as a PreToolUse deny on Edit, Write, or direct shell writes.
+_Avoid_: Enforcement hook, permission block
+
+**Soft constraint**:
+Session-level guidance that instructs the agent without blocking tool calls, such as skill injection at session start.
+_Avoid_: Prompt rule, policy reminder
+
+**Anchor text**:
+The `old` text in a replace edit that must match file content exactly before a write proceeds.
+_Avoid_: old_string, search string, find text
+
+**Ambiguous match**:
+When anchor text appears more than once and no occurrence is specified; uni-edit rejects the write rather than guessing.
+_Avoid_: Multiple matches, duplicate hit
+
+**Context expansion**:
+Including surrounding lines in anchor text to achieve a unique match without line numbers or occurrence.
+_Avoid_: Wider context, more lines in old
