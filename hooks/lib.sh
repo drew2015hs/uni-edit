@@ -146,18 +146,73 @@ def bash_should_verify_changed(command: str) -> bool:
     return has_write_pattern(command)
 
 
+def _unquoted_mask(command: str) -> str:
+    """Return a copy of command with quoted or escaped characters replaced by spaces.
+
+    Single quotes ('...'), double quotes ("..."), and backslash escapes (\X)
+    are treated as literal regions. The returned string preserves length so
+    redirect-detection regexes can run against it.
+    """
+    result = list(command)
+    i = 0
+    n = len(command)
+    while i < n:
+        ch = command[i]
+        if ch == "\\" and i + 1 < n:
+            result[i] = " "
+            result[i + 1] = " "
+            i += 2
+        elif ch == "'":
+            result[i] = " "
+            i += 1
+            while i < n and command[i] != "'":
+                result[i] = " "
+                i += 1
+            if i < n:
+                result[i] = " "
+                i += 1
+        elif ch == '"':
+            result[i] = " "
+            i += 1
+            while i < n and command[i] != '"':
+                if command[i] == "\\" and i + 1 < n:
+                    result[i] = " "
+                    result[i + 1] = " "
+                    i += 2
+                else:
+                    result[i] = " "
+                    i += 1
+            if i < n:
+                result[i] = " "
+                i += 1
+        else:
+            i += 1
+    return "".join(result)
+
+
 def has_write_pattern(command: str) -> bool:
-    patterns = [
+    # Code-level and command-level write calls are matched even inside quoted
+    # strings, because the quoted text is often the code/script that performs
+    # the write (e.g., python -c 'open("f","w")...' or bash -c '... | tee f').
+    code_patterns = [
         re.compile(r"\bsed\s+(?:-[^\s|;&]+\s+)*-i\S*"),
         re.compile(r"\bperl\s+(?:-[^\s|;&]+\s+)*-p\s*i"),
         re.compile(r"\bperl\s+-pi"),
-        re.compile(r">>"),
-        re.compile(r"(?<![0-9&<])(?<![<>])>(?![=>&-])"),
         re.compile(r"\btee\s+"),
         re.compile(r"open\([^)]*['\"]w"),
         re.compile(r"\.write(?:_text|_bytes)?\s*\("),
     ]
-    return any(pattern.search(command) for pattern in patterns)
+    if any(pattern.search(command) for pattern in code_patterns):
+        return True
+
+    # Shell-level redirect operators are only matched in unquoted regions.
+    # This prevents false positives such as angle brackets in git commit messages.
+    unquoted = _unquoted_mask(command)
+    redirect_patterns = [
+        re.compile(r">>"),
+        re.compile(r"(?<![0-9&<])(?<![<>])>(?![=>&-])"),
+    ]
+    return any(pattern.search(unquoted) for pattern in redirect_patterns)
 
 
 def looks_like_sed_script(token: str) -> bool:

@@ -193,6 +193,27 @@ class HookTests(unittest.TestCase):
                 rc, _ = run_lib_python("bash_should_verify_changed", command)
                 self.assertEqual(rc, expected_rc)
 
+    def test_has_write_pattern_quote_aware_redirects(self) -> None:
+        cases = [
+            # Quoted/escaped > should not be treated as redirect.
+            ('git commit -m "Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>"', 1),
+            ("git commit -m 'ticket: foo > bar'", 1),
+            ('echo "x > y"', 1),
+            ('echo "x >> y"', 1),
+            ('echo "foo \\u003e bar"', 1),
+            ('echo \\u003e file.txt', 1),
+            # Real redirects outside quotes are still caught.
+            ("echo hi > /tmp/out.txt", 0),
+            ("echo hi >> /tmp/out.txt", 0),
+            # Code-level writes inside strings are still caught.
+            ('python3 -c \'open("managed.txt","w").write("x")\'', 0),
+            ('bash -c "echo x | tee managed.txt"', 0),
+        ]
+        for command, expected_rc in cases:
+            with self.subTest(command=command):
+                rc, _ = run_lib_python("has_write_pattern", command)
+                self.assertEqual(rc, expected_rc)
+
     def test_post_tool_verify_skips_read_only_bash(self) -> None:
         with self.isolated_temp_dir() as temp_dir:
             root = Path(temp_dir)
