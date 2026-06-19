@@ -17,6 +17,10 @@ if [ -z "$command" ]; then
 fi
 
 if _hook_python is_uni_edit_command "$command"; then
+  if ! _hook_python allows_compound_uni_edit "$command"; then
+    emit_pre_tool_deny "Compound Bash: use one uni-edit command per Bash, or chain only uni-edit subcommands."
+    exit 0
+  fi
   printf '{}\n'
   exit 0
 fi

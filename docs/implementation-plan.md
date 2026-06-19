@@ -48,6 +48,16 @@
 - [x] 增加 `verify --changed` 与 git 集成
 - [ ] 增加 MCP / plugin 级直接调用能力（**门禁**：Phase 1 Claude Code plugin 验证通过后再做，见 `docs/adr/0002-defer-mcp-until-phase1-validated.md`）
 - [x] 增加更细粒度字节范围替换
+- [x] CLI `--require-hash` 默认开，`--no-require-hash` opt-out（grill F5，2026-06-19）
+- [x] CLI `read --lines START-END` 与 `inspect --field sha256`（grill F7，2026-06-19）
+- [x] CLI `replace`/`apply --json` 输出内嵌 `verified` 字段（grill F8，2026-06-19）
+- [x] CLI `apply -` stdin（grill F2/F3，ADR-0007）
+- [x] bash-guard：收紧 `uni-edit ... &&` 后续命令的放行/检测（grill F1/F18，2026-06-19）
+- [x] 链式 allowlist 宽模式：不实现；维持拆 Bash（grill F15/F18，见 permissions template）
+
+## Grill 2026-06-19
+
+Session `session-d`（consumer-repo-a）摩擦条目 F1–F18 已全部商讨；未决工程项收敛于本文件 Phase 4 与 [`docs/findings/2026-06-19-agent-workflow-friction.md`](findings/2026-06-19-agent-workflow-friction.md) F18 状态表。
 
 ## 当前实现范围
 

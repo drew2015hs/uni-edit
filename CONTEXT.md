@@ -59,3 +59,23 @@ _Avoid_: Multiple matches, duplicate hit
 **Context expansion**:
 Including surrounding lines in anchor text to achieve a unique match without line numbers or occurrence.
 _Avoid_: Wider context, more lines in old
+
+**Host permission gate**:
+The agent host's Bash allowlist and security heuristics that may prompt before a shell command runs; separate from uni-edit hooks and evaluated before PreToolUse.
+_Avoid_: Hook permission, uni-edit gate
+
+**Edit spec**:
+A JSON document listing the target file, expect_hash, and one or more structured edits consumed by `uni-edit apply`.
+_Avoid_: Patch file, diff spec
+
+**Spec staging**:
+Writing an edit spec to a temporary path before invoking `uni-edit apply`, because Phase 1 `apply` accepts only a file path.
+_Avoid_: Temp file workaround, spec file
+
+**Compound Bash invocation**:
+A single Bash tool call that chains multiple shell steps, such as spec staging and `uni-edit apply`, in one command string.
+_Avoid_: Shell script chain, one-liner pipeline
+
+**Constrained write allowance**:
+A host permission rule that auto-approves uni-edit Bash subcommands; it skips per-call prompts but still grants file-write capability subject to uni-edit anchor and hash checks.
+_Avoid_: Read-only whitelist, safe list

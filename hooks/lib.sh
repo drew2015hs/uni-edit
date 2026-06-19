@@ -146,10 +146,68 @@ def bash_should_verify_changed(command: str) -> bool:
     return has_write_pattern(command)
 
 
+def split_compound_segments(command: str) -> list[str]:
+    segments: list[str] = []
+    current: list[str] = []
+    i = 0
+    n = len(command)
+    while i < n:
+        ch = command[i]
+        if ch == "\\" and i + 1 < n:
+            current.append(command[i : i + 2])
+            i += 2
+        elif ch == "'":
+            current.append(ch)
+            i += 1
+            while i < n and command[i] != "'":
+                current.append(command[i])
+                i += 1
+            if i < n:
+                current.append(command[i])
+                i += 1
+        elif ch == '"':
+            current.append(ch)
+            i += 1
+            while i < n and command[i] != '"':
+                if command[i] == "\\" and i + 1 < n:
+                    current.append(command[i : i + 2])
+                    i += 2
+                else:
+                    current.append(command[i])
+                    i += 1
+            if i < n:
+                current.append(command[i])
+                i += 1
+        elif ch == "&" and i + 1 < n and command[i + 1] == "&":
+            segment = "".join(current).strip()
+            if segment:
+                segments.append(segment)
+            current = []
+            i += 2
+            while i < n and command[i].isspace():
+                i += 1
+        else:
+            current.append(ch)
+            i += 1
+    segment = "".join(current).strip()
+    if segment:
+        segments.append(segment)
+    return segments
+
+
+def allows_compound_uni_edit(command: str) -> bool:
+    if not is_uni_edit_command(command):
+        return True
+    segments = split_compound_segments(command)
+    if len(segments) <= 1:
+        return True
+    return all(is_uni_edit_command(segment) for segment in segments)
+
+
 def _unquoted_mask(command: str) -> str:
     """Return a copy of command with quoted or escaped characters replaced by spaces.
 
-    Single quotes ('...'), double quotes ("..."), and backslash escapes (\X)
+    Single quotes ('...'), double quotes ("..."), and backslash escapes (\\X)
     are treated as literal regions. The returned string preserves length so
     redirect-detection regexes can run against it.
     """
@@ -420,6 +478,8 @@ if command == "parse_command":
     raise SystemExit(0)
 if command == "is_uni_edit_command":
     raise SystemExit(0 if is_uni_edit_command(sys.argv[2]) else 1)
+if command == "allows_compound_uni_edit":
+    raise SystemExit(0 if allows_compound_uni_edit(sys.argv[2]) else 1)
 if command == "bash_should_verify_changed":
     raise SystemExit(0 if bash_should_verify_changed(sys.argv[2]) else 1)
 if command == "has_write_pattern":

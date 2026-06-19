@@ -164,6 +164,112 @@ class CliEntryTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(path.read_text(encoding="utf-8"), "one\n2\n")
 
+    def test_cli_apply_from_stdin(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            path = root / "sample.txt"
+            path.write_text("one\ntwo\n", encoding="utf-8")
+
+            inspect_result = self.run_cli("inspect", str(path), "--json", cwd=root)
+            sha256 = json.loads(inspect_result.stdout)["sha256"]
+            spec = json.dumps(
+                {
+                    "file": str(path),
+                    "expect_hash": sha256,
+                    "edits": [
+                        {
+                            "type": "replace",
+                            "old": "two\n",
+                            "new": "2\n",
+                        }
+                    ],
+                }
+            )
+
+            result = subprocess.run(
+                [str(UNI_EDIT), "apply", "-", "--json"],
+                cwd=root,
+                input=spec,
+                capture_output=True,
+                text=True,
+            )
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(path.read_text(encoding="utf-8"), "one\n2\n")
+    def test_cli_inspect_field_sha256(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            path = root / "sample.txt"
+            path.write_text("hello\n", encoding="utf-8")
+
+            full = self.run_cli("inspect", str(path), "--json")
+            sha256 = json.loads(full.stdout)["sha256"]
+
+            result = self.run_cli("inspect", str(path), "--field", "sha256")
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), sha256)
+
+    def test_cli_read_lines_range(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            path = root / "sample.txt"
+            path.write_text("one\ntwo\nthree\n", encoding="utf-8")
+
+            result = self.run_cli("read", str(path), "--lines", "2-2")
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, "two\n")
+
+            payload = json.loads(self.run_cli("read", str(path), "--lines", "2-3", "--json").stdout)
+            self.assertEqual(payload["text"], "two\nthree\n")
+            self.assertEqual(payload["line_start"], 2)
+            self.assertEqual(payload["line_end"], 3)
+
+    def test_cli_replace_requires_hash_by_default(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            path = root / "sample.txt"
+            path.write_text("before\n", encoding="utf-8")
+
+            result = self.run_cli(
+                "replace",
+                str(path),
+                "--old",
+                "before\n",
+                "--new",
+                "after\n",
+                "--json",
+            )
+
+            self.assertEqual(result.returncode, 1)
+            payload = json.loads(result.stderr)
+            self.assertEqual(payload["error"], "hash_required")
+
+    def test_cli_replace_json_includes_verified(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            path = root / "sample.txt"
+            path.write_text("before\n", encoding="utf-8")
+            sha256 = json.loads(self.run_cli("read", str(path), "--json").stdout)["sha256"]
+
+            result = self.run_cli(
+                "replace",
+                str(path),
+                "--old",
+                "before\n",
+                "--new",
+                "after\n",
+                "--expect-hash",
+                sha256,
+                "--json",
+            )
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            payload = json.loads(result.stdout)
+            self.assertTrue(payload["verified"]["ok"])
+
+
 
 if __name__ == "__main__":
     unittest.main()

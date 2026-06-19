@@ -95,10 +95,24 @@ def inspect_file(file_path: Path, config_path: Path | None = None) -> FileProfil
     return loaded.profile
 
 
-def read_file(file_path: Path, config_path: Path | None = None) -> dict[str, object]:
+def read_file(
+    file_path: Path,
+    config_path: Path | None = None,
+    *,
+    line_start: int | None = None,
+    line_end: int | None = None,
+) -> dict[str, object]:
     loaded = load_file(file_path, config_path=config_path)
+    text = loaded.text
+    if line_start is not None or line_end is not None:
+        if line_start is None or line_end is None:
+            raise UniEditError("line range requires both start and end", code="invalid_arguments")
+        text = slice_line_range(text, line_start, line_end)
     data = loaded.profile.to_dict()
-    data["text"] = loaded.text
+    data["text"] = text
+    if line_start is not None and line_end is not None:
+        data["line_start"] = line_start
+        data["line_end"] = line_end
     return data
 
 
@@ -109,9 +123,12 @@ def replace_in_file(
     occurrence: int | None = None,
     expect_hash: str | None = None,
     config_path: Path | None = None,
+    *,
+    require_hash: bool = False,
+    auto_verify: bool = False,
 ) -> dict[str, object]:
     loaded = load_file(file_path, config_path=config_path)
-    check_expected_hash(loaded, expect_hash, file_path)
+    check_expected_hash(loaded, expect_hash, file_path, require_hash=require_hash)
     ensure_write_safe(loaded)
 
     target_newline = resolve_write_newline(loaded.rule.newline, loaded.profile.dominant_newline)
@@ -122,18 +139,44 @@ def replace_in_file(
         target_newline=target_newline,
         occurrence=occurrence,
     )
-    return finalize_write(loaded, updated_text, match_count=match_count, used_old=used_old)
+    result = finalize_write(loaded, updated_text, match_count=match_count, used_old=used_old)
+    if auto_verify:
+        enrich_write_result(result, loaded.path, config_path)
+    return result
 
 
-def apply_spec(spec_path: Path, config_path: Path | None = None) -> dict[str, object]:
+def apply_spec(
+    spec_path: Path,
+    config_path: Path | None = None,
+    *,
+    require_hash: bool = False,
+    auto_verify: bool = False,
+) -> dict[str, object]:
     spec_file = spec_path.resolve()
     try:
         with spec_file.open("r", encoding="utf-8") as handle:
-            spec = json.load(handle)
-    except json.JSONDecodeError as error:
-        raise UniEditError(f"invalid JSON in apply spec: {error}", code="invalid_spec") from error
+            spec_text = handle.read()
     except OSError as error:
         raise UniEditError(f"cannot read apply spec {spec_file}: {error}", code="invalid_spec") from error
+    return apply_spec_text(
+        spec_text,
+        config_path=config_path,
+        require_hash=require_hash,
+        auto_verify=auto_verify,
+    )
+
+
+def apply_spec_text(
+    spec_text: str,
+    config_path: Path | None = None,
+    *,
+    require_hash: bool = False,
+    auto_verify: bool = False,
+) -> dict[str, object]:
+    try:
+        spec = json.loads(spec_text)
+    except json.JSONDecodeError as error:
+        raise UniEditError(f"invalid JSON in apply spec: {error}", code="invalid_spec") from error
 
     if not isinstance(spec, dict):
         raise UniEditError("apply spec must be a JSON object", code="invalid_spec")
@@ -147,7 +190,7 @@ def apply_spec(spec_path: Path, config_path: Path | None = None) -> dict[str, ob
         file_path = (Path.cwd() / file_path).resolve()
 
     loaded = load_file(file_path, config_path=config_path)
-    check_expected_hash(loaded, spec.get("expect_hash"), file_path)
+    check_expected_hash(loaded, spec.get("expect_hash"), file_path, require_hash=require_hash)
     ensure_write_safe(loaded)
 
     edits = spec.get("edits")
@@ -173,7 +216,10 @@ def apply_spec(spec_path: Path, config_path: Path | None = None) -> dict[str, ob
         total_matches += match_count
         last_used_old = used_old
 
-    return finalize_write(loaded, text, match_count=total_matches, used_old=last_used_old)
+    result = finalize_write(loaded, text, match_count=total_matches, used_old=last_used_old)
+    if auto_verify:
+        enrich_write_result(result, file_path, config_path)
+    return result
 
 
 def verify_file(file_path: Path, config_path: Path | None = None) -> dict[str, object]:
@@ -678,8 +724,71 @@ def ensure_write_safe(loaded: LoadedFile) -> None:
         )
 
 
-def check_expected_hash(loaded: LoadedFile, expect_hash: object, file_path: Path) -> None:
+def parse_line_range(spec: str) -> tuple[int, int]:
+    value = spec.strip()
+    if not value:
+        raise UniEditError("line range cannot be empty", code="invalid_arguments")
+    if "-" in value:
+        start_text, end_text = value.split("-", 1)
+        try:
+            line_start = int(start_text.strip())
+            line_end = int(end_text.strip())
+        except ValueError as error:
+            raise UniEditError(f"invalid line range: {spec}", code="invalid_arguments") from error
+    else:
+        try:
+            line_start = int(value)
+        except ValueError as error:
+            raise UniEditError(f"invalid line range: {spec}", code="invalid_arguments") from error
+        line_end = line_start
+    if line_start < 1 or line_end < line_start:
+        raise UniEditError(f"invalid line range: {spec}", code="invalid_arguments")
+    return line_start, line_end
+
+
+def slice_line_range(text: str, line_start: int, line_end: int) -> str:
+    lines = text.splitlines(keepends=True)
+    if not lines and text:
+        lines = [text]
+    if line_start > len(lines):
+        return ""
+    end = min(line_end, len(lines))
+    return "".join(lines[line_start - 1 : end])
+
+
+def profile_field_value(profile: FileProfile, field: str) -> object:
+    data = profile.to_dict()
+    if field not in data:
+        raise UniEditError(f"unknown inspect field: {field}", code="invalid_arguments")
+    return data[field]
+
+
+def enrich_write_result(
+    result: dict[str, object],
+    file_path: Path,
+    config_path: Path | None = None,
+) -> dict[str, object]:
+    verification = verify_file(file_path, config_path=config_path)
+    result["verified"] = {
+        "ok": verification["ok"],
+        "issues": verification["issues"],
+    }
+    return result
+
+
+def check_expected_hash(
+    loaded: LoadedFile,
+    expect_hash: object,
+    file_path: Path,
+    *,
+    require_hash: bool = False,
+) -> None:
     if expect_hash is None:
+        if require_hash:
+            raise UniEditError(
+                f"expect_hash is required for {file_path}; use --no-require-hash to opt out",
+                code="hash_required",
+            )
         return
     if not isinstance(expect_hash, str) or not expect_hash:
         raise UniEditError("expect_hash must be a non-empty string", code="invalid_arguments")

@@ -2,6 +2,11 @@
 encoding = "auto"
 newline = "preserve"
 
+[[rules]]
+glob = "tests/**"
+encoding = "utf-8"
+ewline = "lf"
+
 # Add explicit rules for legacy areas where auto-detection is not enough.
 #
 # [[rules]]

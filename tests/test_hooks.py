@@ -302,6 +302,33 @@ class HookTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(output, "{}")
 
+    def test_allows_compound_uni_edit_only(self) -> None:
+        cases = [
+            ("uni-edit read file.txt --json", 0),
+            ("uni-edit read file.txt --json && uni-edit verify file.txt --json", 0),
+            ("uni-edit replace file.txt --old a --new b && git commit -m msg", 1),
+        ]
+        for command, expected_rc in cases:
+            with self.subTest(command=command):
+                rc, _ = run_lib_python("allows_compound_uni_edit", command)
+                self.assertEqual(rc, expected_rc)
+
+    def test_pre_tool_bash_guard_denies_compound_uni_edit_with_git(self) -> None:
+        code, output = run_hook(
+            "pre-tool-bash-guard",
+            {
+                "hook_event_name": "PreToolUse",
+                "tool_name": "Bash",
+                "tool_input": {
+                    "command": "uni-edit replace file.txt --old a --new b && git add file.txt",
+                },
+            },
+        )
+
+        self.assertEqual(code, 0)
+        payload = json.loads(output)
+        self.assertEqual(payload["hookSpecificOutput"]["permissionDecision"], "deny")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -68,6 +68,15 @@ Safely replaces one text fragment. By default it fails if the target matches mor
 
 Applies a structured JSON edit spec. Supported edit types are `replace`, `insert_before`, `insert_after`, `replace_span`, and `replace_bytes`:
 
+Read spec from a file path or stdin (`apply -`):
+
+```bash
+uni-edit apply - --json <<'EOF'
+{"file":"path/to/file","expect_hash":"sha256-here","edits":[...]}
+EOF
+```
+
+
 ```json
 {
   "file": "legacy/sample.txt",

@@ -50,7 +50,20 @@ MCP changes *how* the allowed write path is invoked; hooks remain the enforcemen
 - SessionStart CLI hint shows a normalized path without `//`.
 - Cleaner UX still requires Phase 2 MCP; Phase 1.5 only reduces noise within Bash constraints.
 
-## References
+
+
+## Amendment (2026-06-19, grill F4)
+
+**Partially superseded by ADR-0007.** Skill guidance item 3 (prefer Bash `printf`/heredoc for `/tmp` edit specs) no longer applies to multi-edit `apply`.
+
+**Current agent priority** (documented in `skills/using-uni-edit/SKILL.md`, Workflow priority):
+
+1. `uni-edit apply -` heredoc
+2. `replace` with `--old-file` / `--new-file` (fragments via prior Write or short stdin)
+3. Write `/tmp` spec + separate `uni-edit apply` tool call
+4. Never chain shell redirects and `uni-edit` in one Bash
+
+Item 3's ban on native Write for `/tmp` is relaxed for split tool calls only; chaining remains forbidden.## References
 
 - Session analysis: `session-c`
 - ADR-0002 (defer MCP), ADR-0003 (global PATH)

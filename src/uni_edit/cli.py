@@ -8,7 +8,10 @@ import sys
 from .core import (
     UniEditError,
     apply_spec,
+    apply_spec_text,
     inspect_file,
+    parse_line_range,
+    profile_field_value,
     read_file,
     replace_in_file,
     verify_changed,
@@ -22,12 +25,27 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         if args.command == "inspect":
-            result = inspect_file(Path(args.file), config_path=_path_or_none(args.config))
-            emit(result.to_dict(), args.json, render_profile)
+            profile = inspect_file(Path(args.file), config_path=_path_or_none(args.config))
+            if args.field:
+                value = profile_field_value(profile, args.field)
+                if args.json:
+                    print(json.dumps({args.field: value}, ensure_ascii=False, indent=2))
+                else:
+                    print(value)
+                return 0
+            emit(profile.to_dict(), args.json, render_profile)
             return 0
 
         if args.command == "read":
-            result = read_file(Path(args.file), config_path=_path_or_none(args.config))
+            line_start = line_end = None
+            if args.lines:
+                line_start, line_end = parse_line_range(args.lines)
+            result = read_file(
+                Path(args.file),
+                config_path=_path_or_none(args.config),
+                line_start=line_start,
+                line_end=line_end,
+            )
             if args.json:
                 print(json.dumps(result, ensure_ascii=False, indent=2))
             else:
@@ -42,12 +60,27 @@ def main(argv: list[str] | None = None) -> int:
                 occurrence=args.occurrence,
                 expect_hash=args.expect_hash,
                 config_path=_path_or_none(args.config),
+                require_hash=args.require_hash,
+                auto_verify=args.json,
             )
             emit(result, args.json, render_write_result)
             return 0
 
         if args.command == "apply":
-            result = apply_spec(Path(args.spec), config_path=_path_or_none(args.config))
+            if args.spec == "-":
+                result = apply_spec_text(
+                    sys.stdin.read(),
+                    config_path=_path_or_none(args.config),
+                    require_hash=args.require_hash,
+                    auto_verify=args.json,
+                )
+            else:
+                result = apply_spec(
+                    Path(args.spec),
+                    config_path=_path_or_none(args.config),
+                    require_hash=args.require_hash,
+                    auto_verify=args.json,
+                )
             emit(result, args.json, render_write_result)
             return 0
 
@@ -80,11 +113,13 @@ def build_parser() -> argparse.ArgumentParser:
     inspect_parser = subparsers.add_parser("inspect", help="Inspect file encoding and newline profile")
     inspect_parser.add_argument("file")
     inspect_parser.add_argument("--config")
+    inspect_parser.add_argument("--field", help="Emit a single profile field (e.g. sha256)")
     inspect_parser.add_argument("--json", action="store_true")
 
     read_parser = subparsers.add_parser("read", help="Read a file as UTF-8 text")
     read_parser.add_argument("file")
     read_parser.add_argument("--config")
+    read_parser.add_argument("--lines", help="1-based line range, e.g. 10-20 or 10")
     read_parser.add_argument("--json", action="store_true")
 
     replace_parser = subparsers.add_parser("replace", help="Replace one text fragment safely")
@@ -95,11 +130,25 @@ def build_parser() -> argparse.ArgumentParser:
     replace_parser.add_argument("--new-file")
     replace_parser.add_argument("--occurrence", type=int)
     replace_parser.add_argument("--expect-hash")
+    replace_parser.add_argument(
+        "--no-require-hash",
+        action="store_false",
+        dest="require_hash",
+        help="Allow writes without expect_hash (default: required)",
+    )
+    replace_parser.set_defaults(require_hash=True)
     replace_parser.add_argument("--config")
     replace_parser.add_argument("--json", action="store_true")
 
     apply_parser = subparsers.add_parser("apply", help="Apply a JSON edit spec")
     apply_parser.add_argument("spec")
+    apply_parser.add_argument(
+        "--no-require-hash",
+        action="store_false",
+        dest="require_hash",
+        help="Allow apply specs without expect_hash (default: required)",
+    )
+    apply_parser.set_defaults(require_hash=True)
     apply_parser.add_argument("--config")
     apply_parser.add_argument("--json", action="store_true")
 
@@ -149,18 +198,22 @@ def render_profile(payload: dict[str, object]) -> str:
 
 def render_write_result(payload: dict[str, object]) -> str:
     profile = payload["profile"]
-    return "\n".join(
-        [
-            f"changed: {payload['changed']}",
-            f"before_sha256: {payload['before_sha256']}",
-            f"after_sha256: {payload['after_sha256']}",
-            f"match_count: {payload['match_count']}",
-            f"path: {profile['path']}",
-            f"encoding: {profile['encoding']}",
-            f"bom: {profile['bom']}",
-            f"newline: {profile['newline']}",
-        ]
-    )
+    lines = [
+        f"changed: {payload['changed']}",
+        f"before_sha256: {payload['before_sha256']}",
+        f"after_sha256: {payload['after_sha256']}",
+        f"match_count: {payload['match_count']}",
+        f"path: {profile['path']}",
+        f"encoding: {profile['encoding']}",
+        f"bom: {profile['bom']}",
+        f"newline: {profile['newline']}",
+    ]
+    verified = payload.get("verified")
+    if isinstance(verified, dict):
+        lines.append(f"verified.ok: {verified.get('ok')}")
+        for issue in verified.get("issues") or []:
+            lines.append(f"verified.issue: {issue}")
+    return "\n".join(lines)
 
 
 def render_verify_result(payload: dict[str, object]) -> str:
