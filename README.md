@@ -127,7 +127,36 @@ This repository includes multiple integration layers:
 - `GEMINI.md`: Gemini extension bootstrap
 - `.codex/INSTALL.md`: Codex skill install notes
 - `.opencode/INSTALL.md`: OpenCode plugin install notes
+- `.claude/INSTALL.md`: Claude Code plugin first-time install
 - `.claude-plugin/` and `.cursor-plugin/`: plugin metadata
+
+### Claude Code: after you change this repo
+
+Run this checklist whenever you change CLI, hooks, or `skills/using-uni-edit/SKILL.md` and want agents to pick it up. First-time install is in `.claude/INSTALL.md`.
+
+```bash
+# 1. Refresh the local marketplace (this repo is the source)
+claude plugin marketplace update uni-edit-dev
+
+# 2. Reinstall the plugin so cache picks up the new tree
+claude plugin uninstall uni-edit@uni-edit-dev --scope project -y
+claude plugin install uni-edit@uni-edit-dev --scope project
+
+# 3. Point PATH uni-edit at the current CLI (required for agent Bash)
+/path/to/uni_edit_tool/scripts/install-cli-path.sh /path/to/uni_edit_tool/uni-edit
+```
+
+Verify:
+
+```bash
+claude plugin details uni-edit@uni-edit-dev
+which uni-edit && readlink "$(which uni-edit)"
+uni-edit inspect . --json
+```
+
+In an **already open** Claude Code session, run `/reload-plugins` so SessionStart reinjects the updated skill. New sessions load automatically.
+
+**Consumer repos** (for example `consumer-repo-a`): if the repo root has a `./uni-edit` wrapper that delegates to `PATH`, step 3 is enough; no wrapper edit needed. Re-copy `.uni-edit.toml` or permission templates only when those files change in `docs/`.
 
 ## Current scope
 
