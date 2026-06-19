@@ -9,6 +9,7 @@ from .core import (
     UniEditError,
     apply_spec,
     apply_spec_text,
+    format_numbered_lines,
     inspect_file,
     parse_line_range,
     profile_field_value,
@@ -48,6 +49,8 @@ def main(argv: list[str] | None = None) -> int:
             )
             if args.json:
                 print(json.dumps(result, ensure_ascii=False, indent=2))
+            elif line_start is not None and line_end is not None:
+                sys.stdout.write(format_numbered_lines(result["lines"]))  # type: ignore[arg-type]
             else:
                 sys.stdout.write(result["text"])
             return 0

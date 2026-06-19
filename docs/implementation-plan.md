@@ -50,6 +50,7 @@
 - [x] 增加更细粒度字节范围替换
 - [x] CLI `--require-hash` 默认开，`--no-require-hash` opt-out（grill F5，2026-06-19）
 - [x] CLI `read --lines START-END` 与 `inspect --field sha256`（grill F7，2026-06-19）
+- [x] `read --lines` 输出分层：stdout `N:content`、JSON `text` 无编号、`lines[n].text` 作 anchor（ADR-0009，2026-06-19）
 - [x] CLI `replace`/`apply --json` 输出内嵌 `verified` 字段（grill F8，2026-06-19）
 - [x] CLI `apply -` stdin（grill F2/F3，ADR-0007）
 - [x] bash-guard：收紧 `uni-edit ... &&` 后续命令的放行/检测（grill F1/F18，2026-06-19）

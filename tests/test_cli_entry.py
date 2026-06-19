@@ -219,10 +219,14 @@ class CliEntryTests(unittest.TestCase):
             result = self.run_cli("read", str(path), "--lines", "2-2")
 
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(result.stdout, "two\n")
+            self.assertEqual(result.stdout, "2:two\n")
 
             payload = json.loads(self.run_cli("read", str(path), "--lines", "2-3", "--json").stdout)
             self.assertEqual(payload["text"], "two\nthree\n")
+            self.assertEqual(payload["lines"], [
+                {"number": 2, "text": "two\n"},
+                {"number": 3, "text": "three\n"},
+            ])
             self.assertEqual(payload["line_start"], 2)
             self.assertEqual(payload["line_end"], 3)
 

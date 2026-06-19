@@ -104,15 +104,17 @@ def read_file(
 ) -> dict[str, object]:
     loaded = load_file(file_path, config_path=config_path)
     text = loaded.text
+    data = loaded.profile.to_dict()
     if line_start is not None or line_end is not None:
         if line_start is None or line_end is None:
             raise UniEditError("line range requires both start and end", code="invalid_arguments")
-        text = slice_line_range(text, line_start, line_end)
-    data = loaded.profile.to_dict()
-    data["text"] = text
-    if line_start is not None and line_end is not None:
+        raw_text, line_entries = slice_line_range_entries(text, line_start, line_end)
+        data["text"] = raw_text
+        data["lines"] = line_entries
         data["line_start"] = line_start
         data["line_end"] = line_end
+    else:
+        data["text"] = text
     return data
 
 
@@ -754,6 +756,31 @@ def slice_line_range(text: str, line_start: int, line_end: int) -> str:
         return ""
     end = min(line_end, len(lines))
     return "".join(lines[line_start - 1 : end])
+
+
+def slice_line_range_entries(
+    text: str, line_start: int, line_end: int
+) -> tuple[str, list[dict[str, object]]]:
+    lines = text.splitlines(keepends=True)
+    if not lines and text:
+        lines = [text]
+    if line_start > len(lines):
+        return "", []
+    end = min(line_end, len(lines))
+    sliced = lines[line_start - 1 : end]
+    entries: list[dict[str, object]] = []
+    for line_no, line in enumerate(sliced, start=line_start):
+        entries.append({"number": line_no, "text": line})
+    return "".join(sliced), entries
+
+
+def format_numbered_lines(line_entries: list[dict[str, object]]) -> str:
+    parts: list[str] = []
+    for entry in line_entries:
+        line_no = entry["number"]
+        line = str(entry["text"])
+        parts.append(f"{line_no}:{line.rstrip(chr(10) + chr(13))}\n")
+    return "".join(parts)
 
 
 def profile_field_value(profile: FileProfile, field: str) -> object:

@@ -118,9 +118,53 @@ Every `replace` and `apply` **must** include `expect_hash` from the most recent 
 
 Do **not** pipe `uni-edit` into `python3` to slice lines or extract `sha256`.
 
-- **Hash**: use `sha256` from the latest `uni-edit read FILE --json`, or `uni-edit inspect FILE --field sha256` (not `inspect | python3`).
-- **Line context**: `uni-edit read FILE --lines START-END` (1-based, inclusive), or `rg -n 'pattern' FILE` for search.
-- **Writes**: `replace`/`apply` require `expect_hash` by default; use `--no-require-hash` only when opting out intentionally.
+### Hash
+
+- **Do**: `uni-edit inspect FILE --field sha256`
+- **Do**: `sha256` from `uni-edit read FILE --json` (full read, no `--lines`)
+- **Do not**: `uni-edit read FILE --field sha256` (`--field` is **inspect-only**)
+- **Do not**: `inspect | python3` or any python pipe
+
+### `read --lines` output shape
+
+`uni-edit read FILE --lines START-END` (1-based, inclusive). Two outputs - do not mix them up:
+
+| Output | Line numbers? | Use for |
+|--------|---------------|---------|
+| Plain stdout (no `--json`) | Yes: `N:content` like `rg -n` | Scanning only |
+| JSON `text` | **No** - raw file bytes for the slice | Same as full-read `text`; not for display |
+| JSON `lines[n].text` | `number` is separate field | **Copy into `replace` anchor** |
+
+Example plain stdout:
+
+```text
+4:// @version      1.15
+```
+
+Example JSON (`read FILE --lines 4-4 --json`):
+
+```json
+{
+  "text": "// @version      1.15\n",
+  "lines": [{ "number": 4, "text": "// @version      1.15\n" }]
+}
+```
+
+### Anchor source rules (read before replace)
+
+When building `--old` / `--new` or `--old-file` / `--new-file`:
+
+1. **Do** use `lines[n].text` from `read --lines ... --json` (exact bytes, including trailing newline).
+2. **Do** write those bytes to `/tmp/old.txt` via native Write, then `replace --old-file`.
+3. **Do not** copy plain stdout `4:// @version...` into an anchor (`4:` is display-only).
+4. **Do not** invent line numbers inside JSON `text` - it has no `N:` prefix.
+5. **Do not** pass `--old '// line\n'` with `'\n'` in single quotes - Bash keeps backslash-n as two characters; `replace` returns `target_not_found`.
+
+For search by pattern (not line range), use `rg -n 'pattern' FILE`.
+
+### Writes
+
+`replace`/`apply` require `expect_hash` by default; use `--no-require-hash` only when opting out intentionally.
 
 Never add fragmented `python3 -c "..."` entries to permission allowlists.
 
@@ -146,15 +190,24 @@ uni-edit replace path/to/file \
 
 For a single `// @version` or similar one-line bump, use **`replace` only**. Do **not** create an `apply` spec.
 
+Workflow:
+
+1. `uni-edit read FILE --json` - save `sha256` (full read, not `--lines`).
+2. `uni-edit read FILE --lines N-N --json` - find the version line number `N`, copy `lines[0].text` exactly.
+3. Native Write `/tmp/old-version.txt` with that exact bytes; Write `/tmp/new-version.txt` with bumped version (same spacing/newline).
+4. One Bash:
+
 ```bash
 uni-edit replace path/to/file \
-  --old '// @version      1.12\n' \
-  --new '// @version      1.13\n' \
-  --expect-hash SHA_FROM_READ \
+  --old-file /tmp/old-version.txt \
+  --new-file /tmp/new-version.txt \
+  --expect-hash SHA_FROM_STEP_1 \
   --json
 ```
 
-If quoting is awkward, use `--old-file` / `--new-file` with two one-line temp files (Write in a prior tool call). Still one `uni-edit replace` Bash call.
+5. `uni-edit verify FILE --json`
+
+Do **not** use inline `--old`/`--new` for version lines unless you are certain shell quoting preserves the trailing newline. Prefer `--old-file`/`--new-file` every time.
 
 ## Temporary edit specs
 
