@@ -9,6 +9,19 @@ description: Use when reading or modifying files in repositories that mix encodi
 
 That is unacceptable for repositories with mixed encodings or mixed line endings.
 
+## Default decision table
+
+Choose the narrowest path that gives a unique anchor and enough context.
+
+| Situation | Workflow |
+|-----------|----------|
+| Known line or small range | `inspect` -> `read --lines START-END --json` -> `replace` or `apply` -> `verify FILE` |
+| Only a keyword is known | `rg -n` to locate candidates -> `read --lines` around the chosen anchor -> write -> verify |
+| Several related edits in one file | collect focused anchors with `read --lines`, then run one `apply -` or one spec file -> verify once |
+| Context or anchor uniqueness is uncertain | full `read FILE --json` or multiple line windows -> write -> verify |
+
+Escalate to full `read FILE --json` when anchor text may not be unique, the edit depends on wider structure, `inspect` reports encoding or newline risk, a prior edit shifted line numbers, or the task is a broad refactor. Do not full-read a large file only to fetch a hash.
+
 ## CLI command
 
 Run `uni-edit` as a normal shell command. Claude Code Bash does **not** inherit `$CLAUDE_PLUGIN_ROOT`.
@@ -48,7 +61,7 @@ When the uni-edit plugin is active, SessionStart already injects this skill. **D
 
 Agents only have generic tools (`Bash`, `Write`, `Edit`). There is no native `uni-edit()` tool yet. Run **one** `uni-edit <subcommand> ... --json` per Bash call.
 
-**Never** put shell redirects (`>`, `>>`, heredoc) and `uni-edit` in the same Bash command. Phase 2 MCP will expose typed tools (`inspect`, `read`, `replace`) without shell noise.
+Do not combine file-staging redirects (`>`, `>>`, `cat > /tmp/...`) with a later `uni-edit` command in the same Bash call. The exception is a heredoc used as stdin for `uni-edit apply -`. Phase 2 MCP will expose typed tools (`inspect`, `read`, `replace`) without shell noise.
 
 ## Git and validation chains
 
@@ -81,20 +94,30 @@ When choosing how to pass edit content to uni-edit:
 
 Native Write to `/tmp` is acceptable for fragments or specs when split across tool calls (hooks skip verify on non-managed paths).
 
+## Low-noise rules
+
+- Do not full-read a large file only to fetch a hash; focused `read --lines ... --json` also returns `sha256`.
+- Do not use `inspect --field sha256` as write proof; writes need a prior `read`.
+- Do not repeat `inspect` or `read` for the same unchanged file.
+- Do not pipe `uni-edit` output into `python3` for slicing or hash extraction.
+- Do not use `apply` for a one-line version bump; use `replace`.
+- Do not run `verify --changed` after a single file write; run `verify FILE --json`.
+- Do not chain validation, git, and uni-edit commands in one Bash call.
+
 ## Required workflow
 
 For any file that may be encoding-sensitive or newline-sensitive:
 
 1. Inspect the file:
    `uni-edit inspect FILE --json`
-2. Read the UTF-8 view:
-   `uni-edit read FILE --json`
+2. Read the smallest UTF-8 view that proves the edit and returns the current `sha256`:
+   `uni-edit read FILE --lines START-END --json` for known local edits, or `uni-edit read FILE --json` when file-level context is required.
 3. Prepare a structured edit with `expect_hash` from step 2:
    `uni-edit replace ... --expect-hash SHA` or `uni-edit apply -` / `apply SPEC` with `"expect_hash"` in the JSON
 4. **Verify** (required):
    `uni-edit verify FILE --json` - must run after every write; do not skip.
 
-Keep the workflow to one inspect, one read (save `sha256`), one replace/apply, one verify. Avoid extra Bash steps unless required.
+Keep the workflow to one inspect, one focused read, one replace/apply, one verify when possible. Re-read after a write before editing the same file again.
 
 ## Forbidden write paths
 
@@ -109,9 +132,10 @@ Do not use these on managed files:
 
 ## Read proof and expect_hash
 
-Every `replace` and `apply` **must** include `expect_hash` from the most recent `uni-edit read FILE --json` for that file. Do not reuse a hash from `inspect` alone or from an earlier read after any write.
+Every `replace` and `apply` **must** include `expect_hash` from the most recent `uni-edit read FILE ... --json` for that file. A focused `read --lines` counts as read proof because it returns the current `sha256` and exact anchor text. Do not reuse a hash from `inspect` alone or from an earlier read after any write.
 
-- CLI still accepts writes without hash today; omitting hash violates this skill and will fail once `--require-hash` becomes the default (planned).
+- `inspect --field sha256` is useful for diagnostics, but it is not read proof for writes.
+- CLI requires hashes by default; use `--no-require-hash` only when intentionally opting out.
 - Do not rely on allowlist auto-approval as a substitute for read proof.
 
 ## Locating text (no python pipes)
@@ -120,8 +144,10 @@ Do **not** pipe `uni-edit` into `python3` to slice lines or extract `sha256`.
 
 ### Hash
 
-- **Do**: `uni-edit inspect FILE --field sha256`
-- **Do**: `sha256` from `uni-edit read FILE --json` (full read, no `--lines`)
+- **Do**: `uni-edit inspect FILE --field sha256` for diagnostics and quick comparisons.
+- **Do**: `sha256` from `uni-edit read FILE --lines START-END --json` when a focused read is enough.
+- **Do**: `sha256` from full `uni-edit read FILE --json` when file-level context is required.
+- **Do not**: use an inspect-only hash as `expect_hash` for writes.
 - **Do not**: `uni-edit read FILE --field sha256` (`--field` is **inspect-only**)
 - **Do not**: `inspect | python3` or any python pipe
 
@@ -192,20 +218,21 @@ For a single `// @version` or similar one-line bump, use **`replace` only**. Do 
 
 Workflow:
 
-1. `uni-edit read FILE --json` - save `sha256` (full read, not `--lines`).
-2. `uni-edit read FILE --lines N-N --json` - find the version line number `N`, copy `lines[0].text` exactly.
-3. Native Write `/tmp/old-version.txt` with that exact bytes; Write `/tmp/new-version.txt` with bumped version (same spacing/newline).
-4. One Bash:
+1. `uni-edit inspect FILE --json`.
+2. Use `rg -n` if needed to find the version line number `N`.
+3. `uni-edit read FILE --lines N-N --json` - save `sha256` and copy `lines[0].text` exactly.
+4. Native Write `/tmp/old-version.txt` with that exact bytes; Write `/tmp/new-version.txt` with bumped version (same spacing/newline).
+5. One Bash:
 
 ```bash
 uni-edit replace path/to/file \
   --old-file /tmp/old-version.txt \
   --new-file /tmp/new-version.txt \
-  --expect-hash SHA_FROM_STEP_1 \
+  --expect-hash SHA_FROM_READ \
   --json
 ```
 
-5. `uni-edit verify FILE --json`
+6. `uni-edit verify FILE --json`
 
 Do **not** use inline `--old`/`--new` for version lines unless you are certain shell quoting preserves the trailing newline. Prefer `--old-file`/`--new-file` every time.
 
