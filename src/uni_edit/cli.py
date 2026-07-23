@@ -17,6 +17,7 @@ from .core import (
     profile_field_value,
     read_file,
     replace_in_file,
+    semantic_diff,
     verify_changed,
     verify_file,
 )
@@ -111,29 +112,38 @@ def main(argv: list[str] | None = None) -> int:
             )
             return write_result_exit_code(result)
 
-        if args.command == "apply":
+        if args.command in {"apply", "preview"}:
+            dry_run = args.command == "preview" or args.dry_run
             if args.spec == "-":
                 result = apply_spec_text(
                     sys.stdin.read(),
                     config_path=_path_or_none(args.config),
                     require_hash=args.require_hash,
-                    auto_verify=True,
+                    auto_verify=not dry_run,
+                    dry_run=dry_run,
+                    max_diff_lines=args.max_diff_lines,
                 )
             else:
                 result = apply_spec(
                     Path(args.spec),
                     config_path=_path_or_none(args.config),
                     require_hash=args.require_hash,
-                    auto_verify=True,
+                    auto_verify=not dry_run,
+                    dry_run=dry_run,
+                    max_diff_lines=args.max_diff_lines,
                 )
             emit(
                 result,
                 args.json,
-                render_write_result,
+                render_preview_result if dry_run else render_write_result,
                 as_agent=args.agent,
-                agent_payload=agent_write_result(result),
+                agent_payload=(
+                    agent_preview_result(result)
+                    if dry_run
+                    else agent_write_result(result)
+                ),
             )
-            return write_result_exit_code(result)
+            return 0 if dry_run else write_result_exit_code(result)
 
         if args.command == "init":
             if not args.scan:
@@ -199,6 +209,21 @@ def main(argv: list[str] | None = None) -> int:
                 agent_payload=agent_doctor_result(result),
             )
             return 0 if result["ok"] else 1
+
+        if args.command == "diff":
+            result = semantic_diff(
+                Path(args.file),
+                config_path=_path_or_none(args.config),
+                max_diff_lines=args.max_diff_lines,
+            )
+            emit(
+                result,
+                args.json,
+                render_diff_result,
+                as_agent=args.agent,
+                agent_payload=agent_diff_result(result),
+            )
+            return 0
 
         if args.command == "verify":
             if args.changed:
@@ -281,16 +306,13 @@ def build_parser() -> argparse.ArgumentParser:
     add_output_arguments(replace_parser)
 
     apply_parser = subparsers.add_parser("apply", help="Apply a JSON edit spec")
-    apply_parser.add_argument("spec")
-    apply_parser.add_argument(
-        "--no-require-hash",
-        action="store_false",
-        dest="require_hash",
-        help="Allow hashless specs only for unmanaged paths (default: required)",
+    add_apply_arguments(apply_parser, allow_dry_run=True)
+
+    preview_parser = subparsers.add_parser(
+        "preview",
+        help="Validate and preview a JSON edit spec without writing",
     )
-    apply_parser.set_defaults(require_hash=True)
-    apply_parser.add_argument("--config")
-    add_output_arguments(apply_parser)
+    add_apply_arguments(preview_parser, allow_dry_run=False)
 
     init_parser = subparsers.add_parser(
         "init",
@@ -337,6 +359,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
     add_output_arguments(doctor_parser)
 
+    diff_parser = subparsers.add_parser(
+        "diff",
+        help="Show a decoded UTF-8 semantic diff against the Git baseline",
+    )
+    diff_parser.add_argument("file")
+    diff_parser.add_argument("--config")
+    diff_parser.add_argument(
+        "--max-diff-lines",
+        type=int,
+        default=120,
+        help="Maximum unified-diff lines to emit (default: 120)",
+    )
+    add_output_arguments(diff_parser)
+
     verify_parser = subparsers.add_parser("verify", help="Verify file profile against configured expectations")
     verify_parser.add_argument("file", nargs="?")
     verify_parser.add_argument("--changed", action="store_true", help="Verify changed Git files")
@@ -349,6 +385,35 @@ def build_parser() -> argparse.ArgumentParser:
     add_output_arguments(verify_parser)
 
     return parser
+
+
+def add_apply_arguments(
+    parser: argparse.ArgumentParser,
+    *,
+    allow_dry_run: bool,
+) -> None:
+    parser.add_argument("spec")
+    parser.add_argument(
+        "--no-require-hash",
+        action="store_false",
+        dest="require_hash",
+        help="Allow hashless specs only for unmanaged paths (default: required)",
+    )
+    parser.set_defaults(require_hash=True, dry_run=False)
+    if allow_dry_run:
+        parser.add_argument(
+            "--dry-run",
+            action="store_true",
+            help="Validate and preview the candidate without writing",
+        )
+    parser.add_argument(
+        "--max-diff-lines",
+        type=int,
+        default=120,
+        help="Maximum preview diff lines to emit (default: 120)",
+    )
+    parser.add_argument("--config")
+    add_output_arguments(parser)
 
 
 def load_text_arg(direct_value: str | None, file_value: str | None) -> str:
@@ -499,6 +564,37 @@ def agent_write_result(payload: dict[str, object]) -> dict[str, object]:
     if isinstance(verified, dict) and verified.get("issues"):
         result["issues"] = verified["issues"]
     return result
+
+
+def agent_preview_result(payload: dict[str, object]) -> dict[str, object]:
+    return {
+        "ok": payload["ok"],
+        "preview": True,
+        "changed": payload["changed"],
+        "revision": payload["before_sha256"],
+        "candidate_revision": payload["after_sha256"],
+        "matches": payload["match_count"],
+        "semantic_changed": payload["semantic_changed"],
+        "profile_changes": payload["profile_changes"],
+        "diff": payload["diff"],
+        "diff_lines": payload["diff_line_count"],
+        "truncated": payload["truncated"],
+    }
+
+
+def agent_diff_result(payload: dict[str, object]) -> dict[str, object]:
+    return {
+        "ok": payload["ok"],
+        "changed": payload["changed"],
+        "semantic_changed": payload["semantic_changed"],
+        "baseline": payload["baseline_source"],
+        "baseline_revision": payload["baseline_revision"],
+        "revision": payload["revision"],
+        "profile_changes": payload["profile_changes"],
+        "diff": payload["diff"],
+        "diff_lines": payload["diff_line_count"],
+        "truncated": payload["truncated"],
+    }
 
 
 def agent_verify_result(payload: dict[str, object]) -> dict[str, object]:
@@ -674,6 +770,52 @@ def render_doctor_result(payload: dict[str, object]) -> str:
     if payload.get("next_action"):
         lines.append(f"next_action: {payload['next_action']}")
     return "\n".join(lines)
+
+
+def render_preview_result(payload: dict[str, object]) -> str:
+    lines = [
+        "preview: true (no bytes written)",
+        f"changed: {payload['changed']}",
+        f"before_sha256: {payload['before_sha256']}",
+        f"candidate_sha256: {payload['after_sha256']}",
+        f"match_count: {payload['match_count']}",
+    ]
+    lines.extend(render_diff_body(payload))
+    return "\n".join(lines)
+
+
+def render_diff_result(payload: dict[str, object]) -> str:
+    lines = [
+        f"baseline: {payload['baseline_source']}",
+        f"changed: {payload['changed']}",
+        f"revision: {payload['revision']}",
+    ]
+    lines.extend(render_diff_body(payload))
+    return "\n".join(lines)
+
+
+def render_diff_body(payload: dict[str, object]) -> list[str]:
+    lines: list[str] = []
+    profile_changes = payload.get("profile_changes")
+    if isinstance(profile_changes, list):
+        for change in profile_changes:
+            if not isinstance(change, dict):
+                continue
+            lines.append(
+                f"profile[{change.get('field')}]: "
+                f"{change.get('before')} -> {change.get('after')}"
+            )
+    diff_text = payload.get("diff")
+    if isinstance(diff_text, str) and diff_text:
+        lines.append(diff_text)
+    elif payload.get("semantic_changed") is False:
+        lines.append("semantic text unchanged")
+    if payload.get("truncated") is True:
+        lines.append(
+            f"diff truncated: showing {payload.get('shown_diff_lines')} of "
+            f"{payload.get('diff_line_count')} lines; raise --max-diff-lines to inspect more"
+        )
+    return lines
 
 
 def render_profile(payload: dict[str, object]) -> str:

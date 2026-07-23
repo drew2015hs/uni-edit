@@ -20,6 +20,37 @@ class CliEntryTests(unittest.TestCase):
             text=True,
         )
 
+    def init_git_repository(self, root: Path) -> None:
+        for args in (
+            ["git", "init"],
+            ["git", "config", "user.email", "uni-edit-tests@example.invalid"],
+            ["git", "config", "user.name", "Uni Edit Tests"],
+            ["git", "config", "core.autocrlf", "false"],
+        ):
+            subprocess.run(
+                args,
+                cwd=root,
+                check=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+
+    def commit_all(self, root: Path) -> None:
+        subprocess.run(
+            ["git", "add", "--", "."],
+            cwd=root,
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        subprocess.run(
+            ["git", "commit", "-m", "baseline"],
+            cwd=root,
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+
     def test_cli_inspect_json_outputs_profile(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
@@ -697,6 +728,131 @@ class CliEntryTests(unittest.TestCase):
 
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(target.read_text(encoding="utf-8"), "after\n")
+
+    def test_cli_preview_and_apply_dry_run_do_not_write(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / ".uni-edit.toml").write_text(
+                '[defaults]\nencoding = "utf-8"\nnewline = "preserve"\nmanaged = true\n',
+                encoding="utf-8",
+            )
+            target = root / "target.txt"
+            before = "\n".join(f"before-{index}" for index in range(12)) + "\n"
+            after = "\n".join(f"after-{index}" for index in range(12)) + "\n"
+            target.write_text(before, encoding="utf-8")
+            read_result = self.run_cli("read", str(target), "--agent", cwd=root)
+            revision = json.loads(read_result.stdout)["revision"]
+            spec = root / "edit.json"
+            spec.write_text(
+                json.dumps(
+                    {
+                        "file": "target.txt",
+                        "expect_hash": revision,
+                        "edits": [{"old": before, "new": after}],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            preview = self.run_cli(
+                "preview",
+                str(spec),
+                "--max-diff-lines",
+                "6",
+                "--agent",
+                cwd=root,
+            )
+            dry_run = self.run_cli(
+                "apply",
+                str(spec),
+                "--dry-run",
+                "--max-diff-lines",
+                "6",
+                "--agent",
+                cwd=root,
+            )
+
+            self.assertEqual(preview.returncode, 0, preview.stderr)
+            self.assertEqual(dry_run.returncode, 0, dry_run.stderr)
+            payload = json.loads(preview.stdout)
+            dry_payload = json.loads(dry_run.stdout)
+            self.assertTrue(payload["preview"])
+            self.assertTrue(payload["changed"])
+            self.assertTrue(payload["truncated"])
+            self.assertEqual(payload["diff_lines"], dry_payload["diff_lines"])
+            self.assertLessEqual(len(payload["diff"].splitlines()), 6)
+            self.assertEqual(target.read_text(encoding="utf-8"), before)
+
+    def test_cli_diff_decodes_legacy_text_against_git_baseline(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            self.init_git_repository(root)
+            (root / ".uni-edit.toml").write_text(
+                "\n".join(
+                    [
+                        "[defaults]",
+                        'encoding = "utf-8"',
+                        'newline = "preserve"',
+                        "managed = false",
+                        "",
+                        "[[rules]]",
+                        'glob = "legacy.txt"',
+                        'encoding = "gbk"',
+                        'newline = "preserve"',
+                        "managed = true",
+                        "",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            target = root / "legacy.txt"
+            target.write_bytes("旧内容\r\n".encode("gbk"))
+            self.commit_all(root)
+            target.write_bytes("新内容\r\n".encode("gbk"))
+
+            result = self.run_cli("diff", str(target), "--agent", cwd=root)
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            payload = json.loads(result.stdout)
+            self.assertTrue(payload["changed"])
+            self.assertTrue(payload["semantic_changed"])
+            self.assertEqual(payload["baseline"], "HEAD")
+            self.assertIn("-旧内容", payload["diff"])
+            self.assertIn("+新内容", payload["diff"])
+            self.assertNotIn("\ufffd", payload["diff"])
+
+            target.write_bytes("旧内容\n".encode("gbk"))
+            newline_only = self.run_cli("diff", str(target), "--agent", cwd=root)
+
+            self.assertEqual(newline_only.returncode, 0, newline_only.stderr)
+            newline_payload = json.loads(newline_only.stdout)
+            self.assertTrue(newline_payload["changed"])
+            self.assertFalse(newline_payload["semantic_changed"])
+            self.assertEqual(newline_payload["diff"], "")
+            newline_change = next(
+                item
+                for item in newline_payload["profile_changes"]
+                if item["field"] == "newline"
+            )
+            self.assertEqual(newline_change["before"], "crlf")
+            self.assertEqual(newline_change["after"], "lf")
+
+    def test_consumer_template_defaults_to_narrow_scope(self) -> None:
+        template = ROOT / "docs" / "consumer-uni-edit.toml"
+
+        result = self.run_cli(
+            "config",
+            "check",
+            str(ROOT),
+            "--config",
+            str(template),
+            "--json",
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertFalse(payload["defaults"]["managed"])
+        self.assertEqual(payload["issues"], [])
 
     def test_cli_no_require_hash_cannot_override_managed_policy(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

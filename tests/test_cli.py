@@ -27,6 +27,7 @@ from uni_edit.core import (
     verify_file,
 )
 from uni_edit.config import glob_matches
+from uni_edit.diagnostics import diagnose_adapter
 
 
 class UniEditTests(unittest.TestCase):
@@ -60,6 +61,38 @@ class UniEditTests(unittest.TestCase):
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
+
+    def test_doctor_requires_the_shared_hook_library(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            hooks = root / "hooks"
+            hooks.mkdir()
+            for name in (
+                "hooks.json",
+                "run-hook.cmd",
+                "session-start",
+                "pre-tool-guard",
+                "pre-tool-bash-guard",
+                "post-tool-verify",
+            ):
+                path = hooks / name
+                path.write_text("{}\n", encoding="utf-8")
+                if name != "hooks.json":
+                    path.chmod(0o755)
+
+            with mock.patch(
+                "uni_edit.diagnostics.find_bash",
+                return_value="/bin/bash",
+            ):
+                missing = diagnose_adapter("claude", root)
+                (hooks / "lib.sh").write_text("#!/bin/bash\n", encoding="utf-8")
+                (hooks / "lib.sh").chmod(0o755)
+                complete = diagnose_adapter("claude", root)
+
+            self.assertEqual(missing["enforcement"], "unavailable")
+            self.assertIn("missing:hooks/lib.sh", missing["hook_issues"])
+            self.assertEqual(complete["enforcement"], "hard_guardrail")
+            self.assertEqual(complete["hook_issues"], [])
 
     def test_inspect_utf8_bom_file(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -189,6 +222,40 @@ class UniEditTests(unittest.TestCase):
 
             self.assertTrue(result["changed"])
             self.assertEqual(path.read_bytes(), b"start\r\nbefore\r\nbeta\r\nafter\r\nomega\r\n")
+
+    def test_apply_spec_dry_run_previews_without_writing(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            path = root / "sample.txt"
+            spec_path = root / "edit.json"
+            before = b"alpha\nbeta\n"
+            path.write_bytes(before)
+            read_before = read_file(path)
+            spec_path.write_text(
+                json.dumps(
+                    {
+                        "file": str(path),
+                        "expect_hash": read_before["sha256"],
+                        "edits": [
+                            {
+                                "type": "replace",
+                                "old": "beta\n",
+                                "new": "gamma\n",
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            result = apply_spec(spec_path, dry_run=True)
+
+            self.assertTrue(result["preview"])
+            self.assertTrue(result["changed"])
+            self.assertTrue(result["semantic_changed"])
+            self.assertIn("-beta", result["diff"])
+            self.assertIn("+gamma", result["diff"])
+            self.assertEqual(path.read_bytes(), before)
 
     def test_apply_spec_supports_byte_span_edits(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -347,6 +414,31 @@ class UniEditTests(unittest.TestCase):
                 "candidate_verification_failed",
             )
             self.assertEqual(path.read_bytes(), before)
+
+    def test_migrate_newline_policy_normalizes_the_complete_candidate(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / ".uni-edit.toml").write_text(
+                '[defaults]\nencoding = "utf-8"\nnewline = "migrate-lf"\n',
+                encoding="utf-8",
+            )
+            path = root / "mixed.txt"
+            path.write_bytes(b"first\r\nsecond\n")
+            verify_before = verify_file(path)
+            read_before = read_file(path)
+
+            result = replace_in_file(
+                path,
+                old_text="second\n",
+                new_text="updated\n",
+                expect_hash=read_before["sha256"],
+            )
+
+            self.assertFalse(verify_before["ok"])
+            self.assertIn("newline migration pending", verify_before["issues"][0])
+            self.assertTrue(result["changed"])
+            self.assertEqual(path.read_bytes(), b"first\nupdated\n")
+            self.assertTrue(verify_file(path)["ok"])
 
     def test_candidate_verification_rejects_inserted_control_character(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

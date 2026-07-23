@@ -4,12 +4,17 @@
 
 `uni-edit` solves a real but deliberately narrow problem: AI agents can make a small semantic edit while their native save path rewrites the entire file and changes encoding, BOM, newline distribution, or trailing-newline behavior.
 
-The byte-first core, UTF-8 text view, content anchors, and `expect_hash` are worth keeping. The current repository is a dogfood-quality prototype, not yet a production security boundary. Work therefore pauses feature expansion until the two stages in this document are complete.
+The byte-first core, UTF-8 text view, content anchors, and `expect_hash` are
+worth keeping. The audited Stage 1 and Stage 2 hardening work is complete under
+ADR-0011 through ADR-0019. The tool is suitable for explicit-scope repository
+use, but its shell hooks remain defense-in-depth guardrails rather than a
+production security sandbox.
 
 Release decision:
 
 - legacy/mixed-encoding pilot with explicit rules: **go after Stage 1**;
-- broad installation across ordinary UTF-8 repositories: **go only after Stage 2**;
+- broad installation across ordinary UTF-8 repositories: **go with the Stage 2
+  narrow default; wide all-text scope remains opt-in**;
 - claim that hooks are an unbypassable sandbox: **no-go**;
 - MCP, more encodings, AST-aware edits, and additional adapters: **deferred until both stages pass**.
 
@@ -39,6 +44,16 @@ S2.2 measurement on the same development tree:
 - each Pre/PostToolUse entry script invokes one Python decision process, with bundled core calls in-process;
 - the focused hook/CLI regression suite passes 48 tests.
 
+Two-stage exit validation on 2026-07-23:
+
+- 105 unittest cases discovered: 102 passed and 3 environment-dependent cases
+  skipped by default;
+- changed source and CLI tests pass Ruff, the skill validator passes, and
+  `verify --changed --agent` reports no byte-profile failures;
+- mypy remains at the nine pre-existing `cli.py` errors recorded by A34; the
+  two pre-existing test import-order Ruff findings likewise remain Stage 3
+  hygiene rather than hidden Stage 2 regressions.
+
 ## Problem register
 
 Statuses are `open`, `in_progress`, `done`, or `accepted`. Priorities are P0 (trust boundary), P1 (required product quality), and P2 (follow-up).
@@ -66,12 +81,12 @@ Statuses are `open`, `in_progress`, `done`, or `accepted`. Priorities are P0 (tr
 | A19 | P1 | done | Hook implementation starts multiple Bash/Python/CLI processes per tool call. | Each entry hook invokes one Python decision process; bundled policy and verification APIs run in-process, with CLI fallback only when the bundle cannot be imported. |
 | A20 | P1 | done | Missing `--old-file` and some filesystem failures escape as Python tracebacks instead of structured errors. | Parser, missing fragment/spec, and expected filesystem failures return stable error JSON and nonzero status. |
 | A21 | P1 | done | ASCII files under `encoding=auto` are decoded as ASCII and cannot accept new Unicode text. | `explain` recommends an explicit UTF-8 rule before non-ASCII edits and never performs an implicit conversion. |
-| A22 | P1 | open | Configured newline semantics are ambiguous: local writes normalize inserted text but do not make an existing mixed file comply. | Policy distinguishes preserve, require, and migrate/fix behavior. |
+| A22 | P1 | done | Configured newline semantics are ambiguous: local writes normalize inserted text but do not make an existing mixed file comply. | `preserve`, `require-*`, and `migrate-*` have distinct verified behavior; legacy short values alias to require, never migrate. |
 | A23 | P1 | done | Apply aliases/defaults and ignored fields can hide spec typos; multi-edit offset semantics are underdocumented. | Versioned strict spec schema and clear sequential-edit semantics. |
 | A24 | P1 | done | Spec-relative file paths resolve against process CWD rather than the spec directory. | File-backed specs resolve from the spec directory; stdin specs resolve from CWD, with CLI regression coverage. |
-| A25 | P1 | open | There is no dry-run, decoded diff, or preview for legacy files. | UTF-8 semantic diff/preview is available without changing disk bytes. |
+| A25 | P1 | done | There is no dry-run, decoded diff, or preview for legacy files. | `preview`/`apply --dry-run` run candidate preflight without writes; `diff` decodes the checkout-filtered Git baseline and current bytes, with bounded output. |
 | A26 | P1 | done | No `init --scan`, `doctor`, `config check`, or `explain FILE`; onboarding relies on copying templates. | Proposal generation, strict/reachability validation, policy explanation, and environment/adapter health checks have CLI coverage. |
-| A27 | P1 | open | Wide consumer defaults make every text file pay the legacy workflow cost. | New configs default to explicit/risky scope; repository owners can opt into wide mode. |
+| A27 | P1 | done | Wide consumer defaults make every text file pay the legacy workflow cost. | Consumer templates default to `managed = false`, proposal/exact-risk rules opt paths in, and wide mode is documented as an explicit repository choice. |
 | A28 | P1 | done | Claude E2E deny tests reset the target before asserting unchanged; success did not require the self-verifying agent workflow. | Deny assertions observe actual bytes without resetting fixtures; success requires `read --agent` plus `replace`/`apply --agent`. |
 | A29 | P1 | done | Windows hook runner silently succeeds when Bash is unavailable; adapter enforcement levels differ. | Missing Git Bash exits nonzero; docs and `doctor` report `hard_guardrail`, `guidance_only`, or `unavailable`, with the full Claude hook bundle checked. |
 | A30 | P2 | open | Supported encodings omit GB18030, Big5, Shift-JIS, and common legacy Western code pages. | Add only from validated consumer demand with round-trip fixtures. |
@@ -184,8 +199,15 @@ the caller's working directory.
 
 ### S2.4 Diff, preview, and narrow defaults
 
+Status: done on 2026-07-23 under ADR-0019. Decoded diff and preview are bounded
+diagnostics, not new routine calls in the two-call workflow. Newline migration
+requires an explicit `migrate-*` policy and can be previewed before bytes change.
+
 - decoded UTF-8 semantic diff for Git/current content;
 - dry-run preview for structured edits;
+- hook classification treats review/diagnostic commands and `apply --dry-run`
+  as read-only, avoiding a redundant changed-file verification;
+- distinct preserve, require, and migrate newline behavior;
 - new consumer configs manage explicit risky paths by default;
 - wide all-text management remains an explicit repository choice.
 

@@ -47,7 +47,10 @@ Ensure `~/.local/bin` is on `PATH` in shells that Claude Code uses.
 
 When the uni-edit plugin is active in a consumer repository, ship these at the **repo root**:
 
-1. **`.uni-edit.toml`** - enables hooks to block native Edit/Write on managed text (strategy 1). Copy [`docs/consumer-uni-edit.toml`](../../docs/consumer-uni-edit.toml) from the plugin repo or use the same `[defaults]` block.
+1. **`.uni-edit.toml`** - enables hooks to block native Edit/Write only on
+   explicitly managed text. Generate/review a proposal or copy the narrow
+   [`docs/consumer-uni-edit.toml`](../../docs/consumer-uni-edit.toml) template;
+   wide `defaults.managed = true` is an explicit repository choice.
 2. **`./uni-edit`** - thin wrapper to PATH `uni-edit` (see CLI command above).
 3. **`.claude/settings.local.json`** - project allowlist for `replace`/`apply` (see permissions template in plugin `docs/`).
 
@@ -72,6 +75,17 @@ automatically approved.
 Use `uni-edit explain FILE --agent` when a policy decision or encoding risk is
 unclear. For ASCII under `encoding = "auto"`, configure UTF-8 explicitly before
 inserting non-ASCII content. `explain` diagnoses; it does not migrate bytes.
+
+Newline policies have intentionally different effects:
+
+- `preserve` changes fragment line endings to the dominant style and leaves
+  untouched text alone;
+- `require-lf`, `require-crlf`, and `require-cr` reject a write until the whole
+  file already complies;
+- `migrate-lf`, `migrate-crlf`, and `migrate-cr` normalize the complete
+  candidate and must be previewed before use.
+
+Short legacy values `lf`, `crlf`, and `cr` mean `require-*`, not migration.
 
 ## SessionStart injection
 
@@ -127,6 +141,8 @@ Native Write to `/tmp` is acceptable for fragments or specs when split across to
 - Do not repeat `read` for the same unchanged file.
 - Do not pipe `uni-edit` output into `python3` for slicing or hash extraction.
 - Do not use `apply` for a one-line version bump; use `replace`.
+- Do not preview every routine local edit; reserve preview for broad edits,
+  newline migration, legacy-file review, or user-requested evidence.
 - Do not run explicit `verify` after a successful write with `ok: true`; writes verify internally.
 - Do not chain validation, git, and uni-edit commands in one Bash call.
 
@@ -287,6 +303,12 @@ Fallbacks (separate tool calls, never chained with redirects in one Bash):
 - `uni-edit apply /tmp/edit-spec.json --agent` after native Write to `/tmp/edit-spec.json`
 - `uni-edit replace` with `--old-file` / `--new-file` for single edits
 
+For a broad or migration-sensitive spec, run
+`uni-edit preview SPEC --agent` (or `apply SPEC --dry-run --agent`) first. It
+executes candidate preflight without writing and returns a bounded semantic
+diff. If `truncated` is true, raise `--max-diff-lines` only as far as the review
+needs.
+
 ## After editing
 
 Every `replace` and `apply` verifies regardless of plain, `--json`, or
@@ -294,7 +316,10 @@ Every `replace` and `apply` verifies regardless of plain, `--json`, or
 report the issues. Use explicit `verify FILE --json` only for diagnosis or
 independent audit evidence.
 
-Do not run `git diff` on legacy-encoded files (for example GBK): Git may mis-decode bytes and produce misleading output.
+Do not run raw `git diff` on legacy-encoded files (for example GBK): Git may
+mis-decode bytes and produce misleading output. Use
+`uni-edit diff FILE --agent`, which decodes the Git baseline and current bytes
+through the effective policy and reports profile-only changes separately.
 
 When reporting completion to the user, keep it short:
 

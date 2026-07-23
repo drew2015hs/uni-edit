@@ -17,7 +17,15 @@ SUPPORTED_CONFIG_ENCODINGS = {
     "gbk",
 }
 
-SUPPORTED_CONFIG_NEWLINES = {"preserve", "lf", "crlf", "cr"}
+SUPPORTED_CONFIG_NEWLINES = {
+    "preserve",
+    "require-lf",
+    "require-crlf",
+    "require-cr",
+    "migrate-lf",
+    "migrate-crlf",
+    "migrate-cr",
+}
 TOP_LEVEL_KEYS = frozenset({"defaults", "rules"})
 DEFAULT_KEYS = frozenset({"encoding", "newline", "managed"})
 RULE_KEYS = frozenset({"glob", "encoding", "newline", "managed"})
@@ -228,9 +236,15 @@ def _normalize_encoding(value: object, field: str) -> str:
 def _normalize_newline(value: object, field: str) -> str:
     normalized = str(value).strip().lower().replace("_", "-")
     aliases = {
-        "windows": "crlf",
-        "unix": "lf",
-        "mac": "cr",
+        "lf": "require-lf",
+        "crlf": "require-crlf",
+        "cr": "require-cr",
+        "windows": "require-crlf",
+        "unix": "require-lf",
+        "mac": "require-cr",
+        "fix-lf": "migrate-lf",
+        "fix-crlf": "migrate-crlf",
+        "fix-cr": "migrate-cr",
     }
     normalized = aliases.get(normalized, normalized)
     if normalized not in SUPPORTED_CONFIG_NEWLINES:

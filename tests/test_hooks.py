@@ -213,6 +213,19 @@ class HookTests(unittest.TestCase):
             ("uni-edit read file.txt --json", 1),
             ("uni-edit inspect file.txt --json", 1),
             ("uni-edit verify file.txt --json", 1),
+            ("uni-edit preview edit.json --agent", 1),
+            ("uni-edit diff file.txt --agent", 1),
+            ("uni-edit apply edit.json --dry-run --agent", 1),
+            (
+                "uni-edit apply - --agent <<'JSON'\n"
+                '{"file":"x","edits":[{"new":"--dry-run"}]}\n'
+                "JSON",
+                0,
+            ),
+            ("uni-edit init --scan --agent", 1),
+            ("uni-edit config check --agent", 1),
+            ("uni-edit explain file.txt --agent", 1),
+            ("uni-edit doctor --agent", 1),
             ("uni-edit replace file.txt --old-file /tmp/o --new-file /tmp/n", 0),
             ("uni-edit replace --help", 1),
             ("uni-edit apply --help", 1),
@@ -351,6 +364,7 @@ class HookTests(unittest.TestCase):
         cases = [
             ("uni-edit read file.txt --json", 0),
             ("uni-edit read file.txt --json && uni-edit verify file.txt --json", 0),
+            ("uni-edit preview edit.json --agent && uni-edit diff file.txt --agent", 0),
             ("uni-edit replace file.txt --old a --new b && git commit -m msg", 1),
             ("uni-edit read file.txt --json; git status", 1),
             ("uni-edit read file.txt --json || true", 1),

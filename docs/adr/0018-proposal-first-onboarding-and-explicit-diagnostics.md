@@ -64,9 +64,10 @@ Git, and a selected host adapter. Adapter capability is reported as one of:
 - `guidance_only`: instructions are available without equivalent enforcement;
 - `unavailable`: required runtime components are missing.
 
-For Claude Code, the complete hook manifest, runner, and executable entry
-scripts must be present before `hard_guardrail` is reported. On Windows, a Bash
-runtime is also required.
+For Claude Code, the complete hook manifest, runner, shared `lib.sh`, and
+executable entry scripts must be present before `hard_guardrail` is reported.
+Missing or non-executable components are listed in diagnostic details. On
+Windows, a Bash runtime is also required.
 
 ### Stable CLI errors and path bases
 

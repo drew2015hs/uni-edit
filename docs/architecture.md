@@ -74,6 +74,8 @@
 4. `config check`
 5. `explain FILE`
 6. `doctor`
+7. `preview SPEC.json` / `apply SPEC.json --dry-run`
+8. `diff FILE`
 
 ### inspect
 
@@ -145,6 +147,17 @@ spec 不依赖调用者从哪个目录执行，同时 stdin 的临时请求保�
 }
 ```
 
+### preview / diff
+
+`preview SPEC` 与 `apply SPEC --dry-run` 复用真实写入的 schema、revision、
+顺序编辑、编码、换行和 candidate preflight，但停在原子替换之前。结果
+包含 candidate revision、画像变化与有上限的 UTF-8 unified diff。
+
+`diff FILE` 读取 checkout-filtered HEAD/index 基线，并用当前生效规则解码
+基线与工作区文件。文本比较先把换行规范成 UTF-8/LF 视图，因此换行、
+BOM 或编码的纯画像变化单独输出，不靠不可见字符制造噪声。默认最多
+输出 120 行 diff，调用方可显式提高上限。
+
 ### verify
 
 职责：验证文件当前状态是否满足规则。
@@ -182,26 +195,34 @@ CLI 参数错误、缺失 fragment/spec 与预期内的文件系统错误也进�
 
 ```toml
 [defaults]
-encoding = "auto"
+encoding = "utf-8"
 newline = "preserve"
+managed = false
 
 [[rules]]
 glob = "legacy/**/*.cpp"
 encoding = "gbk"
-newline = "crlf"
+newline = "require-crlf"
+managed = true
 
 [[rules]]
 glob = "src/**/*.ts"
 encoding = "utf-8"
-newline = "lf"
+newline = "require-lf"
+managed = true
 ```
 
 规则语义：
 
 - `encoding = "auto"`：允许检测
 - `encoding = "gbk"`：强制按该编码读写
-- `newline = "preserve"`：保留原文件换行
-- `newline = "lf"` / `crlf`：写回时统一为指定风格
+- `managed = false`：新接入默认不扩大受管面，仅显式风险规则 opt in
+- `newline = "preserve"`：保留未触及文本的换行分布
+- `newline = "require-lf"` / `require-crlf` / `require-cr`：完整文件必须
+  已符合目标风格，否则 verify 与本地写入失败
+- `newline = "migrate-lf"` / `migrate-crlf` / `migrate-cr`：下一次写入
+  明确迁移完整 candidate
+- 旧值 `lf` / `crlf` / `cr` 是对应 `require-*` 的兼容别名
 
 ## 编码策略
 
@@ -241,8 +262,11 @@ newline = "lf"
 
 写入策略：
 
-1. `preserve`：优先使用原文件主换行
-2. 强制规则：统一替换为指定换行
+1. `preserve`：新片段使用原文件主换行，未触及文本保持原样
+2. `require-*`：新片段使用目标换行，但不暗中迁移旧内容；完整文件不
+   合规则拒绝写入
+3. `migrate-*`：在 candidate preflight 前规范化完整文本；这是显式、
+   可通过 `preview` 预览的全文件迁移
 
 ## Agent 适配策略
 

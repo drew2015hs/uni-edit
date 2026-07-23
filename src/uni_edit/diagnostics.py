@@ -428,17 +428,26 @@ def diagnose_adapter(name: str, bundle_root: Path) -> dict[str, object]:
     required_hooks = (
         bundle_root / "hooks" / "hooks.json",
         bundle_root / "hooks" / "run-hook.cmd",
+        bundle_root / "hooks" / "lib.sh",
         bundle_root / "hooks" / "session-start",
         bundle_root / "hooks" / "pre-tool-guard",
         bundle_root / "hooks" / "pre-tool-bash-guard",
         bundle_root / "hooks" / "post-tool-verify",
     )
-    hooks_available = all(path.is_file() for path in required_hooks)
-    if hooks_available and os.name != "nt":
-        hooks_available = all(
-            path.name == "hooks.json" or os.access(path, os.X_OK)
+    hook_issues = [
+        f"missing:{display_path(path.relative_to(bundle_root))}"
+        for path in required_hooks
+        if not path.is_file()
+    ]
+    if os.name != "nt":
+        hook_issues.extend(
+            f"not_executable:{display_path(path.relative_to(bundle_root))}"
             for path in required_hooks
+            if path.is_file()
+            and path.name != "hooks.json"
+            and not os.access(path, os.X_OK)
         )
+    hooks_available = not hook_issues
 
     if name == "claude":
         if bash_path and hooks_available:
@@ -468,6 +477,7 @@ def diagnose_adapter(name: str, bundle_root: Path) -> dict[str, object]:
         "bash_available": bash_path is not None,
         "bash_path": bash_path,
         "hooks_available": hooks_available,
+        "hook_issues": hook_issues,
         "action": action,
     }
 

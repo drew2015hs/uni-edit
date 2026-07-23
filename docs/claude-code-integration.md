@@ -316,7 +316,7 @@ sequenceDiagram
 | 策略 | 条件 | 适用 |
 |------|------|------|
 | **策略 1（宽）** | `[defaults] managed = true` | 根目录内所有路径受管，规则可显式排除 |
-| **策略 2（窄，后续新项目默认）** | `[defaults] managed = false` + 显式规则 `managed = true` | 仅 legacy 等高风险目录 |
+| **策略 2（窄，当前新项目默认）** | `[defaults] managed = false` + 显式规则 `managed = true` | 仅 proposal 或人工确认的高风险路径 |
 | **策略 3** | 仅扩展名规则 | 快但可能漏掉无扩展名文件，不推荐单独使用 |
 
 `uni-edit policy FILE --json` 返回 `managed`、`unmanaged` 或 `policy_error`，以及 `root_dir`、`relative_path` 与 `matched_rule`。它可用于不存在或已损坏的路径。
@@ -610,7 +610,7 @@ consumer-repo-b 实测：编码保护有效，但 agent 效率与 PostToolUse �
 
 详见 `docs/adr/0004-phase1-5-workflow-noise.md`。
 
-### Stage 2 低噪声收敛（ADR-0016 / ADR-0017 / ADR-0018）
+### Stage 2 低噪声收敛（ADR-0016 / ADR-0017 / ADR-0018 / ADR-0019）
 
 | 问题 | 当前决策 |
 |------|----------|
@@ -618,6 +618,9 @@ consumer-repo-b 实测：编码保护有效，但 agent 效率与 PostToolUse �
 | 每次 hook 串行启动多个 Python/CLI helper | 每个入口只启动一个 Python 决策进程；优先直接调用随插件分发的 core |
 | 成功输出也提示下一步 | 成功只返回 `{}`；仅错误或 deny 返回 `next_action` |
 | Windows 找不到 Bash 时静默放行 | `run-hook.cmd` 明确报错并返回非零；`doctor` 同时检查完整 hook bundle 与可执行能力 |
+| 新仓库复制宽配置导致所有文本进入工作流 | consumer template 改为 `managed = false`；`init --scan` 提供待审核的精确风险规则 |
+| legacy 文件难以安全 review | `diff` 解码 Git 基线；`preview` / `apply --dry-run` 做不落盘 candidate 检查，默认限制 120 行 |
+| `newline = lf/crlf` 是否迁移全文件不清楚 | 旧短值明确等同 `require-*`；只有显式 `migrate-*` 才规范化完整 candidate |
 
 强约束目前仅指 **Claude Code 成功加载且能执行这些 hooks** 的场景。
 Cursor、OpenCode、Gemini 与 Codex 的说明/skill 本身属于 guidance-only，

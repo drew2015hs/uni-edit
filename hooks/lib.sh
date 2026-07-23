@@ -182,6 +182,12 @@ UNI_EDIT_SUBCOMMANDS = {
     "read",
     "replace",
     "apply",
+    "preview",
+    "diff",
+    "init",
+    "config",
+    "explain",
+    "doctor",
     "verify",
 }
 
@@ -456,9 +462,11 @@ def is_uni_edit_write_command(command: str) -> bool:
     for segment in split_compound_segments(command):
         tokens = shell_tokens(segment)
         subcommand = uni_edit_segment_subcommand(segment, require_safe=True)
-        if subcommand in {"replace", "apply"} and not any(
+        is_help = any(
             token in {"-h", "--help"} for token in tokens
-        ):
+        )
+        is_dry_run = subcommand == "apply" and "--dry-run" in tokens
+        if subcommand in {"replace", "apply"} and not is_help and not is_dry_run:
             return True
     return False
 

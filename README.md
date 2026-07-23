@@ -127,6 +127,25 @@ EOF
 For a file-backed spec, relative `file` paths resolve from the spec file's
 directory. For `apply -`, they resolve from the current working directory.
 
+Use `preview SPEC` or `apply SPEC --dry-run` to run the same schema, hash,
+edit, encoding, and candidate checks without writing bytes. The result includes
+a bounded decoded UTF-8 unified diff, candidate revision, and byte-profile
+changes.
+
+### `preview`
+
+Validates a structured edit spec and builds its complete candidate in memory
+without writing. Diff output defaults to at most 120 lines; raise
+`--max-diff-lines` deliberately when more context is needed.
+
+### `diff`
+
+Compares the current file with its checkout-filtered Git HEAD/index baseline
+after decoding both through the effective policy. Newline-only, BOM, or
+encoding changes appear as profile changes even when canonical UTF-8 text is
+unchanged. This is the safe review path for legacy encodings that normal
+`git diff` may mis-decode.
+
 ### `init --scan`
 
 Scans a repository with bounded file-count and file-size limits and writes
@@ -174,18 +193,14 @@ Example:
 
 ```toml
 [defaults]
-encoding = "auto"
+encoding = "utf-8"
 newline = "preserve"
-managed = true
-
-[[rules]]
-glob = "generated/**"
 managed = false
 
 [[rules]]
 glob = "legacy/**/*.cpp"
 encoding = "gbk"
-newline = "crlf"
+newline = "require-crlf"
 managed = true
 ```
 
@@ -194,6 +209,19 @@ Managed status is resolved from the path before bytes are decoded. Run
 `policy_error`, including the matched rule and project root. A configured path
 cannot escape that root (including through a symlink), and `expect_hash`
 cannot be disabled for managed paths.
+
+New consumer policies are narrow by default. Repository owners can explicitly
+choose `managed = true` for wide mode. Newline policy is also explicit:
+
+- `preserve` changes only inserted/replaced fragments to the file's dominant
+  style and keeps untouched line endings;
+- `require-lf`, `require-crlf`, or `require-cr` requires the existing complete
+  file to comply and rejects a local edit when it does not;
+- `migrate-lf`, `migrate-crlf`, or `migrate-cr` deliberately normalizes the
+  complete candidate during the next write.
+
+Legacy values `lf`, `crlf`, and `cr` remain aliases for the corresponding
+`require-*` policy; they never imply a whole-file migration.
 
 ## Agent integration
 
@@ -293,4 +321,8 @@ The current implementation supports:
 - `utf-16-be`
 - `gbk`
 
-It also supports `utf-8-sig` configuration, ambiguity reporting for UTF-8/GBK candidates, structured insertion/span edits, byte-span replacement, preflight-validated atomic writes, and `verify --changed`. It does not yet implement AST-aware edits or an MCP server.
+It also supports `utf-8-sig` configuration, ambiguity reporting for UTF-8/GBK
+candidates, explicit preserve/require/migrate newline policy, structured
+insertion/span edits, byte-span replacement, bounded decoded diff/preview,
+preflight-validated atomic writes, and `verify --changed`. It does not yet
+implement AST-aware edits or an MCP server.

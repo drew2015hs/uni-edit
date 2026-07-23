@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+import difflib
 import errno
 import hashlib
 import json
@@ -42,6 +43,8 @@ NEWLINE_CHARS = {
     "cr": "\r",
     "none": "\n",
 }
+
+DEFAULT_MAX_DIFF_LINES = 120
 
 
 class UniEditError(RuntimeError):
@@ -223,6 +226,7 @@ def replace_in_file(
         target_newline=target_newline,
         occurrence=occurrence,
     )
+    updated_text = apply_newline_write_policy(loaded.rule.newline, updated_text)
     result = finalize_write(loaded, updated_text, match_count=match_count, used_old=used_old)
     if auto_verify:
         enrich_write_result(result, loaded.path, config_path)
@@ -235,6 +239,8 @@ def apply_spec(
     *,
     require_hash: bool = False,
     auto_verify: bool = False,
+    dry_run: bool = False,
+    max_diff_lines: int = DEFAULT_MAX_DIFF_LINES,
 ) -> dict[str, object]:
     spec_file = spec_path.resolve()
     try:
@@ -248,6 +254,8 @@ def apply_spec(
         require_hash=require_hash,
         auto_verify=auto_verify,
         base_dir=spec_file.parent,
+        dry_run=dry_run,
+        max_diff_lines=max_diff_lines,
     )
 
 
@@ -258,6 +266,8 @@ def apply_spec_text(
     require_hash: bool = False,
     auto_verify: bool = False,
     base_dir: Path | None = None,
+    dry_run: bool = False,
+    max_diff_lines: int = DEFAULT_MAX_DIFF_LINES,
 ) -> dict[str, object]:
     try:
         spec = json.loads(spec_text)
@@ -295,6 +305,15 @@ def apply_spec_text(
         )
         total_matches += match_count
         last_used_old = used_old
+
+    text = apply_newline_write_policy(loaded.rule.newline, text)
+    if dry_run:
+        return preview_candidate(
+            loaded,
+            text,
+            match_count=total_matches,
+            max_diff_lines=max_diff_lines,
+        )
 
     result = finalize_write(loaded, text, match_count=total_matches, used_old=last_used_old)
     if auto_verify:
@@ -471,15 +490,25 @@ def verification_issues(loaded: LoadedFile) -> list[str]:
 
     issues.extend(encoding_rule_issues(loaded.rule.encoding, loaded.profile))
 
-    if loaded.rule.newline != "preserve" and loaded.profile.newline != "none":
-        expected_newline = validate_newline(loaded.rule.newline)
+    newline_mode, expected_newline = parse_newline_policy(
+        loaded.rule.newline,
+        loaded.profile.dominant_newline,
+    )
+    if newline_mode != "preserve" and loaded.profile.newline != "none":
         actual = loaded.profile.dominant_newline
         if loaded.profile.newline == "mixed":
-            issues.append(
-                f"expected newline {expected_newline}, got mixed (dominant {actual})"
-            )
+            detail = f"got mixed (dominant {actual})"
         elif actual != expected_newline:
-            issues.append(f"expected newline {expected_newline}, got {actual}")
+            detail = f"got {actual}"
+        else:
+            detail = ""
+        if detail:
+            if newline_mode == "migrate":
+                issues.append(
+                    f"newline migration pending: target {expected_newline}, {detail}"
+                )
+            else:
+                issues.append(f"required newline {expected_newline}, {detail}")
 
     return issues
 
@@ -1059,12 +1088,44 @@ def normalize_newlines(text: str, newline_style: str) -> str:
 
 
 def resolve_write_newline(rule_newline: str, dominant_newline: str) -> str:
-    if rule_newline != "preserve":
-        return validate_newline(rule_newline)
+    _, newline_style = parse_newline_policy(rule_newline, dominant_newline)
+    return newline_style
 
-    if dominant_newline == "none":
-        return "lf"
-    return validate_newline(dominant_newline)
+
+def parse_newline_policy(rule_newline: str, dominant_newline: str) -> tuple[str, str]:
+    if rule_newline == "preserve":
+        if dominant_newline == "none":
+            return "preserve", "lf"
+        return "preserve", validate_newline(dominant_newline)
+
+    normalized = rule_newline.strip().lower().replace("_", "-")
+    aliases = {
+        "lf": "require-lf",
+        "crlf": "require-crlf",
+        "cr": "require-cr",
+        "windows": "require-crlf",
+        "unix": "require-lf",
+        "mac": "require-cr",
+        "fix-lf": "migrate-lf",
+        "fix-crlf": "migrate-crlf",
+        "fix-cr": "migrate-cr",
+    }
+    normalized = aliases.get(normalized, normalized)
+    for mode in ("require", "migrate"):
+        prefix = f"{mode}-"
+        if normalized.startswith(prefix):
+            return mode, validate_newline(normalized[len(prefix) :])
+    raise UniEditError(
+        f"unsupported newline policy: {rule_newline}",
+        code="invalid_config",
+    )
+
+
+def apply_newline_write_policy(rule_newline: str, text: str) -> str:
+    mode, newline_style = parse_newline_policy(rule_newline, "none")
+    if mode == "migrate":
+        return normalize_newlines(text, newline_style)
+    return text
 
 
 def resolve_write_bom(rule_encoding: str, current_bom: str) -> str:
@@ -1108,10 +1169,10 @@ def encoding_rule_issues(rule_encoding: str, profile: FileProfile) -> list[str]:
     return []
 
 
-def ensure_write_safe(loaded: LoadedFile) -> None:
+def ensure_semantic_text_safe(loaded: LoadedFile) -> None:
     if not loaded.profile.text_like or has_unsafe_control_characters(loaded.text):
         raise UniEditError(
-            "refusing to edit content with binary or unsafe control characters",
+            "refusing decoded text operation on binary or unsafe control content",
             code="unsafe_content",
         )
     if loaded.profile.ambiguous_encoding and loaded.rule.encoding == "auto":
@@ -1120,6 +1181,10 @@ def ensure_write_safe(loaded: LoadedFile) -> None:
             f"ambiguous encoding candidates ({candidates}); add a config rule before writing",
             code="ambiguous_encoding",
         )
+
+
+def ensure_write_safe(loaded: LoadedFile) -> None:
+    ensure_semantic_text_safe(loaded)
     ensure_supported_metadata(loaded.path, loaded.stat_result)
 
 
@@ -1285,6 +1350,93 @@ def prepare_candidate(loaded: LoadedFile, updated_text: str) -> tuple[bytes, Loa
             code="candidate_verification_failed",
         )
     return output_bytes, candidate
+
+
+def preview_candidate(
+    loaded: LoadedFile,
+    updated_text: str,
+    *,
+    match_count: int,
+    max_diff_lines: int = DEFAULT_MAX_DIFF_LINES,
+) -> dict[str, object]:
+    output_bytes, candidate = prepare_candidate(loaded, updated_text)
+    diff_result = decoded_diff(
+        loaded.text,
+        candidate.text,
+        from_label=f"a/{display_path(loaded.path)}",
+        to_label=f"b/{display_path(loaded.path)}",
+        max_lines=max_diff_lines,
+    )
+    return {
+        "ok": True,
+        "preview": True,
+        "changed": output_bytes != loaded.raw,
+        "before_sha256": loaded.profile.sha256,
+        "after_sha256": candidate.profile.sha256,
+        "match_count": match_count,
+        "before_profile": loaded.profile.to_dict(),
+        "profile": candidate.profile.to_dict(),
+        "profile_changes": profile_change_details(loaded.profile, candidate.profile),
+        **diff_result,
+    }
+
+
+def decoded_diff(
+    before_text: str,
+    after_text: str,
+    *,
+    from_label: str,
+    to_label: str,
+    max_lines: int = DEFAULT_MAX_DIFF_LINES,
+) -> dict[str, object]:
+    if max_lines < 1:
+        raise UniEditError("--max-diff-lines must be positive", code="invalid_arguments")
+
+    before_lines = normalize_newlines(before_text, "lf").splitlines()
+    after_lines = normalize_newlines(after_text, "lf").splitlines()
+    all_lines = list(
+        difflib.unified_diff(
+            before_lines,
+            after_lines,
+            fromfile=from_label,
+            tofile=to_label,
+            lineterm="",
+        )
+    )
+    shown_lines = all_lines[:max_lines]
+    return {
+        "semantic_changed": before_lines != after_lines,
+        "diff": "\n".join(shown_lines),
+        "diff_line_count": len(all_lines),
+        "shown_diff_lines": len(shown_lines),
+        "truncated": len(shown_lines) < len(all_lines),
+    }
+
+
+def profile_change_details(
+    before: FileProfile,
+    after: FileProfile,
+) -> list[dict[str, object]]:
+    changes: list[dict[str, object]] = []
+    for field in (
+        "encoding",
+        "bom",
+        "newline",
+        "dominant_newline",
+        "trailing_newline",
+        "text_like",
+    ):
+        before_value = getattr(before, field)
+        after_value = getattr(after, field)
+        if before_value != after_value:
+            changes.append(
+                {
+                    "field": field,
+                    "before": before_value,
+                    "after": after_value,
+                }
+            )
+    return changes
 
 
 def finalize_write(
@@ -1679,6 +1831,86 @@ def read_git_baseline(
             raise UniEditError(detail, code="git_failed")
         return source, object_path, result.stdout
     return None
+
+
+def semantic_diff(
+    file_path: Path,
+    config_path: Path | None = None,
+    *,
+    max_diff_lines: int = DEFAULT_MAX_DIFF_LINES,
+) -> dict[str, object]:
+    path = file_path.expanduser().resolve()
+    loaded = load_file(path, config_path=config_path)
+    ensure_semantic_text_safe(loaded)
+
+    root = find_git_root(path)
+    try:
+        relative = path.relative_to(root).as_posix()
+    except ValueError as error:
+        raise UniEditError(
+            f"path is outside Git root {root}: {path}",
+            code="path_outside_root",
+        ) from error
+
+    changed_entry = next(
+        (item for item in collect_git_changed_files(root) if item.relative == relative),
+        None,
+    )
+    head_relative = changed_entry.head_relative if changed_entry is not None else None
+    baseline = read_git_baseline(
+        root,
+        relative,
+        head_relative=head_relative,
+    )
+
+    if baseline is None:
+        baseline_source = "untracked"
+        baseline_path = None
+        baseline_revision = None
+        before_text = ""
+        before_profile = None
+        profile_changes: list[dict[str, object]] = [
+            {"field": "existence", "before": "missing", "after": "file"}
+        ]
+        changed = True
+        from_label = "/dev/null"
+    else:
+        baseline_source, baseline_path, baseline_raw = baseline
+        before = load_raw_file(
+            path,
+            baseline_raw,
+            loaded.config,
+            loaded.rule,
+        )
+        ensure_semantic_text_safe(before)
+        baseline_revision = before.profile.sha256
+        before_text = before.text
+        before_profile = before.profile.to_dict()
+        profile_changes = profile_change_details(before.profile, loaded.profile)
+        changed = baseline_raw != loaded.raw
+        from_label = f"a/{display_path(baseline_path)}"
+
+    diff_result = decoded_diff(
+        before_text,
+        loaded.text,
+        from_label=from_label,
+        to_label=f"b/{display_path(relative)}",
+        max_lines=max_diff_lines,
+    )
+    return {
+        "ok": True,
+        "path": display_path(path),
+        "relative_path": display_path(relative),
+        "changed": changed,
+        "baseline_source": baseline_source,
+        "baseline_path": display_path(baseline_path) if baseline_path else None,
+        "baseline_revision": baseline_revision,
+        "revision": loaded.profile.sha256,
+        "before_profile": before_profile,
+        "profile": loaded.profile.to_dict(),
+        "profile_changes": profile_changes,
+        **diff_result,
+    }
 
 
 def display_path(value: str | os.PathLike[str]) -> str:
