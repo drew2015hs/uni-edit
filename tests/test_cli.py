@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
@@ -270,6 +271,154 @@ class UniEditTests(unittest.TestCase):
             )
 
             self.assertEqual(os.stat(path).st_mode & 0o777, 0o755)
+
+    def test_write_preserves_extended_attributes_when_supported(self) -> None:
+        if not all(hasattr(os, name) for name in ("setxattr", "getxattr", "listxattr")):
+            self.skipTest("extended attributes are not supported by this Python")
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            path = root / "sample.txt"
+            path.write_text("one\n", encoding="utf-8")
+            attribute = (
+                "user.uni_edit_test"
+                if sys.platform.startswith("linux")
+                else "com.uni-edit.test"
+            )
+            try:
+                os.setxattr(path, attribute, b"preserve-me")
+            except OSError as error:
+                self.skipTest(f"filesystem does not support test xattrs: {error}")
+            read_before = read_file(path)
+
+            replace_in_file(
+                path,
+                old_text="one\n",
+                new_text="two\n",
+                expect_hash=read_before["sha256"],
+            )
+
+            self.assertEqual(os.getxattr(path, attribute), b"preserve-me")
+
+    def test_write_rejects_hard_linked_files_without_mutating_them(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            path = root / "sample.txt"
+            linked = root / "linked.txt"
+            path.write_text("one\n", encoding="utf-8")
+            os.link(path, linked)
+            before = path.read_bytes()
+            read_before = read_file(path)
+
+            with self.assertRaises(UniEditError) as context:
+                replace_in_file(
+                    path,
+                    old_text="one\n",
+                    new_text="two\n",
+                    expect_hash=read_before["sha256"],
+                )
+
+            self.assertEqual(context.exception.code, "unsupported_metadata")
+            self.assertEqual(path.read_bytes(), before)
+            self.assertEqual(linked.read_bytes(), before)
+
+    def test_candidate_verification_rejects_mixed_newlines_before_write(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / ".uni-edit.toml").write_text(
+                '[defaults]\nencoding = "utf-8"\nnewline = "lf"\n',
+                encoding="utf-8",
+            )
+            path = root / "mixed.txt"
+            before = b"first\r\nsecond\n"
+            path.write_bytes(before)
+            read_before = read_file(path)
+
+            with self.assertRaises(UniEditError) as context:
+                replace_in_file(
+                    path,
+                    old_text="second\n",
+                    new_text="updated\n",
+                    expect_hash=read_before["sha256"],
+                )
+
+            self.assertEqual(
+                context.exception.code,
+                "candidate_verification_failed",
+            )
+            self.assertEqual(path.read_bytes(), before)
+
+    def test_candidate_verification_rejects_inserted_control_character(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            path = root / "sample.txt"
+            before = b"before\n"
+            path.write_bytes(before)
+            read_before = read_file(path)
+
+            with self.assertRaises(UniEditError) as context:
+                replace_in_file(
+                    path,
+                    old_text="before\n",
+                    new_text="after\x00\n",
+                    expect_hash=read_before["sha256"],
+                )
+
+            self.assertEqual(
+                context.exception.code,
+                "candidate_verification_failed",
+            )
+            self.assertEqual(path.read_bytes(), before)
+
+    def test_write_rejects_existing_sparse_control_character(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / ".uni-edit.toml").write_text(
+                '[defaults]\nencoding = "utf-8"\nnewline = "preserve"\n',
+                encoding="utf-8",
+            )
+            path = root / "sample.txt"
+            before = (("a" * 200) + "\x00\n").encode("utf-8")
+            path.write_bytes(before)
+            read_before = read_file(path)
+
+            with self.assertRaises(UniEditError) as context:
+                replace_in_file(
+                    path,
+                    old_text="a",
+                    new_text="b",
+                    occurrence=1,
+                    expect_hash=read_before["sha256"],
+                )
+
+            self.assertEqual(context.exception.code, "unsafe_content")
+            self.assertEqual(path.read_bytes(), before)
+
+    def test_final_compare_rejects_concurrent_modification(self) -> None:
+        import uni_edit.core as core_module
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            path = root / "sample.txt"
+            path.write_text("before\n", encoding="utf-8")
+            read_before = read_file(path)
+            real_write_atomic = core_module.write_atomic
+
+            def race_write(target: Path, data: bytes, **kwargs: object) -> None:
+                target.write_text("concurrent\n", encoding="utf-8")
+                real_write_atomic(target, data, **kwargs)
+
+            with mock.patch.object(core_module, "write_atomic", side_effect=race_write):
+                with self.assertRaises(UniEditError) as context:
+                    replace_in_file(
+                        path,
+                        old_text="before\n",
+                        new_text="after\n",
+                        expect_hash=read_before["sha256"],
+                    )
+
+            self.assertEqual(context.exception.code, "concurrent_modification")
+            self.assertEqual(path.read_bytes(), b"concurrent\n")
 
 
     def test_ambiguous_auto_encoding_verifies_but_refuses_write(self) -> None:

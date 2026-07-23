@@ -176,6 +176,27 @@ In an **already open** Claude Code session, run `/reload-plugins` so SessionStar
 
 **Consumer repos** (for example `consumer-repo-a`): if the repo root has a `./uni-edit` wrapper that delegates to `PATH`, step 3 is enough; no wrapper edit needed. Re-copy `.uni-edit.toml` or permission templates only when those files change in `docs/`.
 
+## Write safety boundary
+
+Every `replace` and `apply` operation encodes and profiles the complete candidate
+in memory before touching the destination. The candidate must round-trip and
+satisfy text-safety, encoding, BOM, and newline policy. Binary-like content,
+including any unsafe C0/DEL control character, is rejected. A failed candidate
+returns a structured nonzero error and leaves the original bytes unchanged.
+
+The writer snapshots bytes plus file identity/version data when loading. After
+the temporary file is flushed, it compares that snapshot again immediately
+before atomic replacement. An observed concurrent change fails with
+`concurrent_modification` instead of being overwritten.
+
+Atomic replacement preserves mode and attempts to preserve owner/group and
+extended attributes when the Python runtime exposes the required APIs.
+Hard-linked files and files with nonzero platform flags are rejected because
+replacement would change their semantics. Replacement necessarily creates a
+new inode and updates timestamps; ACL preservation is not guaranteed. Repos
+that depend on inode identity, hardlink topology, ACLs, or unsupported metadata
+should mark those paths unmanaged.
+
 ## Current scope
 
 The current implementation supports:
@@ -187,4 +208,4 @@ The current implementation supports:
 - `utf-16-be`
 - `gbk`
 
-It also supports `utf-8-sig` configuration, ambiguity reporting for UTF-8/GBK candidates, structured insertion/span edits, byte-span replacement, permission-preserving atomic writes, and `verify --changed`. It does not yet implement AST-aware edits or an MCP server.
+It also supports `utf-8-sig` configuration, ambiguity reporting for UTF-8/GBK candidates, structured insertion/span edits, byte-span replacement, preflight-validated atomic writes, and `verify --changed`. It does not yet implement AST-aware edits or an MCP server.

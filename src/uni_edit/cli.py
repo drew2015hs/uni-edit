@@ -73,7 +73,7 @@ def main(argv: list[str] | None = None) -> int:
                 auto_verify=args.json,
             )
             emit(result, args.json, render_write_result)
-            return 0
+            return write_result_exit_code(result)
 
         if args.command == "apply":
             if args.spec == "-":
@@ -91,7 +91,7 @@ def main(argv: list[str] | None = None) -> int:
                     auto_verify=args.json,
                 )
             emit(result, args.json, render_write_result)
-            return 0
+            return write_result_exit_code(result)
 
         if args.command == "verify":
             if args.changed:
@@ -289,3 +289,10 @@ def render_verify_result(payload: dict[str, object]) -> str:
 
 def _path_or_none(value: str | None) -> Path | None:
     return Path(value).resolve() if value else None
+
+
+def write_result_exit_code(result: dict[str, object]) -> int:
+    verified = result.get("verified")
+    if isinstance(verified, dict) and verified.get("ok") is False:
+        return 1
+    return 0

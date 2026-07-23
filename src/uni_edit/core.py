@@ -2,9 +2,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+import errno
 import hashlib
 import json
 import os
+import stat
 import subprocess
 import tempfile
 
@@ -98,6 +100,7 @@ class LoadedFile:
     profile: FileProfile
     config: Config
     rule: Rule
+    stat_result: os.stat_result | None = None
 
 
 @dataclass(slots=True)
@@ -449,14 +452,7 @@ def _validate_alias_group(
         )
 
 
-def verify_file(
-    file_path: Path,
-    config_path: Path | None = None,
-    *,
-    baseline_raw: bytes | None = None,
-    baseline_source: str | None = None,
-) -> dict[str, object]:
-    loaded = load_file(file_path, config_path=config_path)
+def verification_issues(loaded: LoadedFile) -> list[str]:
     write_bom = resolve_write_bom(loaded.rule.encoding, loaded.profile.bom)
     expected_bytes = encode_text(loaded.text, loaded.profile.encoding, write_bom)
     issues: list[str] = []
@@ -464,8 +460,8 @@ def verify_file(
     if expected_bytes != loaded.raw:
         issues.append("decode/encode roundtrip changed bytes")
 
-    if not loaded.profile.text_like:
-        issues.append("file contains binary or control characters")
+    if not loaded.profile.text_like or has_unsafe_control_characters(loaded.text):
+        issues.append("file contains binary or unsafe control characters")
 
     if loaded.profile.ambiguous_encoding and loaded.rule.encoding == "auto":
         candidates = ", ".join(loaded.profile.encoding_candidates)
@@ -482,6 +478,19 @@ def verify_file(
             )
         elif actual != expected_newline:
             issues.append(f"expected newline {expected_newline}, got {actual}")
+
+    return issues
+
+
+def verify_file(
+    file_path: Path,
+    config_path: Path | None = None,
+    *,
+    baseline_raw: bytes | None = None,
+    baseline_source: str | None = None,
+) -> dict[str, object]:
+    loaded = load_file(file_path, config_path=config_path)
+    issues = verification_issues(loaded)
 
     baseline: dict[str, object] | None = None
     if baseline_raw is not None:
@@ -599,15 +608,18 @@ def verify_changed(
 def load_file(file_path: Path, config_path: Path | None = None) -> LoadedFile:
     path = file_path.expanduser().resolve()
     config, rule = resolve_config_rule(path, config_path)
-
-    if not path.is_file():
-        raise UniEditError(f"file not found: {path}", code="file_not_found")
-
-    raw = path.read_bytes()
-    return load_raw_file(path, raw, config, rule)
+    raw, stat_result = read_path_snapshot(path, initial=True)
+    return load_raw_file(path, raw, config, rule, stat_result=stat_result)
 
 
-def load_raw_file(path: Path, raw: bytes, config: Config, rule: Rule) -> LoadedFile:
+def load_raw_file(
+    path: Path,
+    raw: bytes,
+    config: Config,
+    rule: Rule,
+    *,
+    stat_result: os.stat_result | None = None,
+) -> LoadedFile:
     encoding, bom, source, candidates = detect_encoding(raw, rule.encoding)
     if encoding not in SUPPORTED_ENCODINGS:
         raise UniEditError(f"unsupported encoding: {encoding}", code="unsupported_encoding")
@@ -633,7 +645,15 @@ def load_raw_file(path: Path, raw: bytes, config: Config, rule: Rule) -> LoadedF
         encoding_candidates=candidates,
         ambiguous_encoding=len(candidates) > 1 and source in {"utf-8", "gbk"},
     )
-    return LoadedFile(path=path, raw=raw, text=text, profile=profile, config=config, rule=rule)
+    return LoadedFile(
+        path=path,
+        raw=raw,
+        text=text,
+        profile=profile,
+        config=config,
+        rule=rule,
+        stat_result=stat_result,
+    )
 
 
 def detect_trailing_newline(text: str) -> str:
@@ -1087,12 +1107,18 @@ def encoding_rule_issues(rule_encoding: str, profile: FileProfile) -> list[str]:
 
 
 def ensure_write_safe(loaded: LoadedFile) -> None:
+    if not loaded.profile.text_like or has_unsafe_control_characters(loaded.text):
+        raise UniEditError(
+            "refusing to edit content with binary or unsafe control characters",
+            code="unsafe_content",
+        )
     if loaded.profile.ambiguous_encoding and loaded.rule.encoding == "auto":
         candidates = ", ".join(loaded.profile.encoding_candidates)
         raise UniEditError(
             f"ambiguous encoding candidates ({candidates}); add a config rule before writing",
             code="ambiguous_encoding",
         )
+    ensure_supported_metadata(loaded.path, loaded.stat_result)
 
 
 def parse_line_range(spec: str) -> tuple[int, int]:
@@ -1231,33 +1257,84 @@ def looks_text_like(text: str) -> bool:
     return bad_count == 0 or bad_count / len(text) <= 0.01
 
 
+def has_unsafe_control_characters(text: str) -> bool:
+    allowed_controls = {"\t", "\n", "\r", "\f"}
+    return any(
+        char not in allowed_controls and (ord(char) < 32 or ord(char) == 127)
+        for char in text
+    )
+
+
+def prepare_candidate(loaded: LoadedFile, updated_text: str) -> tuple[bytes, LoadedFile]:
+    write_bom = resolve_write_bom(loaded.rule.encoding, loaded.profile.bom)
+    output_bytes = encode_text(updated_text, loaded.profile.encoding, write_bom)
+    candidate = load_raw_file(
+        loaded.path,
+        output_bytes,
+        loaded.config,
+        loaded.rule,
+    )
+    issues = verification_issues(candidate)
+    if candidate.text != updated_text:
+        issues.insert(0, "candidate encode/decode changed text")
+    if issues:
+        raise UniEditError(
+            "candidate verification failed: " + "; ".join(issues),
+            code="candidate_verification_failed",
+        )
+    return output_bytes, candidate
+
+
 def finalize_write(
     loaded: LoadedFile,
     updated_text: str,
     match_count: int,
     used_old: str,
 ) -> dict[str, object]:
-    write_bom = resolve_write_bom(loaded.rule.encoding, loaded.profile.bom)
-    output_bytes = encode_text(updated_text, loaded.profile.encoding, write_bom)
+    output_bytes, candidate = prepare_candidate(loaded, updated_text)
     changed = output_bytes != loaded.raw
     before_hash = loaded.profile.sha256
 
     if changed:
-        write_atomic(loaded.path, output_bytes)
+        write_atomic(
+            loaded.path,
+            output_bytes,
+            expected_raw=loaded.raw,
+            expected_stat=loaded.stat_result,
+        )
+    else:
+        assert_path_unchanged(loaded.path, loaded.raw, loaded.stat_result)
 
     refreshed = load_file(loaded.path, config_path=loaded.config.config_path)
+    if refreshed.raw != output_bytes:
+        raise UniEditError(
+            f"file changed while completing write: {loaded.path}",
+            code="concurrent_modification",
+        )
     return {
         "changed": changed,
         "before_sha256": before_hash,
         "after_sha256": refreshed.profile.sha256,
         "match_count": match_count,
         "matched_text": used_old,
-        "profile": refreshed.profile.to_dict(),
+        "profile": candidate.profile.to_dict(),
     }
 
 
-def write_atomic(path: Path, data: bytes) -> None:
-    original_stat = path.stat()
+def write_atomic(
+    path: Path,
+    data: bytes,
+    *,
+    expected_raw: bytes,
+    expected_stat: os.stat_result | None,
+) -> None:
+    if expected_stat is None:
+        raise UniEditError(
+            f"missing file snapshot for {path}",
+            code="concurrent_modification",
+        )
+    ensure_supported_metadata(path, expected_stat)
+
     fd, temp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
     temp_path = Path(temp_name)
     try:
@@ -1265,11 +1342,165 @@ def write_atomic(path: Path, data: bytes) -> None:
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
-        os.chmod(temp_path, original_stat.st_mode & 0o7777)
+        preserve_metadata(path, temp_path, expected_stat)
+        assert_path_unchanged(path, expected_raw, expected_stat)
         os.replace(temp_path, path)
     finally:
         if temp_path.exists():
             temp_path.unlink()
+
+
+def read_path_snapshot(path: Path, *, initial: bool = False) -> tuple[bytes, os.stat_result]:
+    try:
+        with path.open("rb") as handle:
+            before = os.fstat(handle.fileno())
+            if not stat.S_ISREG(before.st_mode):
+                code = "file_not_found" if initial else "concurrent_modification"
+                raise UniEditError(f"not a regular file: {path}", code=code)
+            raw = handle.read()
+            after = os.fstat(handle.fileno())
+    except FileNotFoundError as error:
+        code = "file_not_found" if initial else "concurrent_modification"
+        raise UniEditError(f"file not found: {path}", code=code) from error
+    except OSError as error:
+        code = "read_failed" if initial else "concurrent_modification"
+        raise UniEditError(f"cannot read {path}: {error}", code=code) from error
+
+    if file_version(before) != file_version(after):
+        raise UniEditError(
+            f"file changed while being read: {path}",
+            code="concurrent_modification",
+        )
+
+    try:
+        linked = path.stat()
+    except OSError as error:
+        raise UniEditError(
+            f"file changed while being read: {path}",
+            code="concurrent_modification",
+        ) from error
+    if file_version(linked) != file_version(after):
+        raise UniEditError(
+            f"file identity changed while being read: {path}",
+            code="concurrent_modification",
+        )
+    return raw, after
+
+
+def file_version(stat_result: os.stat_result) -> tuple[int, int, int, int, int]:
+    return (
+        stat_result.st_dev,
+        stat_result.st_ino,
+        stat_result.st_size,
+        stat_result.st_mtime_ns,
+        stat_result.st_ctime_ns,
+    )
+
+
+def assert_path_unchanged(
+    path: Path,
+    expected_raw: bytes,
+    expected_stat: os.stat_result | None,
+) -> None:
+    if expected_stat is None:
+        raise UniEditError(
+            f"missing file snapshot for {path}",
+            code="concurrent_modification",
+        )
+    current_raw, current_stat = read_path_snapshot(path)
+    ensure_supported_metadata(path, current_stat)
+    if current_raw != expected_raw or file_version(current_stat) != file_version(expected_stat):
+        raise UniEditError(
+            f"file changed after it was read: {path}",
+            code="concurrent_modification",
+        )
+
+
+def ensure_supported_metadata(
+    path: Path,
+    stat_result: os.stat_result | None,
+) -> None:
+    if stat_result is None:
+        raise UniEditError(
+            f"missing file metadata snapshot for {path}",
+            code="unsupported_metadata",
+        )
+    if stat_result.st_nlink != 1:
+        raise UniEditError(
+            f"refusing atomic replacement of hard-linked file ({stat_result.st_nlink} links): {path}",
+            code="unsupported_metadata",
+        )
+    flags = getattr(stat_result, "st_flags", 0)
+    if flags:
+        raise UniEditError(
+            f"refusing atomic replacement of file with flags 0x{flags:x}: {path}",
+            code="unsupported_metadata",
+        )
+
+
+def preserve_metadata(
+    source: Path,
+    target: Path,
+    source_stat: os.stat_result,
+) -> None:
+    try:
+        target_stat = target.stat()
+        if (target_stat.st_uid, target_stat.st_gid) != (
+            source_stat.st_uid,
+            source_stat.st_gid,
+        ):
+            chown = getattr(os, "chown", None)
+            if not callable(chown):
+                raise UniEditError(
+                    f"cannot preserve owner/group for {source} on this platform",
+                    code="metadata_preservation_failed",
+                )
+            chown(target, source_stat.st_uid, source_stat.st_gid)
+        os.chmod(target, stat.S_IMODE(source_stat.st_mode))
+        copy_extended_attributes(source, target)
+    except OSError as error:
+        raise UniEditError(
+            f"cannot preserve metadata for {source}: {error}",
+            code="metadata_preservation_failed",
+        ) from error
+
+
+def copy_extended_attributes(source: Path, target: Path) -> None:
+    list_xattr = getattr(os, "listxattr", None)
+    get_xattr = getattr(os, "getxattr", None)
+    set_xattr = getattr(os, "setxattr", None)
+    if (
+        not callable(list_xattr)
+        or not callable(get_xattr)
+        or not callable(set_xattr)
+    ):
+        return
+    unsupported = {
+        value
+        for value in (
+            getattr(errno, "ENOTSUP", None),
+            getattr(errno, "EOPNOTSUPP", None),
+            getattr(errno, "ENOSYS", None),
+        )
+        if value is not None
+    }
+    try:
+        names = list_xattr(source)
+    except OSError as error:
+        if error.errno in unsupported:
+            return
+        raise
+    for name in names:
+        try:
+            value = get_xattr(source, name)
+            set_xattr(target, name, value)
+        except OSError as error:
+            if error.errno in unsupported:
+                raise UniEditError(
+                    f"extended attributes are not supported while copying {name!r}",
+                    code="metadata_preservation_failed",
+                ) from error
+            raise
 
 
 def find_git_root(start_path: Path) -> Path:

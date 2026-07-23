@@ -311,6 +311,38 @@ class CliEntryTests(unittest.TestCase):
             payload = json.loads(result.stdout)
             self.assertTrue(payload["verified"]["ok"])
 
+    def test_cli_candidate_failure_is_nonzero_and_keeps_original_bytes(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / ".uni-edit.toml").write_text(
+                '[defaults]\nencoding = "utf-8"\nnewline = "lf"\n',
+                encoding="utf-8",
+            )
+            path = root / "mixed.txt"
+            before = b"first\r\nsecond\n"
+            path.write_bytes(before)
+            sha256 = json.loads(
+                self.run_cli("read", str(path), "--json", cwd=root).stdout
+            )["sha256"]
+
+            result = self.run_cli(
+                "replace",
+                str(path),
+                "--old",
+                "second\n",
+                "--new",
+                "updated\n",
+                "--expect-hash",
+                sha256,
+                "--json",
+                cwd=root,
+            )
+
+            self.assertEqual(result.returncode, 1)
+            payload = json.loads(result.stderr)
+            self.assertEqual(payload["error"], "candidate_verification_failed")
+            self.assertEqual(path.read_bytes(), before)
+
     def test_cli_policy_classifies_missing_path_without_reading_bytes(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)

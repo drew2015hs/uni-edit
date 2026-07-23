@@ -48,12 +48,12 @@ Statuses are `open`, `in_progress`, `done`, or `accepted`. Priorities are P0 (tr
 | A07 | P0 | done | `--no-require-hash` lets an allowlisted agent bypass read proof. | Project policy can make hashes non-overridable; default managed writes cannot opt out. |
 | A08 | P0 | done | Unknown TOML keys and unknown edit-spec keys are silently ignored. The repository config itself contains `ewline`. | Strict schema rejects unknown keys and the repository config validates. |
 | A09 | P0 | done | `PurePath.match()` treats `**` as non-recursive, contradicting documented glob semantics. | Recursive glob tests cover zero, one, and multiple directory levels. |
-| A10 | P0 | open | Write verification happens after replacement; `verified.ok=false` can still return exit code 0 and leave bytes on disk. | Candidate bytes validate before replace; failure is nonzero and original bytes remain. |
-| A11 | P0 | open | Expected hash is checked at command load but not immediately before `os.replace`, leaving a TOCTOU window. | Final compare-and-swap check prevents overwriting a concurrent edit. |
-| A12 | P0 | open | Binary/control-like files can be written through the core even when `text_like=false`. | Unsafe content is rejected before writing unless policy explicitly allows it. |
+| A10 | P0 | done | Write verification happens after replacement; `verified.ok=false` can still return exit code 0 and leave bytes on disk. | Candidate bytes validate before replace; failure is nonzero and original bytes remain. |
+| A11 | P0 | done | Expected hash is checked at command load but not immediately before `os.replace`, leaving a TOCTOU window. | Final snapshot comparison detects concurrent edits through the last userspace check before replacement. |
+| A12 | P0 | done | Binary/control-like files can be written through the core even when `text_like=false`. | Existing and candidate content with unsafe C0/DEL controls is rejected before writing. |
 | A13 | P1 | done | `verify --changed` uses newline-delimited Git text output; quoted/non-ASCII filenames can be skipped. | Git collection uses `-z`, filesystem decoding, and output-safe path rendering. |
 | A14 | P1 | in_progress | Managed-only changed-file scope and `--all-files` diagnostics are implemented; successful JSON still emits full profiles. | Compact success output plus a summary remains in S2.1. |
-| A15 | P1 | open | Atomic replacement preserves mode only; inode identity, hardlinks, xattrs, ACLs, flags, and ownership semantics are not fully preserved. | Claims are narrowed or metadata policy/tests are implemented. |
+| A15 | P1 | accepted | Atomic replacement preserves mode only; inode identity, hardlinks, xattrs, ACLs, flags, and ownership semantics are not fully preserved. | ADR-0014 narrows the guarantee: mode, owner/group, and available xattrs are preserved; hardlinks/flags are rejected; inode, timestamps, ACLs, and unavailable xattr APIs remain outside the guarantee. |
 | A16 | P1 | open | Full skill injection costs roughly 3k model tokens at startup/clear/compact and is duplicated by plugin skill discovery. | Minimal always-on context; detailed skill loads on demand. |
 | A17 | P1 | open | Required `inspect -> read -> write -> verify` repeats profile loading and verification already embedded in JSON writes. | Normal local edit uses two calls: focused read and verified write. |
 | A18 | P1 | open | `read --lines --json` duplicates content in `text` and `lines[].text`; write responses echo full profile and matched text. | Agent format returns only revision, risk flags, selected lines, and compact result. |
@@ -106,6 +106,9 @@ for the compact-output half assigned to S2.1.
 - keep an explicit all-files diagnostic mode.
 
 ### S1.4 Preflight and compare-and-swap writes
+
+Status: done on 2026-07-23 under ADR-0014. A15 is `accepted` with a
+deliberately narrow metadata guarantee rather than an unsafe portability claim.
 
 - build candidate bytes without touching the destination;
 - validate candidate round-trip, text safety, encoding, BOM, and newline policy;
