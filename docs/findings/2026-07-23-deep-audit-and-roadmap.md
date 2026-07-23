@@ -1,0 +1,204 @@
+# Deep audit and two-stage hardening roadmap (2026-07-23)
+
+## Executive decision
+
+`uni-edit` solves a real but deliberately narrow problem: AI agents can make a small semantic edit while their native save path rewrites the entire file and changes encoding, BOM, newline distribution, or trailing-newline behavior.
+
+The byte-first core, UTF-8 text view, content anchors, and `expect_hash` are worth keeping. The current repository is a dogfood-quality prototype, not yet a production security boundary. Work therefore pauses feature expansion until the two stages in this document are complete.
+
+Release decision:
+
+- legacy/mixed-encoding pilot with explicit rules: **go after Stage 1**;
+- broad installation across ordinary UTF-8 repositories: **go only after Stage 2**;
+- claim that hooks are an unbypassable sandbox: **no-go**;
+- MCP, more encodings, AST-aware edits, and additional adapters: **deferred until both stages pass**.
+
+## Audit method and baseline
+
+The audit covered:
+
+- CLI and core source;
+- configuration and rule matching;
+- Claude/Cursor/OpenCode adapters and hooks;
+- unit, CLI, hook, and Claude E2E tests;
+- isolated reproductions for encoding conversion, corrupted files, shell bypasses, Git path handling, metadata, exit codes, output size, and latency;
+- comparison with Git attributes, EditorConfig, and current agent extension surfaces.
+
+Baseline measurements on 2026-07-23:
+
+- 52 unittest cases discovered: 50 passed and 2 Claude E2E cases skipped by default;
+- one focused four-command edit emitted 2,816 bytes of JSON;
+- SessionStart emitted 13,325 bytes because it injected the full skill;
+- current skill size: 12,484 bytes;
+- warm CLI `inspect` median: about 66 ms;
+- hook medians: about 120 ms for read-only Bash, 196 ms for managed Edit, and 254 ms for a detected Bash write.
+
+## Problem register
+
+Statuses are `open`, `in_progress`, `done`, or `accepted`. Priorities are P0 (trust boundary), P1 (required product quality), and P2 (follow-up).
+
+| ID | Priority | Status | Finding | Acceptance evidence |
+|---|---|---|---|---|
+| A01 | P0 | open | `verify` validates only the current file and explicit rule. Under `auto/preserve`, direct GBK-to-UTF-8 conversion can pass before and after. | A Git or lockfile baseline detects encoding, BOM, newline, or trailing-newline profile changes. |
+| A02 | P0 | open | Managed-file detection depends on successful `inspect`; a corrupt/undecodable file becomes unmanaged. | Path policy works without decoding and corrupt managed files fail closed. |
+| A03 | P0 | open | Post-verify re-filters failures through the same content-dependent managed check, hiding severe corruption. | Post-verify reports managed decode/profile failures. |
+| A04 | P0 | open | Bash guard can be bypassed with `;`, pipes, `cp`, `truncate`, script writes, and other unmodelled commands. | Common bypass regression matrix passes; documentation states the remaining boundary. |
+| A05 | P0 | open | A command containing `uni-edit` can short-circuit Bash checking even when another segment writes directly. | Only a standalone/allowed uni-edit segment bypasses generic write checks. |
+| A06 | P0 | open | `replace`/`apply` can target paths outside the configured project root. | Managed writes are root-confined unless a human-only unsafe policy explicitly permits otherwise. |
+| A07 | P0 | open | `--no-require-hash` lets an allowlisted agent bypass read proof. | Project policy can make hashes non-overridable; default managed writes cannot opt out. |
+| A08 | P0 | open | Unknown TOML keys and unknown edit-spec keys are silently ignored. The repository config itself contains `ewline`. | Strict schema rejects unknown keys and the repository config validates. |
+| A09 | P0 | open | `PurePath.match()` treats `**` as non-recursive, contradicting documented glob semantics. | Recursive glob tests cover zero, one, and multiple directory levels. |
+| A10 | P0 | open | Write verification happens after replacement; `verified.ok=false` can still return exit code 0 and leave bytes on disk. | Candidate bytes validate before replace; failure is nonzero and original bytes remain. |
+| A11 | P0 | open | Expected hash is checked at command load but not immediately before `os.replace`, leaving a TOCTOU window. | Final compare-and-swap check prevents overwriting a concurrent edit. |
+| A12 | P0 | open | Binary/control-like files can be written through the core even when `text_like=false`. | Unsafe content is rejected before writing unless policy explicitly allows it. |
+| A13 | P1 | open | `verify --changed` uses newline-delimited Git text output; quoted/non-ASCII filenames can be skipped. | Git collection uses `-z` and byte-safe path decoding. |
+| A14 | P1 | open | `verify --changed` checks every changed binary/generated file and emits full profiles for successes. | Default scope is managed files; compact output reports failures plus a summary. |
+| A15 | P1 | open | Atomic replacement preserves mode only; inode identity, hardlinks, xattrs, ACLs, flags, and ownership semantics are not fully preserved. | Claims are narrowed or metadata policy/tests are implemented. |
+| A16 | P1 | open | Full skill injection costs roughly 3k model tokens at startup/clear/compact and is duplicated by plugin skill discovery. | Minimal always-on context; detailed skill loads on demand. |
+| A17 | P1 | open | Required `inspect -> read -> write -> verify` repeats profile loading and verification already embedded in JSON writes. | Normal local edit uses two calls: focused read and verified write. |
+| A18 | P1 | open | `read --lines --json` duplicates content in `text` and `lines[].text`; write responses echo full profile and matched text. | Agent format returns only revision, risk flags, selected lines, and compact result. |
+| A19 | P1 | open | Hook implementation starts multiple Bash/Python/CLI processes per tool call. | One hook process performs parsing, policy resolution, and decision. |
+| A20 | P1 | open | Missing `--old-file` and some filesystem failures escape as Python tracebacks instead of structured errors. | All expected CLI failures return stable error JSON and nonzero status. |
+| A21 | P1 | open | ASCII files under `encoding=auto` are decoded as ASCII and cannot accept new Unicode text. | Doctor/explain gives a clear policy action; optional explicit encoding upgrade is safe and deliberate. |
+| A22 | P1 | open | Configured newline semantics are ambiguous: local writes normalize inserted text but do not make an existing mixed file comply. | Policy distinguishes preserve, require, and migrate/fix behavior. |
+| A23 | P1 | open | Apply aliases/defaults and ignored fields can hide spec typos; multi-edit offset semantics are underdocumented. | Versioned strict spec schema and clear sequential-edit semantics. |
+| A24 | P1 | open | Spec-relative file paths resolve against process CWD rather than the spec directory. | Resolution behavior is explicit and tested, or spec paths resolve from a declared base. |
+| A25 | P1 | open | There is no dry-run, decoded diff, or preview for legacy files. | UTF-8 semantic diff/preview is available without changing disk bytes. |
+| A26 | P1 | open | No `init --scan`, `doctor`, `config check`, or `explain FILE`; onboarding relies on copying templates. | Commands generate/validate policy and explain effective decisions. |
+| A27 | P1 | open | Wide consumer defaults make every text file pay the legacy workflow cost. | New configs default to explicit/risky scope; repository owners can opt into wide mode. |
+| A28 | P1 | open | Claude E2E deny tests reset the target before asserting unchanged; success does not require verify. | E2E assertions observe actual tool effects and enforce the promised workflow. |
+| A29 | P1 | open | Windows hook runner silently succeeds when Bash is unavailable; adapter enforcement levels differ. | Doctor reports adapter capabilities; documentation labels hard vs guidance-only integrations. |
+| A30 | P2 | open | Supported encodings omit GB18030, Big5, Shift-JIS, and common legacy Western code pages. | Add only from validated consumer demand with round-trip fixtures. |
+| A31 | P2 | open | UTF-16-without-BOM detection is a narrow NUL heuristic; no confidence/explanation model exists. | Detection evidence is surfaced and fuzzed; uncertain writes require a rule. |
+| A32 | P2 | open | No file-size/token guard prevents accidental full reads of very large files. | Agent reads have configurable limits and actionable truncation metadata. |
+| A33 | P2 | open | No CI, release tags, license, clean packaging path, or unified version source. | Reproducible multi-platform release pipeline and package hygiene. |
+| A34 | P2 | open | Static checks are not clean: mypy reports source errors and ruff reports a test import issue. | CI-enforced lint/type baseline passes. |
+| A35 | P2 | open | Documentation contains stale decisions, including pre-stdin spec-staging terminology and contradictory backlog status. | Current docs and ADR statuses agree. |
+
+## Stage 1 - trustworthy write boundary
+
+Stage 1 fixes correctness and safety semantics before adding new surfaces.
+
+### S1.1 Strict policy and spec parsing
+
+- reject unknown config and edit-spec keys;
+- implement documented recursive glob semantics;
+- validate rule reachability and repository config;
+- add regression tests for typos and nested paths.
+
+### S1.2 Path-based managed scope
+
+- resolve managed status from config root and rules without decoding file bytes;
+- fail closed for configured managed paths when inspection fails;
+- constrain writes to the config root;
+- make required hashes non-overridable for managed paths;
+- report unmanaged, managed, and policy-error states distinctly.
+
+### S1.3 Baseline-aware verification
+
+- compare changed managed files with the Git index/HEAD byte profile;
+- use NUL-delimited Git paths;
+- include trailing-newline and profile-change evidence;
+- skip unmanaged binary/generated files by default;
+- keep an explicit all-files diagnostic mode.
+
+### S1.4 Preflight and compare-and-swap writes
+
+- build candidate bytes without touching the destination;
+- validate candidate round-trip, text safety, encoding, BOM, and newline policy;
+- re-check the loaded raw hash immediately before replace;
+- return nonzero on any verification failure;
+- clarify or preserve metadata according to an explicit policy.
+
+### S1.5 Hook boundary hardening
+
+- parse all common shell separators;
+- never allow unrelated segments because one segment invokes uni-edit;
+- cover redirects, copy/move/truncate/dd and common script-write shapes;
+- ensure post-verify reports corrupted managed paths;
+- document hooks as guardrails, not a complete shell sandbox.
+
+### Stage 1 exit criteria
+
+- every A01-A14 issue is `done` or explicitly `accepted` with an ADR;
+- direct re-encoding and corrupt-file reproductions fail visibly;
+- failed writes leave original bytes unchanged;
+- non-ASCII Git paths are verified;
+- unit/hook/CLI suite passes and new safety regressions are covered.
+
+## Stage 2 - low-noise product workflow
+
+Stage 2 makes the safe path cheaper than bypassing it.
+
+### S2.1 Two-call agent workflow
+
+- focused `read` returns revision plus risk flags;
+- `replace`/`apply` verify by default regardless of presentation format;
+- explicit inspect and explicit post-write verify become diagnostic, not routine;
+- compact agent JSON removes duplicate text/profile fields.
+
+### S2.2 Minimal always-on context
+
+- replace full SessionStart skill injection with a short policy summary;
+- retain the detailed skill for on-demand loading;
+- return concise `next_action` guidance only on errors or denials;
+- report adapter enforcement capability through doctor.
+
+### S2.3 Onboarding and explanation
+
+- `init --scan` discovers risky files and writes an explicit-scope proposal;
+- `config check` validates schema and patterns;
+- `doctor` validates CLI, config, Git, host adapter, and policy health;
+- `explain FILE` shows config root, matched rule, managed decision, and profile risk.
+
+### S2.4 Diff, preview, and narrow defaults
+
+- decoded UTF-8 semantic diff for Git/current content;
+- dry-run preview for structured edits;
+- new consumer configs manage explicit risky paths by default;
+- wide all-text management remains an explicit repository choice.
+
+### Stage 2 exit criteria
+
+- every A16-A29 issue is `done` or explicitly `accepted` with an ADR;
+- normal one-file edit requires two agent tool calls;
+- successful SessionStart context is below 1,000 bytes;
+- compact one-line edit output is below 1,000 bytes total;
+- init/doctor/config-check/explain and preview/diff have CLI tests;
+- guidance and templates describe narrow vs wide policy accurately.
+
+## Deferred Stage 3
+
+Only after Stage 1 and Stage 2:
+
+- MCP or persistent daemon;
+- additional encodings;
+- enterprise audit/event log;
+- cross-file transactions;
+- additional agent adapters;
+- AST-aware operations.
+
+These features must build on the stable policy and revision model rather than create parallel semantics.
+
+## Product metrics
+
+Track:
+
+- byte-profile escapes per 1,000 edits;
+- false-block and false-pass rate;
+- median tool calls per edit;
+- median/p95 added latency;
+- SessionStart and per-edit token/byte overhead;
+- percentage of writes with current revision proof;
+- onboarding time from clone to first verified edit;
+- E2E completion rate by agent and platform.
+
+## Status update rule
+
+Each implementation step must:
+
+1. update this register and the implementation plan;
+2. add or amend an ADR for material decisions;
+3. add regression tests;
+4. run focused and full verification appropriate to risk;
+5. commit only that completed step.

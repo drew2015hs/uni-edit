@@ -67,3 +67,24 @@ Session `session-d`（consumer-repo-a）摩擦条目 F1–F18 已全部商讨；
 MCP server 刻意延后：先在本仓库安装 plugin（`uni-edit@uni-edit-dev`）、收集使用反馈并修复 Phase 1 问题，再进入 Phase 2。安装说明见 `.claude/INSTALL.md`。
 Phase 1 使用反馈（consumer-repo-b session `session-a`）已修复：PostToolUse 仅在写操作 Bash 后触发 verify、会话级警告去重、skill 明确 CLI 路径与简短输出模板。详见 `docs/claude-code-integration.md` Phase 1 反馈小节。
 ADR-0003：`scripts/install-cli-path.sh` 将 CLI 链到 `~/.local/bin`；消费仓可放 `./uni-edit` 包装。见 `docs/adr/0003-agent-cli-via-global-path.md`。
+
+## Hardening program (2026-07-23)
+
+ADR-0010 pauses feature expansion until two audited stages are complete. The issue register, evidence, acceptance criteria, and status source of truth are in [`docs/findings/2026-07-23-deep-audit-and-roadmap.md`](findings/2026-07-23-deep-audit-and-roadmap.md).
+
+### Stage 1: trustworthy write boundary
+
+- [ ] S1.1 strict config/spec schema and recursive glob semantics
+- [ ] S1.2 path-based managed scope, root confinement, and non-overridable read proof
+- [ ] S1.3 baseline-aware verification and NUL-delimited Git paths
+- [ ] S1.4 candidate preflight, final compare-and-swap, and failure-without-write
+- [ ] S1.5 Bash guard regression hardening and explicit security boundary
+
+### Stage 2: low-noise product workflow
+
+- [ ] S2.1 two-call read/write workflow and compact agent output
+- [ ] S2.2 minimal SessionStart policy with on-demand detailed skill
+- [ ] S2.3 `init --scan`, `doctor`, `config check`, and `explain`
+- [ ] S2.4 UTF-8 semantic diff/preview and explicit-risk default scope
+
+Each checked item requires focused tests, relevant full regression, an ADR or ADR amendment, documentation/status updates, and a dedicated commit.
