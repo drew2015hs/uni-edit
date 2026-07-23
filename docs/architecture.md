@@ -59,17 +59,21 @@
 
 ## CLI 协议
 
-第一版提供四个核心命令：
+写入闭环提供四个核心命令：
 
 1. `inspect FILE`
 2. `read FILE`
 3. `replace FILE`
 4. `apply SPEC.json`
 
-补充命令：
+验证与诊断命令：
 
 1. `verify FILE`
 2. `verify --changed`
+3. `init --scan`
+4. `config check`
+5. `explain FILE`
+6. `doctor`
 
 ### inspect
 
@@ -111,6 +115,11 @@ uni-edit replace path/to/file \
 
 职责：从 JSON 读取结构化编辑请求，适合各 agent 统一对接。
 
+从文件读取 spec 时，spec 内相对 `file` 路径以 spec 所在目录为基准；
+`apply -` 从 stdin 读取时则以当前工作目录为基准。这样可移植的文件型
+spec 不依赖调用者从哪个目录执行，同时 stdin 的临时请求保持 shell
+直觉。
+
 当前支持以下编辑类型：
 
 - `replace`：按文本片段替换
@@ -147,6 +156,23 @@ uni-edit replace path/to/file \
 - agent 执行后的自检
 - pre-commit / CI
 - 人工排查“是不是被直接保存过”
+
+### init / config check / explain / doctor
+
+这组命令构成 proposal-first 的接入与排障面：
+
+- `init --scan` 有界扫描仓库，只为检测到的风险文本生成精确规则，
+  默认保持全局 `managed = false`，且只写不覆盖
+  `.uni-edit.proposed.toml`；
+- `config check` 严格校验 schema，并报告 first-match 语义下被前序规则
+  遮蔽的规则；
+- `explain FILE` 汇总配置根、命中规则、managed 决策、文件画像、风险与
+  建议，不执行编码迁移；
+- `doctor` 检查 Python/CLI/config/Git/adapter，并明确报告
+  `hard_guardrail`、`guidance_only` 或 `unavailable`。
+
+CLI 参数错误、缺失 fragment/spec 与预期内的文件系统错误也进入同一
+结构化错误协议；`--agent`/`--json` 不应退化为 traceback。
 
 ## 配置模型
 

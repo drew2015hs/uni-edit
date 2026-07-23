@@ -247,6 +247,7 @@ def apply_spec(
         config_path=config_path,
         require_hash=require_hash,
         auto_verify=auto_verify,
+        base_dir=spec_file.parent,
     )
 
 
@@ -256,6 +257,7 @@ def apply_spec_text(
     *,
     require_hash: bool = False,
     auto_verify: bool = False,
+    base_dir: Path | None = None,
 ) -> dict[str, object]:
     try:
         spec = json.loads(spec_text)
@@ -269,7 +271,7 @@ def apply_spec_text(
 
     file_path = Path(file_field)
     if not file_path.is_absolute():
-        file_path = (Path.cwd() / file_path).resolve()
+        file_path = ((base_dir or Path.cwd()) / file_path).resolve()
 
     loaded = load_file(file_path, config_path=config_path)
     check_expected_hash(loaded, spec.get("expect_hash"), file_path, require_hash=require_hash)

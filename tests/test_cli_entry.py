@@ -484,6 +484,220 @@ class CliEntryTests(unittest.TestCase):
             self.assertEqual(payload["state"], "policy_error")
             self.assertEqual(payload["error"], "invalid_config")
 
+    def test_cli_config_check_reports_first_match_reachability(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            config = root / ".uni-edit.toml"
+            config.write_text(
+                "\n".join(
+                    [
+                        "[defaults]",
+                        "managed = false",
+                        "",
+                        "[[rules]]",
+                        'glob = "**"',
+                        "managed = true",
+                        "",
+                        "[[rules]]",
+                        'glob = "legacy/**"',
+                        "managed = true",
+                        "",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+
+            result = self.run_cli("config", "check", str(root), "--agent", cwd=root)
+
+            self.assertEqual(result.returncode, 1)
+            payload = json.loads(result.stdout)
+            self.assertFalse(payload["ok"])
+            self.assertEqual(payload["issues"][0]["code"], "unreachable_rule")
+            self.assertIn("next_action", payload)
+
+    def test_cli_explain_recommends_utf8_for_ascii_auto_policy(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / ".uni-edit.toml").write_text(
+                '[defaults]\nencoding = "auto"\nnewline = "preserve"\nmanaged = true\n',
+                encoding="utf-8",
+            )
+            target = root / "sample.txt"
+            target.write_text("plain ascii\n", encoding="ascii")
+
+            result = self.run_cli("explain", str(target), "--json", cwd=root)
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            payload = json.loads(result.stdout)
+            self.assertEqual(payload["state"], "managed")
+            self.assertEqual(payload["profile"]["encoding"], "ascii")
+            recommendation = next(
+                item
+                for item in payload["recommendations"]
+                if item["code"] == "ascii_unicode_upgrade"
+            )
+            self.assertIn('encoding = "utf-8"', recommendation["action"])
+
+    def test_cli_doctor_reports_claude_enforcement_capability(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / ".uni-edit.toml").write_text(
+                "\n".join(
+                    [
+                        "[defaults]",
+                        "managed = false",
+                        "",
+                        "[[rules]]",
+                        'glob = "legacy/**"',
+                        "managed = true",
+                        "",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            subprocess.run(
+                ["git", "init"],
+                cwd=root,
+                check=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+
+            result = self.run_cli(
+                "doctor",
+                str(root),
+                "--adapter",
+                "claude",
+                "--agent",
+                cwd=root,
+            )
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            payload = json.loads(result.stdout)
+            self.assertTrue(payload["ok"])
+            self.assertEqual(payload["adapter"]["name"], "claude")
+            self.assertEqual(payload["adapter"]["enforcement"], "hard_guardrail")
+            self.assertNotIn("next_action", payload)
+
+            standalone = self.run_cli(
+                "doctor",
+                str(root),
+                "--adapter",
+                "standalone",
+                "--agent",
+                cwd=root,
+            )
+
+            self.assertEqual(standalone.returncode, 0, standalone.stderr)
+            standalone_payload = json.loads(standalone.stdout)
+            self.assertEqual(
+                standalone_payload["adapter"]["enforcement"],
+                "guidance_only",
+            )
+            self.assertIn("adapter", standalone_payload["warnings"])
+
+    def test_cli_init_scan_writes_narrow_non_overwriting_proposal(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / "clean.txt").write_text("clean\n", encoding="utf-8")
+            (root / "legacy.txt").write_bytes("中文\r\n".encode("gbk"))
+
+            result = self.run_cli("init", str(root), "--scan", "--agent", cwd=root)
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            payload = json.loads(result.stdout)
+            self.assertTrue(payload["ok"])
+            self.assertEqual(payload["proposed"], 1)
+            proposal = root / ".uni-edit.proposed.toml"
+            proposal_text = proposal.read_text(encoding="utf-8")
+            self.assertIn("managed = false", proposal_text)
+            self.assertIn('glob = "legacy.txt"', proposal_text)
+            self.assertIn('encoding = "gbk"', proposal_text)
+            self.assertNotIn('glob = "clean.txt"', proposal_text)
+
+            checked = self.run_cli(
+                "config",
+                "check",
+                str(root),
+                "--config",
+                str(proposal),
+                "--agent",
+                cwd=root,
+            )
+            self.assertEqual(checked.returncode, 0, checked.stderr)
+            self.assertTrue(json.loads(checked.stdout)["ok"])
+
+            repeated = self.run_cli("init", str(root), "--scan", "--agent", cwd=root)
+            self.assertEqual(repeated.returncode, 1)
+            error = json.loads(repeated.stderr)
+            self.assertEqual(error["error"], "proposal_exists")
+            self.assertIn("next_action", error)
+
+    def test_cli_missing_fragment_and_parser_failures_are_structured(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            target = root / "sample.txt"
+            target.write_text("before\n", encoding="utf-8")
+            revision = json.loads(
+                self.run_cli("read", str(target), "--lines", "1", "--agent").stdout
+            )["revision"]
+
+            missing_fragment = self.run_cli(
+                "replace",
+                str(target),
+                "--old-file",
+                str(root / "missing.txt"),
+                "--new",
+                "after\n",
+                "--expect-hash",
+                revision,
+                "--agent",
+            )
+            parser_failure = self.run_cli("replace", "--agent")
+
+            self.assertEqual(missing_fragment.returncode, 1)
+            self.assertEqual(
+                json.loads(missing_fragment.stderr)["error"],
+                "input_file_error",
+            )
+            self.assertEqual(parser_failure.returncode, 1)
+            self.assertEqual(
+                json.loads(parser_failure.stderr)["error"],
+                "invalid_arguments",
+            )
+
+    def test_cli_apply_resolves_relative_target_from_spec_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            spec_dir = root / "specs"
+            spec_dir.mkdir()
+            target = spec_dir / "target.txt"
+            target.write_text("before\n", encoding="utf-8")
+            revision = json.loads(
+                self.run_cli("read", str(target), "--lines", "1", "--agent").stdout
+            )["revision"]
+            spec = spec_dir / "edit.json"
+            spec.write_text(
+                json.dumps(
+                    {
+                        "file": "target.txt",
+                        "expect_hash": revision,
+                        "edits": [
+                            {
+                                "old": "before\n",
+                                "new": "after\n",
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            result = self.run_cli("apply", str(spec), "--agent", cwd=root)
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(target.read_text(encoding="utf-8"), "after\n")
+
     def test_cli_no_require_hash_cannot_override_managed_policy(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)

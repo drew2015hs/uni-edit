@@ -53,6 +53,26 @@ When the uni-edit plugin is active in a consumer repository, ship these at the *
 
 Without `.uni-edit.toml`, the skill is soft guidance only; hooks do not intercept native saves.
 
+## Onboarding and diagnostics
+
+For an unconfigured repository, generate a proposal before activating policy:
+
+```bash
+uni-edit init --scan
+uni-edit config check --config .uni-edit.proposed.toml
+uni-edit doctor --adapter claude --agent
+```
+
+`init --scan` is intentionally narrow and non-overwriting: it defaults to
+`managed = false`, creates exact rules only for risky detected text, and leaves
+ambiguous or binary files in manual-review comments. Review the proposal before
+renaming or copying it to `.uni-edit.toml`; never treat generated policy as
+automatically approved.
+
+Use `uni-edit explain FILE --agent` when a policy decision or encoding risk is
+unclear. For ASCII under `encoding = "auto"`, configure UTF-8 explicitly before
+inserting non-ASCII content. `explain` diagnoses; it does not migrate bytes.
+
 ## SessionStart injection
 
 When the uni-edit plugin is active, SessionStart injects only the minimal managed-file policy and two-call workflow. Load `using-uni-edit` on demand when setup, shell quoting, complex anchors, reported risks, or troubleshooting needs the detailed guidance in this skill. For a routine edit with a known anchor, follow the SessionStart two-call summary without loading the full skill.
@@ -243,7 +263,10 @@ The JSON heredoc preserves the trailing newline without fragment staging.
 
 Prefer `uni-edit apply - --agent` with a heredoc (one Bash, no staging file).
 If you must use a file, Write `/tmp/edit-spec.json` in one tool call, then run
-`uni-edit apply /tmp/edit-spec.json --agent` separately.
+`uni-edit apply /tmp/edit-spec.json --agent` separately. Relative target paths
+inside a file-backed spec resolve from that spec's directory; paths in
+`apply -` resolve from the current working directory. Use an absolute target in
+a `/tmp` spec when the repository is elsewhere.
 
 ## Apply pattern
 

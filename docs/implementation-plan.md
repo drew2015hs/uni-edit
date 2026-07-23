@@ -84,7 +84,7 @@ ADR-0010 pauses feature expansion until two audited stages are complete. The iss
 
 - [x] S2.1 two-call read/write workflow and compact agent output
 - [x] S2.2 minimal SessionStart policy, on-demand detailed skill, and consolidated hooks
-- [ ] S2.3 `init --scan`, `doctor`, `config check`, and `explain`
+- [x] S2.3 `init --scan`, `doctor`, `config check`, and `explain`
 - [ ] S2.4 UTF-8 semantic diff/preview and explicit-risk default scope
 
 Each checked item requires focused tests, relevant full regression, an ADR or ADR amendment, documentation/status updates, and a dedicated commit.

@@ -53,6 +53,19 @@ python3 -m pip install -e .
 uni-edit read path/to/file --lines 1-20 --agent
 ```
 
+For a new repository, generate a review-only narrow proposal, validate it,
+then explicitly activate the reviewed policy:
+
+```bash
+uni-edit init --scan
+uni-edit config check --config .uni-edit.proposed.toml
+uni-edit doctor --adapter claude --agent
+```
+
+`init --scan` never overwrites an existing proposal or activates policy. It
+creates exact rules only for detected risky text files; ambiguous and binary
+files stay in commented manual-review notes.
+
 ## Commands
 
 ### `inspect`
@@ -110,6 +123,37 @@ EOF
   ]
 }
 ```
+
+For a file-backed spec, relative `file` paths resolve from the spec file's
+directory. For `apply -`, they resolve from the current working directory.
+
+### `init --scan`
+
+Scans a repository with bounded file-count and file-size limits and writes
+`.uni-edit.proposed.toml`. The proposal defaults to `managed = false` and adds
+exact managed rules only for detected encoding, BOM, or newline risks. Review
+and rename/copy it to `.uni-edit.toml`; the command deliberately refuses to
+overwrite a previous proposal.
+
+### `config check`
+
+Strictly validates config schema and reports first-match rules made unreachable
+by an earlier rule. Pass `--config .uni-edit.proposed.toml` to check a generated
+proposal before activation.
+
+### `explain`
+
+Explains the effective project root, matched rule, managed decision, byte
+profile, risks, and recommended action for one path. In particular, an ASCII
+file under `encoding = "auto"` gets an explicit recommendation to configure
+UTF-8 before inserting non-ASCII text; no conversion is automatic.
+
+### `doctor`
+
+Checks the runtime, CLI, config, policy scope, Git, and selected adapter. Its
+adapter result is explicit: `hard_guardrail`, `guidance_only`, or
+`unavailable`. For Claude Code, the hard-guardrail result requires the complete
+executable hook bundle.
 
 ### `verify`
 

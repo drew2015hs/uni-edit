@@ -4,6 +4,7 @@ import argparse
 import json
 from pathlib import Path
 import sys
+from typing import NoReturn
 
 from .core import (
     UniEditError,
@@ -19,13 +20,27 @@ from .core import (
     verify_changed,
     verify_file,
 )
+from .diagnostics import (
+    check_config,
+    doctor,
+    explain_file,
+    init_scan,
+    profile_risk_flags,
+)
+
+
+class UniEditArgumentParser(argparse.ArgumentParser):
+    def error(self, message: str) -> NoReturn:
+        raise UniEditError(message, code="invalid_arguments")
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
-    args = parser.parse_args(argv)
+    raw_args = list(argv) if argv is not None else sys.argv[1:]
+    args = None
 
     try:
+        args = parser.parse_args(raw_args)
         if args.command == "policy":
             result = path_policy(Path(args.file), config_path=_path_or_none(args.config))
             emit(
@@ -120,6 +135,71 @@ def main(argv: list[str] | None = None) -> int:
             )
             return write_result_exit_code(result)
 
+        if args.command == "init":
+            if not args.scan:
+                raise UniEditError("init currently requires --scan", code="invalid_arguments")
+            result = init_scan(
+                Path(args.path),
+                output_path=Path(args.output) if args.output else None,
+                max_files=args.max_files,
+                max_bytes=args.max_bytes,
+            )
+            emit(
+                result,
+                args.json,
+                render_init_result,
+                as_agent=args.agent,
+                agent_payload=agent_init_result(result),
+            )
+            return 0
+
+        if args.command == "config" and args.config_command == "check":
+            result = check_config(
+                Path(args.path),
+                config_path=_path_or_none(args.config),
+            )
+            if result["ok"] is False:
+                result["next_action"] = "Fix the listed config issues, then run config check again."
+            emit(
+                result,
+                args.json,
+                render_config_check,
+                as_agent=args.agent,
+                agent_payload=agent_config_result(result),
+            )
+            return 0 if result["ok"] else 1
+
+        if args.command == "explain":
+            result = explain_file(
+                Path(args.file),
+                config_path=_path_or_none(args.config),
+            )
+            emit(
+                result,
+                args.json,
+                render_explain_result,
+                as_agent=args.agent,
+                agent_payload=agent_explain_result(result),
+            )
+            return 0
+
+        if args.command == "doctor":
+            result = doctor(
+                Path(args.path),
+                config_path=_path_or_none(args.config),
+                adapter=args.adapter,
+            )
+            if result["ok"] is False:
+                result["next_action"] = "Resolve failed checks, then run doctor again."
+            emit(
+                result,
+                args.json,
+                render_doctor_result,
+                as_agent=args.agent,
+                agent_payload=agent_doctor_result(result),
+            )
+            return 0 if result["ok"] else 1
+
         if args.command == "verify":
             if args.changed:
                 start_path = Path(args.file) if args.file else Path.cwd()
@@ -146,26 +226,20 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 0 if result["ok"] else 1
     except UniEditError as error:
-        payload = {
-            "ok": False,
-            "error": error.code,
-            "message": str(error),
-            "next_action": error_next_action(error.code),
-        }
-        if getattr(args, "agent", False):
-            print_json(payload, compact=True, file=sys.stderr)
-        elif getattr(args, "json", False):
-            print_json(payload, file=sys.stderr)
-        else:
-            print(f"{error.code}: {error}", file=sys.stderr)
-        return 1
+        return emit_cli_error(error, args=args, raw_args=raw_args)
+    except OSError as error:
+        wrapped = UniEditError(f"filesystem operation failed: {error}", code="filesystem_error")
+        return emit_cli_error(wrapped, args=args, raw_args=raw_args)
 
-    parser.error("unknown command")
-    return 2
+    return emit_cli_error(
+        UniEditError("unknown command", code="invalid_arguments"),
+        args=args,
+        raw_args=raw_args,
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="uni-edit")
+    parser = UniEditArgumentParser(prog="uni-edit")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     policy_parser = subparsers.add_parser(
@@ -218,6 +292,51 @@ def build_parser() -> argparse.ArgumentParser:
     apply_parser.add_argument("--config")
     add_output_arguments(apply_parser)
 
+    init_parser = subparsers.add_parser(
+        "init",
+        help="Scan a repository and write a narrow configuration proposal",
+    )
+    init_parser.add_argument("path", nargs="?", default=".")
+    init_parser.add_argument("--scan", action="store_true")
+    init_parser.add_argument("--output")
+    init_parser.add_argument("--max-files", type=int, default=10_000)
+    init_parser.add_argument("--max-bytes", type=int, default=2 * 1024 * 1024)
+    add_output_arguments(init_parser)
+
+    config_parser = subparsers.add_parser("config", help="Validate configuration")
+    config_subparsers = config_parser.add_subparsers(
+        dest="config_command",
+        required=True,
+    )
+    config_check_parser = config_subparsers.add_parser(
+        "check",
+        help="Validate config schema and first-match rule reachability",
+    )
+    config_check_parser.add_argument("path", nargs="?", default=".")
+    config_check_parser.add_argument("--config")
+    add_output_arguments(config_check_parser)
+
+    explain_parser = subparsers.add_parser(
+        "explain",
+        help="Explain effective policy and byte-profile risks for a file",
+    )
+    explain_parser.add_argument("file")
+    explain_parser.add_argument("--config")
+    add_output_arguments(explain_parser)
+
+    doctor_parser = subparsers.add_parser(
+        "doctor",
+        help="Check CLI, config, Git, adapter, and policy health",
+    )
+    doctor_parser.add_argument("path", nargs="?", default=".")
+    doctor_parser.add_argument("--config")
+    doctor_parser.add_argument(
+        "--adapter",
+        default="auto",
+        choices=("auto", "standalone", "claude", "cursor", "opencode", "gemini", "codex"),
+    )
+    add_output_arguments(doctor_parser)
+
     verify_parser = subparsers.add_parser("verify", help="Verify file profile against configured expectations")
     verify_parser.add_argument("file", nargs="?")
     verify_parser.add_argument("--changed", action="store_true", help="Verify changed Git files")
@@ -236,7 +355,13 @@ def load_text_arg(direct_value: str | None, file_value: str | None) -> str:
     if direct_value is not None and file_value is not None:
         raise UniEditError("use either the literal value or --*-file, not both", code="invalid_arguments")
     if file_value is not None:
-        return Path(file_value).read_text(encoding="utf-8")
+        try:
+            return Path(file_value).read_text(encoding="utf-8")
+        except (OSError, UnicodeError) as error:
+            raise UniEditError(
+                f"cannot read UTF-8 text argument {file_value}: {error}",
+                code="input_file_error",
+            ) from error
     if direct_value is None:
         raise UniEditError("missing required text argument", code="invalid_arguments")
     return direct_value
@@ -265,9 +390,38 @@ def error_next_action(code: str) -> str:
         return "Read a wider focused range with --agent, make the anchor unique, and retry."
     if code in {"invalid_arguments", "invalid_edit", "invalid_spec", "unsupported_edit"}:
         return "Check the command or spec with uni-edit <command> --help, then retry."
-    if code in {"invalid_config", "path_outside_root"}:
-        return "Run uni-edit policy FILE --json and correct the repository config or path scope."
+    if code == "config_not_found":
+        return "Run uni-edit init --scan, review the proposal, then activate .uni-edit.toml."
+    if code == "invalid_config":
+        return "Run uni-edit config check --json and correct the reported configuration issue."
+    if code == "path_outside_root":
+        return "Use a path inside the configured repository root or select the intended config."
+    if code == "proposal_exists":
+        return "Review the existing proposal or choose a different --output path."
+    if code in {"filesystem_error", "input_file_error", "read_failed", "write_failed"}:
+        return "Check the path, permissions, encoding, and available disk space, then retry."
     return "Retry with --json and inspect the reported file profile or verification issue."
+
+
+def emit_cli_error(
+    error: UniEditError,
+    *,
+    args,
+    raw_args: list[str],
+) -> int:
+    payload = {
+        "ok": False,
+        "error": error.code,
+        "message": str(error),
+        "next_action": error_next_action(error.code),
+    }
+    if getattr(args, "agent", False) or "--agent" in raw_args:
+        print_json(payload, compact=True, file=sys.stderr)
+    elif getattr(args, "json", False) or "--json" in raw_args:
+        print_json(payload, file=sys.stderr)
+    else:
+        print(f"{error.code}: {error}", file=sys.stderr)
+    return 1
 
 
 def print_json(
@@ -300,38 +454,11 @@ def emit(
     print(renderer(payload))
 
 
-def agent_risk_flags(profile: dict[str, object]) -> list[str]:
-    risks: list[str] = []
-    encoding = str(profile.get("encoding", "unknown"))
-    if encoding not in {"ascii", "utf-8"}:
-        risks.append(f"encoding:{encoding}")
-    bom = str(profile.get("bom", "none"))
-    if bom != "none":
-        risks.append(f"bom:{bom}")
-    newline = str(profile.get("newline", "none"))
-    if newline == "mixed":
-        risks.append("mixed_newlines")
-    else:
-        dominant = str(profile.get("dominant_newline", newline))
-        if dominant not in {"lf", "none"}:
-            risks.append(f"newline:{dominant}")
-    size = profile.get("size")
-    if profile.get("trailing_newline") == "none" and isinstance(size, int) and size > 0:
-        risks.append("no_trailing_newline")
-    if profile.get("ambiguous_encoding") is True:
-        risks.append("ambiguous_encoding")
-    if profile.get("text_like") is False:
-        risks.append("binary_like")
-    if profile.get("managed") is False:
-        risks.append("unmanaged")
-    return risks
-
-
 def agent_profile_result(payload: dict[str, object]) -> dict[str, object]:
     return {
         "revision": payload["sha256"],
         "size": payload["size"],
-        "risks": agent_risk_flags(payload),
+        "risks": profile_risk_flags(payload),
     }
 
 
@@ -351,7 +478,7 @@ def agent_policy_result(payload: dict[str, object]) -> dict[str, object]:
 def agent_read_result(payload: dict[str, object]) -> dict[str, object]:
     result = {
         "revision": payload["sha256"],
-        "risks": agent_risk_flags(payload),
+        "risks": profile_risk_flags(payload),
     }
     if "lines" in payload:
         result["lines"] = payload["lines"]
@@ -410,6 +537,143 @@ def agent_verify_result(payload: dict[str, object]) -> dict[str, object]:
         },
         "failures": failures,
     }
+
+
+def agent_init_result(payload: dict[str, object]) -> dict[str, object]:
+    return {
+        "ok": payload["ok"],
+        "output": payload["output"],
+        "scanned": payload["scanned"],
+        "proposed": payload["proposed_count"],
+        "review": payload["review_count"],
+        "skipped": payload["skipped_count"],
+    }
+
+
+def agent_config_result(payload: dict[str, object]) -> dict[str, object]:
+    result = {
+        "ok": payload["ok"],
+        "config": payload["config_path"],
+        "rules": payload["rule_count"],
+        "issues": payload["issues"],
+    }
+    if payload.get("next_action"):
+        result["next_action"] = payload["next_action"]
+    return result
+
+
+def agent_explain_result(payload: dict[str, object]) -> dict[str, object]:
+    profile = payload.get("profile")
+    profile_summary = None
+    if isinstance(profile, dict):
+        profile_summary = {
+            "encoding": profile.get("encoding"),
+            "bom": profile.get("bom"),
+            "newline": profile.get("newline"),
+            "trailing_newline": profile.get("trailing_newline"),
+        }
+    return {
+        "ok": payload["ok"],
+        "state": payload["state"],
+        "relative_path": payload["relative_path"],
+        "rule": payload["matched_rule"],
+        "effective": payload["effective"],
+        "profile": profile_summary,
+        "risks": payload["risks"],
+        "verification_ok": payload["verification_ok"],
+        "recommendations": payload["recommendations"],
+    }
+
+
+def agent_doctor_result(payload: dict[str, object]) -> dict[str, object]:
+    adapter = payload.get("adapter")
+    adapter_summary = None
+    if isinstance(adapter, dict):
+        adapter_summary = {
+            "name": adapter.get("name"),
+            "enforcement": adapter.get("enforcement"),
+        }
+    result = {
+        "ok": payload["ok"],
+        "adapter": adapter_summary,
+        "failures": payload["failures"],
+        "warnings": payload["warnings"],
+    }
+    if payload.get("next_action"):
+        result["next_action"] = payload["next_action"]
+    return result
+
+
+def render_init_result(payload: dict[str, object]) -> str:
+    return "\n".join(
+        [
+            f"ok: {payload['ok']}",
+            f"root: {payload['root']}",
+            f"output: {payload['output']}",
+            f"scanned: {payload['scanned']}",
+            f"proposed: {payload['proposed_count']}",
+            f"needs_review: {payload['review_count']}",
+            f"skipped: {payload['skipped_count']}",
+        ]
+    )
+
+
+def render_config_check(payload: dict[str, object]) -> str:
+    lines = [
+        f"ok: {payload['ok']}",
+        f"config_path: {payload['config_path']}",
+        f"root_dir: {payload['root_dir']}",
+        f"rule_count: {payload['rule_count']}",
+    ]
+    issues = payload.get("issues")
+    if isinstance(issues, list):
+        for issue in issues:
+            if isinstance(issue, dict):
+                lines.append(f"issue[{issue.get('code')}]: {issue.get('message')}")
+    if payload.get("next_action"):
+        lines.append(f"next_action: {payload['next_action']}")
+    return "\n".join(lines)
+
+
+def render_explain_result(payload: dict[str, object]) -> str:
+    lines = [
+        f"ok: {payload['ok']}",
+        f"path: {payload['path']}",
+        f"state: {payload['state']}",
+        f"config_path: {payload['config_path']}",
+        f"root_dir: {payload['root_dir']}",
+        f"relative_path: {payload['relative_path']}",
+        f"matched_rule: {payload['matched_rule']}",
+        f"effective: {payload['effective']}",
+        f"risks: {payload['risks']}",
+        f"verification_ok: {payload['verification_ok']}",
+    ]
+    recommendations = payload.get("recommendations")
+    if isinstance(recommendations, list):
+        for recommendation in recommendations:
+            if isinstance(recommendation, dict):
+                lines.append(
+                    f"recommendation[{recommendation.get('code')}]: "
+                    f"{recommendation.get('action')}"
+                )
+    return "\n".join(lines)
+
+
+def render_doctor_result(payload: dict[str, object]) -> str:
+    lines = [f"ok: {payload['ok']}", f"root: {payload['root']}"]
+    checks = payload.get("checks")
+    if isinstance(checks, list):
+        for check in checks:
+            if not isinstance(check, dict):
+                continue
+            lines.append(
+                f"check[{check.get('name')}]: {check.get('status')} - {check.get('message')}"
+            )
+            if check.get("action"):
+                lines.append(f"action[{check.get('name')}]: {check.get('action')}")
+    if payload.get("next_action"):
+        lines.append(f"next_action: {payload['next_action']}")
+    return "\n".join(lines)
 
 
 def render_profile(payload: dict[str, object]) -> str:

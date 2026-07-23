@@ -610,18 +610,27 @@ consumer-repo-b 实测：编码保护有效，但 agent 效率与 PostToolUse �
 
 详见 `docs/adr/0004-phase1-5-workflow-noise.md`。
 
-### Stage 2 低噪声收敛（ADR-0016 / ADR-0017）
+### Stage 2 低噪声收敛（ADR-0016 / ADR-0017 / ADR-0018）
 
 | 问题 | 当前决策 |
 |------|----------|
 | SessionStart 全文注入约 13 KB | 改为 586 字节最小策略；完整 skill 按需加载 |
 | 每次 hook 串行启动多个 Python/CLI helper | 每个入口只启动一个 Python 决策进程；优先直接调用随插件分发的 core |
 | 成功输出也提示下一步 | 成功只返回 `{}`；仅错误或 deny 返回 `next_action` |
-| Windows 找不到 Bash 时静默放行 | `run-hook.cmd` 明确报错并返回非零；S2.3 doctor 再提供能力诊断 |
+| Windows 找不到 Bash 时静默放行 | `run-hook.cmd` 明确报错并返回非零；`doctor` 同时检查完整 hook bundle 与可执行能力 |
 
 强约束目前仅指 **Claude Code 成功加载且能执行这些 hooks** 的场景。
 Cursor、OpenCode、Gemini 与 Codex 的说明/skill 本身属于 guidance-only，
 除非宿主另行接入等价的 Pre/PostToolUse 执行机制。
+
+安装或排障后可运行：
+
+```bash
+uni-edit doctor --adapter claude --agent
+```
+
+输出会把 adapter 标记为 `hard_guardrail`、`guidance_only` 或
+`unavailable`，避免把仅有说明文件的接入误认为强约束。
 
 ## 安装 plugin
 
@@ -681,8 +690,8 @@ hook 第一步应放行：整个 uni-edit 策略不生效，Edit/Write 行为与
 ### Q: Windows 没有 Git Bash 时是否仍有硬约束？
 
 没有。当前 hook 脚本依赖 Bash；runner 会明确报错并返回非零，不再静默
-伪装为已执行。安装 Git Bash 后才能启用该 guardrail；S2.3 的 doctor
-会把这一能力状态作为结构化诊断输出。
+伪装为已执行。安装 Git Bash 后才能启用该 guardrail；运行
+`uni-edit doctor --adapter claude --agent` 可获得结构化能力诊断。
 
 ---
 
