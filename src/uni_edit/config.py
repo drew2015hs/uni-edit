@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import fnmatch
+from functools import lru_cache
 from pathlib import Path, PurePosixPath
 import tomllib
 
@@ -16,6 +18,9 @@ SUPPORTED_CONFIG_ENCODINGS = {
 }
 
 SUPPORTED_CONFIG_NEWLINES = {"preserve", "lf", "crlf", "cr"}
+TOP_LEVEL_KEYS = frozenset({"defaults", "rules"})
+DEFAULT_KEYS = frozenset({"encoding", "newline"})
+RULE_KEYS = frozenset({"glob", "encoding", "newline"})
 
 
 class ConfigError(RuntimeError):
@@ -48,10 +53,42 @@ class Config:
             relative_text = file_path.resolve().as_posix()
 
         for rule in self.rules:
-            if PurePosixPath(relative_text).match(rule.glob):
+            if glob_matches(relative_text, rule.glob):
                 return rule
 
         return Rule(glob="*", encoding=self.default_encoding, newline=self.default_newline)
+
+
+def glob_matches(relative_text: str, pattern: str) -> bool:
+    """Match POSIX paths with ** as a recursive directory segment."""
+    path_parts = tuple(
+        part for part in PurePosixPath(relative_text).parts if part not in {"", "."}
+    )
+    pattern_parts = tuple(
+        part for part in PurePosixPath(pattern).parts if part not in {"", "."}
+    )
+
+    if len(pattern_parts) == 1:
+        return bool(path_parts) and fnmatch.fnmatchcase(path_parts[-1], pattern_parts[0])
+
+    @lru_cache(maxsize=None)
+    def match(path_index: int, pattern_index: int) -> bool:
+        if pattern_index == len(pattern_parts):
+            return path_index == len(path_parts)
+
+        pattern_part = pattern_parts[pattern_index]
+        if pattern_part == "**":
+            return match(path_index, pattern_index + 1) or (
+                path_index < len(path_parts) and match(path_index + 1, pattern_index)
+            )
+
+        return (
+            path_index < len(path_parts)
+            and fnmatch.fnmatchcase(path_parts[path_index], pattern_part)
+            and match(path_index + 1, pattern_index + 1)
+        )
+
+    return match(0, 0)
 
 
 def discover_config(start_path: Path, explicit_path: Path | None = None) -> Config:
@@ -83,9 +120,12 @@ def _load_config(config_path: Path) -> Config:
     except OSError as error:
         raise ConfigError(f"cannot read config {config_path}: {error}") from error
 
+    _reject_unknown_keys(raw, TOP_LEVEL_KEYS, "top level")
+
     defaults = raw.get("defaults", {})
     if not isinstance(defaults, dict):
         raise ConfigError("[defaults] must be a table")
+    _reject_unknown_keys(defaults, DEFAULT_KEYS, "[defaults]")
 
     rules_raw = raw.get("rules", [])
     if not isinstance(rules_raw, list):
@@ -98,6 +138,7 @@ def _load_config(config_path: Path) -> Config:
     for index, item in enumerate(rules_raw, start=1):
         if not isinstance(item, dict):
             raise ConfigError(f"rules[{index}] must be a table")
+        _reject_unknown_keys(item, RULE_KEYS, f"rules[{index}]")
 
         glob = _normalize_glob(item.get("glob"), index)
         encoding = _normalize_encoding(item.get("encoding", default_encoding), f"rules[{index}].encoding")
@@ -113,10 +154,29 @@ def _load_config(config_path: Path) -> Config:
     )
 
 
+def _reject_unknown_keys(
+    table: dict[str, object],
+    allowed: frozenset[str],
+    context: str,
+) -> None:
+    unknown = sorted(set(table) - allowed)
+    if unknown:
+        keys = ", ".join(repr(key) for key in unknown)
+        raise ConfigError(f"unknown key(s) in {context}: {keys}")
+
+
 def _normalize_glob(value: object, index: int) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ConfigError(f"rules[{index}].glob must be a non-empty string")
-    return value.strip()
+
+    normalized = value.strip().replace("\\", "/")
+    while normalized.startswith("./"):
+        normalized = normalized[2:]
+
+    path = PurePosixPath(normalized)
+    if path.is_absolute() or ".." in path.parts:
+        raise ConfigError(f"rules[{index}].glob must be relative and stay within the project")
+    return path.as_posix()
 
 
 def _normalize_encoding(value: object, field: str) -> str:

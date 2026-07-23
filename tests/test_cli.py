@@ -17,12 +17,14 @@ if str(SRC) not in sys.path:
 from uni_edit.core import (
     UniEditError,
     apply_spec,
+    apply_spec_text,
     inspect_file,
     read_file,
     replace_in_file,
     verify_changed,
     verify_file,
 )
+from uni_edit.config import glob_matches
 
 
 class UniEditTests(unittest.TestCase):
@@ -535,7 +537,95 @@ class UniEditTests(unittest.TestCase):
 
             self.assertEqual(context.exception.code, "span_mismatch")
 
+    def test_config_rejects_unknown_keys_at_every_level(self) -> None:
+        configs = {
+            "top level": "defualts = {}\n",
+            "defaults": "[defaults]\nnewine = \"lf\"\n",
+            "rule": "[[rules]]\nglob = \"*.txt\"\nencodng = \"utf-8\"\n",
+        }
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            path = root / "sample.txt"
+            path.write_text("alpha\n", encoding="utf-8")
+
+            for label, content in configs.items():
+                with self.subTest(label=label):
+                    config_path = root / f"{label.replace(' ', '-')}.toml"
+                    config_path.write_text(content, encoding="utf-8")
+                    with self.assertRaises(UniEditError) as context:
+                        inspect_file(path, config_path=config_path)
+                    self.assertEqual(context.exception.code, "invalid_config")
+                    self.assertIn("unknown key", str(context.exception))
+
+    def test_recursive_glob_matches_zero_one_and_many_directories(self) -> None:
+        pattern = "legacy/**/*.cpp"
+        self.assertTrue(glob_matches("legacy/main.cpp", pattern))
+        self.assertTrue(glob_matches("legacy/src/main.cpp", pattern))
+        self.assertTrue(glob_matches("legacy/src/generated/main.cpp", pattern))
+        self.assertFalse(glob_matches("other/main.cpp", pattern))
+        self.assertFalse(glob_matches("legacy/main.h", pattern))
+        self.assertTrue(glob_matches("tests/unit/deep/test_cli.py", "tests/**"))
+
+    def test_apply_spec_rejects_unknown_fields_and_conflicting_aliases(self) -> None:
+        variants = [
+            {
+                "file": "missing.txt",
+                "edits": [{"old": "alpha", "new": "beta"}],
+                "unknown": True,
+            },
+            {
+                "file": "missing.txt",
+                "edits": [{"old": "alpha", "new": "beta", "unknown": True}],
+            },
+            {
+                "file": "missing.txt",
+                "edits": [
+                    {
+                        "old": "alpha",
+                        "target": "alpha",
+                        "new": "beta",
+                    }
+                ],
+            },
+        ]
+
+        for spec in variants:
+            with self.subTest(spec=spec):
+                with self.assertRaises(UniEditError) as context:
+                    apply_spec_text(json.dumps(spec))
+                self.assertEqual(context.exception.code, "invalid_spec")
+
+    def test_apply_spec_version_one_and_legacy_specs_are_supported(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+
+            for label, version in (("legacy", None), ("versioned", 1)):
+                with self.subTest(label=label):
+                    path = root / f"{label}.txt"
+                    path.write_text("alpha\n", encoding="utf-8")
+                    read_before = read_file(path)
+                    spec = {
+                        "file": str(path),
+                        "expect_hash": read_before["sha256"],
+                        "edits": [{"old": "alpha", "new": "beta"}],
+                    }
+                    if version is not None:
+                        spec["version"] = version
+                    apply_spec_text(json.dumps(spec))
+                    self.assertEqual(path.read_text(encoding="utf-8"), "beta\n")
+
+            invalid_path = root / "invalid.txt"
+            invalid_path.write_text("alpha\n", encoding="utf-8")
+            invalid_spec = {
+                "version": 2,
+                "file": str(invalid_path),
+                "edits": [{"old": "alpha", "new": "beta"}],
+            }
+            with self.assertRaises(UniEditError) as context:
+                apply_spec_text(json.dumps(invalid_spec))
+            self.assertEqual(context.exception.code, "invalid_spec")
+            self.assertEqual(invalid_path.read_text(encoding="utf-8"), "alpha\n")
+
 
 if __name__ == "__main__":
     unittest.main()
-

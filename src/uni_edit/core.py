@@ -183,9 +183,7 @@ def apply_spec_text(
     if not isinstance(spec, dict):
         raise UniEditError("apply spec must be a JSON object", code="invalid_spec")
 
-    file_field = spec.get("file")
-    if not isinstance(file_field, str) or not file_field.strip():
-        raise UniEditError("apply spec requires a non-empty 'file' field", code="invalid_spec")
+    file_field, edits = validate_apply_spec_schema(spec)
 
     file_path = Path(file_field)
     if not file_path.is_absolute():
@@ -194,10 +192,6 @@ def apply_spec_text(
     loaded = load_file(file_path, config_path=config_path)
     check_expected_hash(loaded, spec.get("expect_hash"), file_path, require_hash=require_hash)
     ensure_write_safe(loaded)
-
-    edits = spec.get("edits")
-    if not isinstance(edits, list) or not edits:
-        raise UniEditError("apply spec requires a non-empty 'edits' array", code="invalid_spec")
 
     target_newline = resolve_write_newline(loaded.rule.newline, loaded.profile.dominant_newline)
     write_bom = resolve_write_bom(loaded.rule.encoding, loaded.profile.bom)
@@ -222,6 +216,158 @@ def apply_spec_text(
     if auto_verify:
         enrich_write_result(result, file_path, config_path)
     return result
+
+
+def validate_apply_spec_schema(
+    spec: dict[str, object],
+) -> tuple[str, list[dict[str, object]]]:
+    allowed_spec_keys = frozenset({"version", "file", "expect_hash", "edits"})
+    _reject_unknown_spec_keys(spec, allowed_spec_keys, "apply spec")
+
+    version = spec.get("version", 1)
+    if isinstance(version, bool) or not isinstance(version, int) or version != 1:
+        raise UniEditError("apply spec 'version' must be 1", code="invalid_spec")
+
+    file_field = spec.get("file")
+    if not isinstance(file_field, str) or not file_field.strip():
+        raise UniEditError("apply spec requires a non-empty 'file' field", code="invalid_spec")
+
+    if "expect_hash" in spec:
+        expect_hash = spec["expect_hash"]
+        if not isinstance(expect_hash, str) or not expect_hash.strip():
+            raise UniEditError(
+                "apply spec 'expect_hash' must be a non-empty string",
+                code="invalid_spec",
+            )
+
+    edits_value = spec.get("edits")
+    if not isinstance(edits_value, list) or not edits_value:
+        raise UniEditError("apply spec requires a non-empty 'edits' array", code="invalid_spec")
+
+    edits: list[dict[str, object]] = []
+    for index, edit_value in enumerate(edits_value, start=1):
+        if not isinstance(edit_value, dict):
+            raise UniEditError(f"edit #{index} must be an object", code="invalid_spec")
+        _validate_edit_schema(edit_value, index)
+        edits.append(edit_value)
+
+    return file_field, edits
+
+
+def _validate_edit_schema(edit: dict[str, object], index: int) -> None:
+    edit_type_value = edit.get("type", "replace")
+    if not isinstance(edit_type_value, str) or not edit_type_value.strip():
+        raise UniEditError(f"edit #{index} type must be a non-empty string", code="invalid_spec")
+    edit_type = edit_type_value.strip()
+
+    common = frozenset({"type"})
+    occurrence = frozenset({"occurrence"})
+    replace_old = ("old", "target", "anchor")
+    replace_new = ("new", "replacement", "text")
+    insert_anchor = ("anchor", "target", "old")
+    insert_text = ("text", "new", "insert")
+    span_start = ("start", "start_char", "start_offset")
+    span_end = ("end", "end_char", "end_offset")
+    byte_start = ("start_byte", "byte_start", "start")
+    byte_end = ("end_byte", "byte_end", "end")
+    expected_old = ("old", "expected_old")
+    expected_old_hex = ("old_hex", "expected_old_hex")
+
+    if edit_type == "replace":
+        allowed = common | occurrence | frozenset(replace_old) | frozenset(replace_new)
+        _reject_unknown_spec_keys(edit, allowed, f"edit #{index}")
+        _validate_alias_group(edit, replace_old, index, required=True)
+        _validate_alias_group(edit, replace_new, index, required=True)
+        _require_string_any(edit, replace_old, index)
+        _require_string_any(edit, replace_new, index)
+        _optional_occurrence(edit, index)
+        return
+
+    if edit_type in {"insert_before", "insert_after"}:
+        allowed = common | occurrence | frozenset(insert_anchor) | frozenset(insert_text)
+        _reject_unknown_spec_keys(edit, allowed, f"edit #{index}")
+        _validate_alias_group(edit, insert_anchor, index, required=True)
+        _validate_alias_group(edit, insert_text, index, required=True)
+        _require_string_any(edit, insert_anchor, index)
+        _require_string_any(edit, insert_text, index)
+        _optional_occurrence(edit, index)
+        return
+
+    if edit_type == "replace_span":
+        allowed = (
+            common
+            | frozenset(span_start)
+            | frozenset(span_end)
+            | frozenset(replace_new)
+            | frozenset(expected_old)
+        )
+        _reject_unknown_spec_keys(edit, allowed, f"edit #{index}")
+        _validate_alias_group(edit, span_start, index, required=True)
+        _validate_alias_group(edit, span_end, index, required=True)
+        _validate_alias_group(edit, replace_new, index, required=True)
+        _validate_alias_group(edit, expected_old, index, required=False)
+        _require_int_any(edit, span_start, index)
+        _require_int_any(edit, span_end, index)
+        _require_string_any(edit, replace_new, index)
+        _optional_string_any(edit, expected_old, index)
+        return
+
+    if edit_type in {"replace_bytes", "replace_byte_span"}:
+        allowed = (
+            common
+            | frozenset(byte_start)
+            | frozenset(byte_end)
+            | frozenset(replace_new)
+            | frozenset(expected_old)
+            | frozenset(expected_old_hex)
+        )
+        _reject_unknown_spec_keys(edit, allowed, f"edit #{index}")
+        _validate_alias_group(edit, byte_start, index, required=True)
+        _validate_alias_group(edit, byte_end, index, required=True)
+        _validate_alias_group(edit, replace_new, index, required=True)
+        _validate_alias_group(edit, expected_old, index, required=False)
+        _validate_alias_group(edit, expected_old_hex, index, required=False)
+        _require_int_any(edit, byte_start, index)
+        _require_int_any(edit, byte_end, index)
+        _require_string_any(edit, replace_new, index)
+        _optional_string_any(edit, expected_old, index)
+        _optional_string_any(edit, expected_old_hex, index)
+        return
+
+    raise UniEditError(f"unsupported edit type: {edit_type}", code="unsupported_edit")
+
+
+def _reject_unknown_spec_keys(
+    payload: dict[str, object],
+    allowed: frozenset[str],
+    context: str,
+) -> None:
+    unknown = sorted(set(payload) - allowed)
+    if unknown:
+        keys = ", ".join(repr(key) for key in unknown)
+        raise UniEditError(f"unknown field(s) in {context}: {keys}", code="invalid_spec")
+
+
+def _validate_alias_group(
+    payload: dict[str, object],
+    keys: tuple[str, ...],
+    index: int,
+    *,
+    required: bool,
+) -> None:
+    present = [key for key in keys if key in payload]
+    if len(present) > 1:
+        aliases = ", ".join(repr(key) for key in present)
+        raise UniEditError(
+            f"edit #{index} contains conflicting aliases: {aliases}",
+            code="invalid_spec",
+        )
+    if required and not present:
+        expected = " or ".join(repr(key) for key in keys)
+        raise UniEditError(
+            f"edit #{index} requires exactly one field from {expected}",
+            code="invalid_spec",
+        )
 
 
 def verify_file(file_path: Path, config_path: Path | None = None) -> dict[str, object]:

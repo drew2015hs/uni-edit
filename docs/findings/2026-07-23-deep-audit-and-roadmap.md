@@ -46,8 +46,8 @@ Statuses are `open`, `in_progress`, `done`, or `accepted`. Priorities are P0 (tr
 | A05 | P0 | open | A command containing `uni-edit` can short-circuit Bash checking even when another segment writes directly. | Only a standalone/allowed uni-edit segment bypasses generic write checks. |
 | A06 | P0 | open | `replace`/`apply` can target paths outside the configured project root. | Managed writes are root-confined unless a human-only unsafe policy explicitly permits otherwise. |
 | A07 | P0 | open | `--no-require-hash` lets an allowlisted agent bypass read proof. | Project policy can make hashes non-overridable; default managed writes cannot opt out. |
-| A08 | P0 | open | Unknown TOML keys and unknown edit-spec keys are silently ignored. The repository config itself contains `ewline`. | Strict schema rejects unknown keys and the repository config validates. |
-| A09 | P0 | open | `PurePath.match()` treats `**` as non-recursive, contradicting documented glob semantics. | Recursive glob tests cover zero, one, and multiple directory levels. |
+| A08 | P0 | done | Unknown TOML keys and unknown edit-spec keys are silently ignored. The repository config itself contains `ewline`. | Strict schema rejects unknown keys and the repository config validates. |
+| A09 | P0 | done | `PurePath.match()` treats `**` as non-recursive, contradicting documented glob semantics. | Recursive glob tests cover zero, one, and multiple directory levels. |
 | A10 | P0 | open | Write verification happens after replacement; `verified.ok=false` can still return exit code 0 and leave bytes on disk. | Candidate bytes validate before replace; failure is nonzero and original bytes remain. |
 | A11 | P0 | open | Expected hash is checked at command load but not immediately before `os.replace`, leaving a TOCTOU window. | Final compare-and-swap check prevents overwriting a concurrent edit. |
 | A12 | P0 | open | Binary/control-like files can be written through the core even when `text_like=false`. | Unsafe content is rejected before writing unless policy explicitly allows it. |
@@ -61,7 +61,7 @@ Statuses are `open`, `in_progress`, `done`, or `accepted`. Priorities are P0 (tr
 | A20 | P1 | open | Missing `--old-file` and some filesystem failures escape as Python tracebacks instead of structured errors. | All expected CLI failures return stable error JSON and nonzero status. |
 | A21 | P1 | open | ASCII files under `encoding=auto` are decoded as ASCII and cannot accept new Unicode text. | Doctor/explain gives a clear policy action; optional explicit encoding upgrade is safe and deliberate. |
 | A22 | P1 | open | Configured newline semantics are ambiguous: local writes normalize inserted text but do not make an existing mixed file comply. | Policy distinguishes preserve, require, and migrate/fix behavior. |
-| A23 | P1 | open | Apply aliases/defaults and ignored fields can hide spec typos; multi-edit offset semantics are underdocumented. | Versioned strict spec schema and clear sequential-edit semantics. |
+| A23 | P1 | done | Apply aliases/defaults and ignored fields can hide spec typos; multi-edit offset semantics are underdocumented. | Versioned strict spec schema and clear sequential-edit semantics. |
 | A24 | P1 | open | Spec-relative file paths resolve against process CWD rather than the spec directory. | Resolution behavior is explicit and tested, or spec paths resolve from a declared base. |
 | A25 | P1 | open | There is no dry-run, decoded diff, or preview for legacy files. | UTF-8 semantic diff/preview is available without changing disk bytes. |
 | A26 | P1 | open | No `init --scan`, `doctor`, `config check`, or `explain FILE`; onboarding relies on copying templates. | Commands generate/validate policy and explain effective decisions. |
