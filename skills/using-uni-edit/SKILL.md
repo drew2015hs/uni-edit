@@ -55,7 +55,7 @@ Without `.uni-edit.toml`, the skill is soft guidance only; hooks do not intercep
 
 ## SessionStart injection
 
-When the uni-edit plugin is active, SessionStart already injects this skill. **Do not invoke the Skill tool for `uni-edit:using-uni-edit`** - it duplicates context and wastes a turn.
+When the uni-edit plugin is active, SessionStart injects only the minimal managed-file policy and two-call workflow. Load `using-uni-edit` on demand when setup, shell quoting, complex anchors, reported risks, or troubleshooting needs the detailed guidance in this skill. For a routine edit with a known anchor, follow the SessionStart two-call summary without loading the full skill.
 
 ## Invocation shape
 

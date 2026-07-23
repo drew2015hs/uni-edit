@@ -7,33 +7,6 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 source "${SCRIPT_DIR}/lib.sh"
 export UNI_EDIT_REPO_ROOT="${_REPO_ROOT}"
 
-input="$(cat)"
+input="$(</dev/stdin)"
 export HOOK_INPUT="$input"
-command="$(_hook_python parse_command)"
-
-if [ -z "$command" ]; then
-  printf '{}\n'
-  exit 0
-fi
-
-if _hook_python contains_uni_edit_invocation "$command"; then
-  if ! _hook_python allows_compound_uni_edit "$command"; then
-    emit_pre_tool_deny \
-      "Unsafe mixed Bash: use one uni-edit command per Bash, or chain only uni-edit subcommands without output redirects or command substitutions."
-    exit 0
-  fi
-  printf '{}\n'
-  exit 0
-fi
-
-if ! _hook_python has_write_pattern "$command"; then
-  printf '{}\n'
-  exit 0
-fi
-
-if _hook_python command_targets_managed_file "$command"; then
-  emit_pre_tool_deny "${BASH_DENY_MESSAGE}"
-  exit 0
-fi
-
-printf '{}\n'
+_hook_python pre_tool_bash_guard_decision

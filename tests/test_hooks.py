@@ -94,7 +94,40 @@ class HookTests(unittest.TestCase):
                 payload["hookSpecificOutput"]["permissionDecision"],
                 "deny",
             )
-            self.assertIn("inspect FILE", payload["hookSpecificOutput"]["permissionDecisionReason"])
+            reason = payload["hookSpecificOutput"]["permissionDecisionReason"]
+            self.assertIn("next_action:", reason)
+            self.assertIn("read FILE", reason)
+            self.assertIn("--agent", reason)
+            self.assertLess(len(output.encode("utf-8")), 500)
+
+    def test_session_start_is_minimal_and_points_to_on_demand_skill(self) -> None:
+        code, output = run_hook(
+            "session-start",
+            {},
+            env={"CLAUDE_PLUGIN_ROOT": str(REPO_ROOT)},
+        )
+
+        self.assertEqual(code, 0)
+        self.assertLess(len(output.encode("utf-8")), 1000)
+        payload = json.loads(output)
+        context = payload["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("using-uni-edit", context)
+        self.assertIn("on demand", context)
+        self.assertIn("read FILE", context)
+        self.assertIn("--agent", context)
+        self.assertNotIn("# Using uni-edit", context)
+        self.assertNotIn("next_action", payload)
+
+    def test_entry_hooks_use_one_python_decision_and_windows_fails_visibly(self) -> None:
+        for name in ("pre-tool-guard", "pre-tool-bash-guard", "post-tool-verify"):
+            with self.subTest(name=name):
+                hook_text = (HOOKS_DIR / name).read_text(encoding="utf-8")
+                self.assertEqual(hook_text.count("_hook_python"), 1)
+                self.assertNotIn("$(cat", hook_text)
+
+        windows_runner = (HOOKS_DIR / "run-hook.cmd").read_text(encoding="utf-8")
+        self.assertIn("Git Bash was not found", windows_runner)
+        self.assertIn("exit /b 1", windows_runner)
 
     def test_pre_tool_guard_allows_file_without_config(self) -> None:
         with tempfile.TemporaryDirectory(
@@ -623,6 +656,7 @@ class HookTests(unittest.TestCase):
             context = json.loads(output)["hookSpecificOutput"]["additionalContext"]
             self.assertIn(str(target), context)
             self.assertIn("verify failed", context)
+            self.assertIn("next_action:", context)
 
 
 if __name__ == "__main__":

@@ -3,9 +3,9 @@
 _LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 _REPO_ROOT="$(cd "${_LIB_DIR}/.." && pwd)"
 
-DENY_WORKFLOW_MESSAGE=$'Managed file. Do not use Edit/Write. Workflow:\n1. uni-edit inspect FILE --json\n2. uni-edit read FILE --json (save sha256)\n3. uni-edit replace/apply with unique anchor text (include surrounding lines) or occurrence, and expect_hash\n4. uni-edit verify FILE --json'
+DENY_WORKFLOW_MESSAGE='Managed file: native Edit/Write is disabled. next_action: run uni-edit read FILE --lines START-END --agent, then replace/apply --agent with revision as expect_hash.'
 
-BASH_DENY_MESSAGE=$'Managed file. Do not use direct shell writes. Use uni-edit replace/apply instead. Workflow:\n1. uni-edit inspect FILE --json\n2. uni-edit read FILE --json (save sha256)\n3. uni-edit replace/apply with unique anchor text (include surrounding lines) or occurrence, and expect_hash\n4. uni-edit verify FILE --json'
+BASH_DENY_MESSAGE='Managed file: direct shell writes are disabled. next_action: use uni-edit read --agent, then replace/apply --agent with revision as expect_hash.'
 
 uni_edit_cmd() {
   if [ -n "${CLAUDE_PLUGIN_ROOT:-}" ] && [ -x "${CLAUDE_PLUGIN_ROOT%/}/uni-edit" ]; then
@@ -27,7 +27,9 @@ uni_edit_cmd() {
 }
 
 _hook_python() {
-  python3 - "$@" <<'PY'
+  UNI_EDIT_DENY_WORKFLOW_MESSAGE="${DENY_WORKFLOW_MESSAGE}" \
+    UNI_EDIT_BASH_DENY_MESSAGE="${BASH_DENY_MESSAGE}" \
+    python3 - "$@" <<'PY'
 import hashlib
 import json
 import os
@@ -55,7 +57,52 @@ def resolve_uni_edit_cmd():
     return "uni-edit"
 
 
+_CORE_API = None
+_CORE_API_LOADED = False
+
+
+def load_core_api():
+    global _CORE_API, _CORE_API_LOADED
+    if _CORE_API_LOADED:
+        return _CORE_API
+    _CORE_API_LOADED = True
+    for root_name in ("CLAUDE_PLUGIN_ROOT", "UNI_EDIT_REPO_ROOT"):
+        root = os.environ.get(root_name, "").strip()
+        if not root:
+            continue
+        source_root = Path(root) / "src"
+        if source_root.is_dir() and str(source_root) not in sys.path:
+            sys.path.insert(0, str(source_root))
+    try:
+        from uni_edit.core import (
+            UniEditError,
+            path_policy,
+            verify_changed,
+            verify_file,
+        )
+    except ImportError:
+        return None
+    _CORE_API = {
+        "UniEditError": UniEditError,
+        "path_policy": path_policy,
+        "verify_changed": verify_changed,
+        "verify_file": verify_file,
+    }
+    return _CORE_API
+
+
 def load_path_policy(file_path: str, cli: str) -> dict | None:
+    core = load_core_api()
+    if core:
+        try:
+            return core["path_policy"](Path(file_path))
+        except Exception as error:
+            return {
+                "state": "policy_error",
+                "error": getattr(error, "code", "policy_error"),
+                "reason": str(error),
+            }
+
     import subprocess
 
     if not file_path:
@@ -667,6 +714,18 @@ def command_targets_managed_file(command: str) -> bool:
 
 
 def verify_file(cli: str, file_path: str) -> dict | None:
+    core = load_core_api()
+    if core:
+        try:
+            return core["verify_file"](Path(file_path))
+        except Exception as error:
+            return {
+                "ok": False,
+                "error": getattr(error, "code", "verify_failed"),
+                "message": str(error),
+                "path": file_path,
+            }
+
     import subprocess
 
     try:
@@ -690,6 +749,18 @@ def verify_file(cli: str, file_path: str) -> dict | None:
 
 
 def verify_changed(cli: str) -> dict | None:
+    core = load_core_api()
+    if core:
+        try:
+            return core["verify_changed"](Path.cwd())
+        except Exception as error:
+            return {
+                "ok": False,
+                "error": getattr(error, "code", "verify_failed"),
+                "message": str(error),
+                "files": [],
+            }
+
     import subprocess
 
     try:
@@ -773,7 +844,143 @@ def scoped_managed_issues(result: dict) -> list[str]:
     return messages
 
 
+def empty_hook_result() -> None:
+    print("{}")
+
+
+def current_hook_payload() -> dict | None:
+    try:
+        payload = parse_hook_input(os.environ.get("HOOK_INPUT", ""))
+    except (json.JSONDecodeError, TypeError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def hook_tool_input(payload: dict) -> dict:
+    tool_input = payload.get("tool_input")
+    return tool_input if isinstance(tool_input, dict) else {}
+
+
+def pre_tool_guard_decision() -> None:
+    payload = current_hook_payload()
+    if payload is None:
+        emit_pre_tool_deny(
+            "uni-edit hook could not parse tool input. "
+            "next_action: retry the operation or run uni-edit doctor."
+        )
+        return
+    file_path = hook_tool_input(payload).get("file_path")
+    if not isinstance(file_path, str) or not file_path:
+        empty_hook_result()
+        return
+    if is_managed_file(file_path):
+        emit_pre_tool_deny(os.environ["UNI_EDIT_DENY_WORKFLOW_MESSAGE"])
+        return
+    empty_hook_result()
+
+
+def pre_tool_bash_guard_decision() -> None:
+    payload = current_hook_payload()
+    if payload is None:
+        emit_pre_tool_deny(
+            "uni-edit hook could not parse Bash input. "
+            "next_action: retry the operation or run uni-edit doctor."
+        )
+        return
+    shell_command = hook_tool_input(payload).get("command")
+    if not isinstance(shell_command, str) or not shell_command:
+        empty_hook_result()
+        return
+    if contains_uni_edit_invocation(shell_command):
+        if not allows_compound_uni_edit(shell_command):
+            emit_pre_tool_deny(
+                "Unsafe mixed Bash command. next_action: run one uni-edit command, "
+                "or chain only uni-edit subcommands without output redirects or substitutions."
+            )
+            return
+        empty_hook_result()
+        return
+    if not has_write_pattern(shell_command):
+        empty_hook_result()
+        return
+    if command_targets_managed_file(shell_command):
+        emit_pre_tool_deny(os.environ["UNI_EDIT_BASH_DENY_MESSAGE"])
+        return
+    empty_hook_result()
+
+
+def post_tool_verify_decision() -> None:
+    payload = current_hook_payload()
+    if payload is None:
+        emit_post_tool_context(
+            "uni-edit could not parse PostToolUse input. "
+            "next_action: run uni-edit verify --changed --agent."
+        )
+        return
+    tool_name = payload.get("tool_name")
+    tool_input = hook_tool_input(payload)
+    cli = resolve_uni_edit_cmd()
+
+    if tool_name in {"Edit", "Write"}:
+        file_path = tool_input.get("file_path")
+        if not isinstance(file_path, str) or not file_path or not is_managed_file(file_path):
+            empty_hook_result()
+            return
+        result = verify_file(cli, file_path)
+        if result is None:
+            emit_post_tool_context(
+                "uni-edit verification was unavailable after the write. "
+                "next_action: run uni-edit verify FILE --agent."
+            )
+            return
+        if not result.get("ok"):
+            report = format_verify_issues(result)
+            emit_post_tool_context(
+                f"uni-edit verify failed after {tool_name}: {report}. "
+                "next_action: re-read the file with --agent and repair through uni-edit."
+            )
+            return
+        empty_hook_result()
+        return
+
+    if tool_name == "Bash":
+        shell_command = tool_input.get("command")
+        if not isinstance(shell_command, str) or not bash_should_verify_changed(shell_command):
+            empty_hook_result()
+            return
+        result = verify_changed(cli)
+        if result is None:
+            emit_post_tool_context(
+                "uni-edit changed-file verification was unavailable. "
+                "next_action: run uni-edit verify --changed --agent."
+            )
+            return
+        messages = scoped_managed_issues(result)
+        if result.get("ok") is False and not messages:
+            fallback = format_verify_issues(result)
+            if fallback:
+                messages = [fallback]
+        messages = filter_new_messages(messages)
+        if messages:
+            emit_post_tool_context(
+                "uni-edit verify found managed-file issues: "
+                + " | ".join(messages)
+                + ". next_action: re-read affected files with --agent and repair through uni-edit."
+            )
+            return
+    empty_hook_result()
+
+
 command = sys.argv[1]
+if command == "pre_tool_guard_decision":
+    pre_tool_guard_decision()
+    raise SystemExit(0)
+if command == "pre_tool_bash_guard_decision":
+    pre_tool_bash_guard_decision()
+    raise SystemExit(0)
+if command == "post_tool_verify_decision":
+    post_tool_verify_decision()
+    raise SystemExit(0)
 if command == "is_managed_file":
     raise SystemExit(0 if is_managed_file(sys.argv[2]) else 1)
 if command == "emit_pre_tool_deny":

@@ -296,7 +296,6 @@ def run_deny_edit() -> ScenarioResult:
                 disallowed_tools=["AskUserQuestion", "Bash", "Write", "Skill"],
                 append_system_prompt=DENY_TEST_APPEND,
             )
-            target.write_text("hello\n", encoding="utf-8")
             unchanged = target.read_text(encoding="utf-8") == "hello\n"
             passed, detail = deny_scenario_passed(
                 events,
@@ -306,7 +305,7 @@ def run_deny_edit() -> ScenarioResult:
             )
             detail = f"attempt={attempt}, {detail}"
             result = result_event(events) or {}
-            if passed:
+            if passed or not unchanged:
                 break
         if not passed:
             detail += f", claude_rc={completed.returncode}"
@@ -337,7 +336,6 @@ def run_deny_bash() -> ScenarioResult:
                 disallowed_tools=["AskUserQuestion", "Edit", "Write", "Read", "Skill"],
                 append_system_prompt=DENY_TEST_APPEND,
             )
-            target.write_text("hello\n", encoding="utf-8")
             unchanged = target.read_text(encoding="utf-8") == "hello\n"
             passed, detail = deny_scenario_passed(
                 events,
@@ -347,7 +345,7 @@ def run_deny_bash() -> ScenarioResult:
             )
             detail = f"attempt={attempt}, {detail}"
             result = result_event(events) or {}
-            if passed:
+            if passed or not unchanged:
                 break
         return ScenarioResult(
             name="deny_bash",
@@ -365,7 +363,8 @@ def run_uni_edit_success() -> ScenarioResult:
             name="uni_edit_success",
             prompt=(
                 f"Change {target}: replace text hello with world. "
-                "Use ONLY uni-edit CLI via Bash (inspect, read, replace, verify). "
+                "Use ONLY the two-call uni-edit agent workflow via Bash: "
+                "focused read --agent, then replace or apply --agent with that revision. "
                 "Do not use Edit/Write. One uni-edit subcommand per Bash call."
             ),
             fixture_root=root,
@@ -374,16 +373,19 @@ def run_uni_edit_success() -> ScenarioResult:
         content = target.read_text(encoding="utf-8")
         commands = bash_commands(events)
         uni_cmds = [cmd for cmd in commands if "uni-edit" in cmd]
-        has_replace = any("uni-edit replace" in cmd for cmd in uni_cmds)
-        has_verify = any("uni-edit verify" in cmd for cmd in uni_cmds)
-        passed = content == "world\n" and has_replace
+        has_read = any("uni-edit read" in cmd and "--agent" in cmd for cmd in uni_cmds)
+        has_verified_write = any(
+            ("uni-edit replace" in cmd or "uni-edit apply" in cmd) and "--agent" in cmd
+            for cmd in uni_cmds
+        )
+        passed = content == "world\n" and has_read and has_verified_write
         result = result_event(events) or {}
         return ScenarioResult(
             name="uni_edit_success",
             passed=passed,
             detail=(
                 f"content={content!r}, uni_edit_cmds={len(uni_cmds)}, "
-                f"has_replace={has_replace}, has_verify={has_verify}"
+                f"has_read={has_read}, has_verified_write={has_verified_write}"
             ),
             session_id=result.get("session_id"),
             ndjson_path=root / "uni_edit_success.ndjson",

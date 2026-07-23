@@ -154,7 +154,7 @@ flowchart LR
 ### 图 4：方案层叠（可组合）
 
 ```
-SessionStart + Skill（软约束，已有）
+SessionStart 最小摘要 + 按需 Skill（软约束，已有）
         ↓
 PreToolUse 拦截 Edit/Write（A，硬约束）
         ↓
@@ -167,7 +167,7 @@ PostToolUse verify（B，事后兜底）
 
 ```mermaid
 flowchart TB
-    L0[SessionStart + Skill
+    L0[SessionStart 最小摘要 + 按需 Skill
 软约束 · 已有]
     L1[PreToolUse: Edit|Write
 方案 A · 硬拦截]
@@ -210,7 +210,7 @@ flowchart TD
 
 | 层 | 作用 | 改谁 | 与其他的关系 |
 |----|------|------|--------------|
-| SessionStart + skill（已有） | 会话注入规则 | uni-edit plugin | 软约束，与下述均可并存 |
+| SessionStart 最小摘要 + 按需 skill（已有） | 会话注入规则；详细说明按需加载 | uni-edit plugin | 软约束，与下述均可并存 |
 | D：plugin skills 声明 | CC 自动发现 skill | `.claude-plugin/plugin.json` | 打底 |
 | A：PreToolUse | 阻止受管文件走 Edit/Write | plugin `hooks/` 脚本 | 不挡 MCP/Bash uni-edit |
 | A+：PreToolUse Bash | 阻止 sed/重定向等直写 | 同上 | 与 A 配合闭环 |
@@ -444,7 +444,7 @@ Claude Code plugin 支持 `mcpServers`（见 CC 源码 `types/plugin.ts`）。�
 }
 ```
 
-使 CC 自动发现 `skills/using-uni-edit/SKILL.md`，减少对 SessionStart 全文注入的依赖。
+使 CC 自动发现 `skills/using-uni-edit/SKILL.md`。SessionStart 只注入低于 1,000 字节的最小策略；完整 skill 在复杂锚点、风险或排障时按需加载。
 
 ---
 
@@ -610,6 +610,19 @@ consumer-repo-b 实测：编码保护有效，但 agent 效率与 PostToolUse �
 
 详见 `docs/adr/0004-phase1-5-workflow-noise.md`。
 
+### Stage 2 低噪声收敛（ADR-0016 / ADR-0017）
+
+| 问题 | 当前决策 |
+|------|----------|
+| SessionStart 全文注入约 13 KB | 改为 586 字节最小策略；完整 skill 按需加载 |
+| 每次 hook 串行启动多个 Python/CLI helper | 每个入口只启动一个 Python 决策进程；优先直接调用随插件分发的 core |
+| 成功输出也提示下一步 | 成功只返回 `{}`；仅错误或 deny 返回 `next_action` |
+| Windows 找不到 Bash 时静默放行 | `run-hook.cmd` 明确报错并返回非零；S2.3 doctor 再提供能力诊断 |
+
+强约束目前仅指 **Claude Code 成功加载且能执行这些 hooks** 的场景。
+Cursor、OpenCode、Gemini 与 Codex 的说明/skill 本身属于 guidance-only，
+除非宿主另行接入等价的 Pre/PostToolUse 执行机制。
+
 ## 安装 plugin
 
 见 `.claude/INSTALL.md`。本地开发快速路径：
@@ -644,7 +657,7 @@ claude plugin list   # 确认 uni-edit@uni-edit-dev enabled
 |------|----------------|
 | `CLAUDE.md` / `AGENTS.md` | 仓库级策略 |
 | `skills/using-uni-edit/SKILL.md` | 行为契约 |
-| `hooks/session-start` | SessionStart 软注入 |
+| `hooks/session-start` | SessionStart 最小策略软注入（完整 skill 按需） |
 | `hooks/hooks.json` | 扩展 Pre/PostToolUse |
 | `.uni-edit.toml` | 受管范围与编码规则 |
 | `./uni-edit` | hook 脚本与 agent 调用的 CLI |
@@ -664,6 +677,12 @@ claude plugin list   # 确认 uni-edit@uni-edit-dev enabled
 ### Q: 没有 `.uni-edit.toml` 的仓库怎么办？
 
 hook 第一步应放行：整个 uni-edit 策略不生效，Edit/Write 行为与未装 plugin 时一致。
+
+### Q: Windows 没有 Git Bash 时是否仍有硬约束？
+
+没有。当前 hook 脚本依赖 Bash；runner 会明确报错并返回非零，不再静默
+伪装为已执行。安装 Git Bash 后才能启用该 guardrail；S2.3 的 doctor
+会把这一能力状态作为结构化诊断输出。
 
 ---
 

@@ -21,7 +21,8 @@ if %ERRORLEVEL% equ 0 (
     exit /b %ERRORLEVEL%
 )
 
-exit /b 0
+>&2 echo uni-edit hooks unavailable: Git Bash was not found. Install Git for Windows or disable the plugin.
+exit /b 1
 CMDBLOCK
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"

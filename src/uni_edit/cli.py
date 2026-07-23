@@ -146,7 +146,12 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 0 if result["ok"] else 1
     except UniEditError as error:
-        payload = {"ok": False, "error": error.code, "message": str(error)}
+        payload = {
+            "ok": False,
+            "error": error.code,
+            "message": str(error),
+            "next_action": error_next_action(error.code),
+        }
         if getattr(args, "agent", False):
             print_json(payload, compact=True, file=sys.stderr)
         elif getattr(args, "json", False):
@@ -247,6 +252,24 @@ def add_output_arguments(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def error_next_action(code: str) -> str:
+    if code in {"hash_required", "hash_mismatch", "concurrent_modification"}:
+        return "Re-read the target with read --agent, then retry with its new revision."
+    if code in {
+        "ambiguous_match",
+        "occurrence_out_of_range",
+        "span_mismatch",
+        "span_out_of_range",
+        "target_not_found",
+    }:
+        return "Read a wider focused range with --agent, make the anchor unique, and retry."
+    if code in {"invalid_arguments", "invalid_edit", "invalid_spec", "unsupported_edit"}:
+        return "Check the command or spec with uni-edit <command> --help, then retry."
+    if code in {"invalid_config", "path_outside_root"}:
+        return "Run uni-edit policy FILE --json and correct the repository config or path scope."
+    return "Retry with --json and inspect the reported file profile or verification issue."
+
+
 def print_json(
     payload: dict[str, object],
     *,
@@ -280,7 +303,7 @@ def emit(
 def agent_risk_flags(profile: dict[str, object]) -> list[str]:
     risks: list[str] = []
     encoding = str(profile.get("encoding", "unknown"))
-    if encoding != "utf-8":
+    if encoding not in {"ascii", "utf-8"}:
         risks.append(f"encoding:{encoding}")
     bom = str(profile.get("bom", "none"))
     if bom != "none":

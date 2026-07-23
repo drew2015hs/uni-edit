@@ -83,7 +83,8 @@ class CliEntryTests(unittest.TestCase):
             path.write_text("before\n", encoding="utf-8")
 
             read_result = self.run_cli("read", str(path), "--lines", "1", "--agent")
-            revision = json.loads(read_result.stdout)["revision"]
+            read_payload = json.loads(read_result.stdout)
+            revision = read_payload["revision"]
             write_result = self.run_cli(
                 "replace",
                 str(path),
@@ -98,10 +99,12 @@ class CliEntryTests(unittest.TestCase):
 
             self.assertEqual(read_result.returncode, 0, read_result.stderr)
             self.assertEqual(write_result.returncode, 0, write_result.stderr)
+            self.assertNotIn("encoding:ascii", read_payload["risks"])
             payload = json.loads(write_result.stdout)
             self.assertEqual(set(payload), {"ok", "changed", "revision", "matches"})
             self.assertTrue(payload["ok"])
             self.assertTrue(payload["changed"])
+            self.assertNotIn("next_action", payload)
             self.assertEqual(payload["matches"], 1)
             self.assertEqual(path.read_text(encoding="utf-8"), "after\n")
             total_bytes = len(read_result.stdout.encode()) + len(write_result.stdout.encode())
@@ -212,6 +215,8 @@ class CliEntryTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         payload = json.loads(result.stderr)
         self.assertEqual(payload["error"], "invalid_arguments")
+        self.assertIn("next_action", payload)
+        self.assertIn("--help", payload["next_action"])
         self.assertEqual(result.stderr.count("\n"), 1)
 
     def test_cli_all_files_requires_changed(self) -> None:

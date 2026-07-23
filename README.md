@@ -187,7 +187,7 @@ which uni-edit && readlink "$(which uni-edit)"
 uni-edit inspect . --json
 ```
 
-In an **already open** Claude Code session, run `/reload-plugins` so SessionStart reinjects the updated skill. New sessions load automatically.
+In an **already open** Claude Code session, run `/reload-plugins` so SessionStart picks up the updated minimal policy and plugin skill. New sessions load automatically; the full skill is discovered and loaded only when detailed guidance is needed.
 
 **Consumer repos** (for example `consumer-repo-a`): if the repo root has a `./uni-edit` wrapper that delegates to `PATH`, step 3 is enough; no wrapper edit needed. Re-copy `.uni-edit.toml` or permission templates only when those files change in `docs/`.
 
@@ -226,6 +226,17 @@ other indirect effects can escape heuristic classification. Use least-privilege
 tool permissions together with core candidate preflight and post-write/Git
 verification; do not treat hook approval as proof that an untrusted command is
 safe.
+
+SessionStart injects a compact policy summary (regression budget: below 1,000
+bytes) and leaves the full `using-uni-edit` skill on demand. Successful hooks
+emit only `{}`; errors and denials include a concise `next_action`. Each
+Pre/PostToolUse entry script starts one Python decision process and calls the
+bundled core in-process when available.
+
+Claude Code has the hard guardrail only when its hook runner can execute these
+scripts. On Windows, Git Bash is required; `run-hook.cmd` exits nonzero with a
+visible error when Bash is unavailable. Cursor, OpenCode, Gemini, and Codex
+guidance files do not by themselves provide equivalent hard enforcement.
 
 ## Current scope
 

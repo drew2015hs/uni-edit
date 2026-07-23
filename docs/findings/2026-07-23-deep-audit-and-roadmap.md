@@ -33,6 +33,12 @@ Baseline measurements on 2026-07-23:
 - warm CLI `inspect` median: about 66 ms;
 - hook medians: about 120 ms for read-only Bash, 196 ms for managed Edit, and 254 ms for a detected Bash write.
 
+S2.2 measurement on the same development tree:
+
+- SessionStart emits 586 bytes instead of 13,325 bytes (95.6% smaller);
+- each Pre/PostToolUse entry script invokes one Python decision process, with bundled core calls in-process;
+- the focused hook/CLI regression suite passes 48 tests.
+
 ## Problem register
 
 Statuses are `open`, `in_progress`, `done`, or `accepted`. Priorities are P0 (trust boundary), P1 (required product quality), and P2 (follow-up).
@@ -54,10 +60,10 @@ Statuses are `open`, `in_progress`, `done`, or `accepted`. Priorities are P0 (tr
 | A13 | P1 | done | `verify --changed` uses newline-delimited Git text output; quoted/non-ASCII filenames can be skipped. | Git collection uses `-z`, filesystem decoding, and output-safe path rendering. |
 | A14 | P1 | done | Managed-only changed-file scope and `--all-files` diagnostics are implemented; successful JSON still emits full profiles. | `verify --changed --agent` emits a compact summary and failures only; detailed JSON remains available for diagnosis. |
 | A15 | P1 | accepted | Atomic replacement preserves mode only; inode identity, hardlinks, xattrs, ACLs, flags, and ownership semantics are not fully preserved. | ADR-0014 narrows the guarantee: mode, owner/group, and available xattrs are preserved; hardlinks/flags are rejected; inode, timestamps, ACLs, and unavailable xattr APIs remain outside the guarantee. |
-| A16 | P1 | open | Full skill injection costs roughly 3k model tokens at startup/clear/compact and is duplicated by plugin skill discovery. | Minimal always-on context; detailed skill loads on demand. |
+| A16 | P1 | done | Full skill injection costs roughly 3k model tokens at startup/clear/compact and is duplicated by plugin skill discovery. | SessionStart is 586 bytes and points to the detailed skill for on-demand loading. |
 | A17 | P1 | done | Required `inspect -> read -> write -> verify` repeats profile loading and verification already embedded in JSON writes. | Normal local edit is a focused `read --agent` followed by a verified `replace`/`apply --agent`; inspect and verify are diagnostic. |
 | A18 | P1 | done | `read --lines --json` duplicates content in `text` and `lines[].text`; write responses echo full profile and matched text. | Agent format returns only revision, risk flags, selected lines, and a compact verified result; detailed JSON remains backward compatible. |
-| A19 | P1 | open | Hook implementation starts multiple Bash/Python/CLI processes per tool call. | One hook process performs parsing, policy resolution, and decision. |
+| A19 | P1 | done | Hook implementation starts multiple Bash/Python/CLI processes per tool call. | Each entry hook invokes one Python decision process; bundled policy and verification APIs run in-process, with CLI fallback only when the bundle cannot be imported. |
 | A20 | P1 | open | Missing `--old-file` and some filesystem failures escape as Python tracebacks instead of structured errors. | All expected CLI failures return stable error JSON and nonzero status. |
 | A21 | P1 | open | ASCII files under `encoding=auto` are decoded as ASCII and cannot accept new Unicode text. | Doctor/explain gives a clear policy action; optional explicit encoding upgrade is safe and deliberate. |
 | A22 | P1 | open | Configured newline semantics are ambiguous: local writes normalize inserted text but do not make an existing mixed file comply. | Policy distinguishes preserve, require, and migrate/fix behavior. |
@@ -66,8 +72,8 @@ Statuses are `open`, `in_progress`, `done`, or `accepted`. Priorities are P0 (tr
 | A25 | P1 | open | There is no dry-run, decoded diff, or preview for legacy files. | UTF-8 semantic diff/preview is available without changing disk bytes. |
 | A26 | P1 | open | No `init --scan`, `doctor`, `config check`, or `explain FILE`; onboarding relies on copying templates. | Commands generate/validate policy and explain effective decisions. |
 | A27 | P1 | open | Wide consumer defaults make every text file pay the legacy workflow cost. | New configs default to explicit/risky scope; repository owners can opt into wide mode. |
-| A28 | P1 | open | Claude E2E deny tests reset the target before asserting unchanged; success does not require verify. | E2E assertions observe actual tool effects and enforce the promised workflow. |
-| A29 | P1 | open | Windows hook runner silently succeeds when Bash is unavailable; adapter enforcement levels differ. | Doctor reports adapter capabilities; documentation labels hard vs guidance-only integrations. |
+| A28 | P1 | done | Claude E2E deny tests reset the target before asserting unchanged; success did not require the self-verifying agent workflow. | Deny assertions observe actual bytes without resetting fixtures; success requires `read --agent` plus `replace`/`apply --agent`. |
+| A29 | P1 | in_progress | Windows hook runner silently succeeds when Bash is unavailable; adapter enforcement levels differ. | Missing Git Bash now exits nonzero and integration docs label enforcement levels; doctor capability reporting remains in S2.3. |
 | A30 | P2 | open | Supported encodings omit GB18030, Big5, Shift-JIS, and common legacy Western code pages. | Add only from validated consumer demand with round-trip fixtures. |
 | A31 | P2 | open | UTF-16-without-BOM detection is a narrow NUL heuristic; no confidence/explanation model exists. | Detection evidence is surfaced and fuzzed; uncertain writes require a rule. |
 | A32 | P2 | open | No file-size/token guard prevents accidental full reads of very large files. | Agent reads have configurable limits and actionable truncation metadata. |
@@ -152,10 +158,15 @@ the compact format is an explicit agent-oriented presentation.
 
 ### S2.2 Minimal always-on context
 
+Status: done on 2026-07-23 under ADR-0017. SessionStart is 586 bytes, the
+detailed skill is on demand, and success paths remain silent. Windows capability
+reporting remains part of S2.3, so A29 is still `in_progress`.
+
 - replace full SessionStart skill injection with a short policy summary;
 - retain the detailed skill for on-demand loading;
 - return concise `next_action` guidance only on errors or denials;
-- report adapter enforcement capability through doctor.
+- consolidate each entry hook into one Python decision process;
+- fail visibly when the Windows runner cannot find Git Bash.
 
 ### S2.3 Onboarding and explanation
 
