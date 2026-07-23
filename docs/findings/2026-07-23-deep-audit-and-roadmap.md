@@ -40,12 +40,12 @@ Statuses are `open`, `in_progress`, `done`, or `accepted`. Priorities are P0 (tr
 | ID | Priority | Status | Finding | Acceptance evidence |
 |---|---|---|---|---|
 | A01 | P0 | open | `verify` validates only the current file and explicit rule. Under `auto/preserve`, direct GBK-to-UTF-8 conversion can pass before and after. | A Git or lockfile baseline detects encoding, BOM, newline, or trailing-newline profile changes. |
-| A02 | P0 | open | Managed-file detection depends on successful `inspect`; a corrupt/undecodable file becomes unmanaged. | Path policy works without decoding and corrupt managed files fail closed. |
-| A03 | P0 | open | Post-verify re-filters failures through the same content-dependent managed check, hiding severe corruption. | Post-verify reports managed decode/profile failures. |
+| A02 | P0 | done | Managed-file detection depends on successful `inspect`; a corrupt/undecodable file becomes unmanaged. | Path policy works without decoding and corrupt managed files fail closed. |
+| A03 | P0 | done | Post-verify re-filters failures through the same content-dependent managed check, hiding severe corruption. | Post-verify reports managed decode/profile failures. |
 | A04 | P0 | open | Bash guard can be bypassed with `;`, pipes, `cp`, `truncate`, script writes, and other unmodelled commands. | Common bypass regression matrix passes; documentation states the remaining boundary. |
 | A05 | P0 | open | A command containing `uni-edit` can short-circuit Bash checking even when another segment writes directly. | Only a standalone/allowed uni-edit segment bypasses generic write checks. |
-| A06 | P0 | open | `replace`/`apply` can target paths outside the configured project root. | Managed writes are root-confined unless a human-only unsafe policy explicitly permits otherwise. |
-| A07 | P0 | open | `--no-require-hash` lets an allowlisted agent bypass read proof. | Project policy can make hashes non-overridable; default managed writes cannot opt out. |
+| A06 | P0 | done | `replace`/`apply` can target paths outside the configured project root. | Managed writes are root-confined unless a human-only unsafe policy explicitly permits otherwise. |
+| A07 | P0 | done | `--no-require-hash` lets an allowlisted agent bypass read proof. | Project policy can make hashes non-overridable; default managed writes cannot opt out. |
 | A08 | P0 | done | Unknown TOML keys and unknown edit-spec keys are silently ignored. The repository config itself contains `ewline`. | Strict schema rejects unknown keys and the repository config validates. |
 | A09 | P0 | done | `PurePath.match()` treats `**` as non-recursive, contradicting documented glob semantics. | Recursive glob tests cover zero, one, and multiple directory levels. |
 | A10 | P0 | open | Write verification happens after replacement; `verified.ok=false` can still return exit code 0 and leave bytes on disk. | Candidate bytes validate before replace; failure is nonzero and original bytes remain. |

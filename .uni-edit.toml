@@ -1,6 +1,7 @@
 [defaults]
 encoding = "auto"
 newline = "preserve"
+managed = true
 
 [[rules]]
 glob = "tests/**"

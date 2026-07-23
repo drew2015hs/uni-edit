@@ -329,6 +329,135 @@ class HookTests(unittest.TestCase):
         payload = json.loads(output)
         self.assertEqual(payload["hookSpecificOutput"]["permissionDecision"], "deny")
 
+    def test_pre_tool_guard_fails_closed_for_missing_corrupt_and_policy_error(self) -> None:
+        with self.isolated_temp_dir() as temp_dir:
+            root = Path(temp_dir)
+            config_path = root / ".uni-edit.toml"
+            config_path.write_text(
+                '[defaults]\nencoding = "auto"\nnewline = "preserve"\nmanaged = true\n',
+                encoding="utf-8",
+            )
+            corrupt = root / "corrupt.txt"
+            corrupt.write_bytes(b"\x80")
+
+            for label, target in (
+                ("missing", root / "future.txt"),
+                ("corrupt", corrupt),
+            ):
+                with self.subTest(label=label):
+                    code, output = run_hook(
+                        "pre-tool-guard",
+                        {
+                            "hook_event_name": "PreToolUse",
+                            "tool_name": "Write",
+                            "tool_input": {"file_path": str(target)},
+                        },
+                        cwd=root,
+                    )
+                    self.assertEqual(code, 0)
+                    payload = json.loads(output)
+                    self.assertEqual(
+                        payload["hookSpecificOutput"]["permissionDecision"],
+                        "deny",
+                    )
+
+            config_path.write_text('[defaults]\nmanaged = "yes"\n', encoding="utf-8")
+            code, output = run_hook(
+                "pre-tool-guard",
+                {
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "Edit",
+                    "tool_input": {"file_path": str(corrupt)},
+                },
+                cwd=root,
+            )
+            self.assertEqual(code, 0)
+            self.assertEqual(
+                json.loads(output)["hookSpecificOutput"]["permissionDecision"],
+                "deny",
+            )
+
+    def test_pre_tool_guard_allows_explicitly_unmanaged_path(self) -> None:
+        with self.isolated_temp_dir() as temp_dir:
+            root = Path(temp_dir)
+            (root / ".uni-edit.toml").write_text(
+                "\n".join(
+                    [
+                        "[defaults]",
+                        "managed = true",
+                        "",
+                        "[[rules]]",
+                        'glob = "generated/**"',
+                        "managed = false",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            target = root / "generated" / "future.bin"
+
+            code, output = run_hook(
+                "pre-tool-guard",
+                {
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "Write",
+                    "tool_input": {"file_path": str(target)},
+                },
+                cwd=root,
+            )
+
+            self.assertEqual(code, 0)
+            self.assertEqual(output, "{}")
+
+    def test_pre_tool_bash_guard_denies_redirect_to_new_managed_path(self) -> None:
+        with self.isolated_temp_dir() as temp_dir:
+            root = Path(temp_dir)
+            (root / ".uni-edit.toml").write_text(
+                '[defaults]\nmanaged = true\n',
+                encoding="utf-8",
+            )
+            target = root / "future.txt"
+
+            code, output = run_hook(
+                "pre-tool-bash-guard",
+                {
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "Bash",
+                    "tool_input": {"command": f"echo x > {target}"},
+                },
+                cwd=root,
+            )
+
+            self.assertEqual(code, 0)
+            self.assertEqual(
+                json.loads(output)["hookSpecificOutput"]["permissionDecision"],
+                "deny",
+            )
+
+    def test_post_tool_verify_reports_corrupt_managed_file(self) -> None:
+        with self.isolated_temp_dir() as temp_dir:
+            root = Path(temp_dir)
+            (root / ".uni-edit.toml").write_text(
+                '[defaults]\nmanaged = true\n',
+                encoding="utf-8",
+            )
+            target = root / "corrupt.txt"
+            target.write_bytes(b"\x80")
+
+            code, output = run_hook(
+                "post-tool-verify",
+                {
+                    "hook_event_name": "PostToolUse",
+                    "tool_name": "Write",
+                    "tool_input": {"file_path": str(target)},
+                },
+                cwd=root,
+            )
+
+            self.assertEqual(code, 0)
+            context = json.loads(output)["hookSpecificOutput"]["additionalContext"]
+            self.assertIn(str(target), context)
+            self.assertIn("verify failed", context)
+
 
 if __name__ == "__main__":
     unittest.main()

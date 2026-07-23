@@ -54,21 +54,19 @@ def resolve_uni_edit_cmd():
     return "uni-edit"
 
 
-def load_profile(file_path: str, cli: str) -> dict | None:
+def load_path_policy(file_path: str, cli: str) -> dict | None:
     import subprocess
 
     if not file_path:
         return None
     try:
         completed = subprocess.run(
-            [cli, "inspect", file_path, "--json"],
+            [cli, "policy", file_path, "--json"],
             check=False,
             capture_output=True,
             text=True,
         )
     except OSError:
-        return None
-    if completed.returncode != 0:
         return None
     try:
         return json.loads(completed.stdout)
@@ -76,23 +74,31 @@ def load_profile(file_path: str, cli: str) -> dict | None:
         return None
 
 
-def is_managed_file(file_path: str) -> bool:
-    cli = resolve_uni_edit_cmd()
-    profile = load_profile(file_path, cli)
-    if not profile:
-        return False
-    config_path = profile.get("config_path")
-    if not config_path:
-        return False
-    if profile.get("text_like") is not True:
-        return False
+def find_config_path(file_path: str) -> Path | None:
+    candidate = Path(file_path).expanduser()
+    if not candidate.is_absolute():
+        candidate = Path.cwd() / candidate
     try:
-        config_root = Path(str(config_path)).resolve().parent
-        resolved_file = Path(str(file_path)).resolve()
-        resolved_file.relative_to(config_root)
-    except ValueError:
-        return False
-    return True
+        resolved = candidate.resolve()
+    except OSError:
+        resolved = candidate.absolute()
+    current = resolved if resolved.is_dir() else resolved.parent
+    for directory in (current, *current.parents):
+        config_path = directory / ".uni-edit.toml"
+        if config_path.is_file():
+            return config_path
+    return None
+
+
+def path_policy_state(file_path: str) -> str:
+    policy = load_path_policy(file_path, resolve_uni_edit_cmd())
+    if policy and policy.get("state") in {"managed", "unmanaged", "policy_error"}:
+        return str(policy["state"])
+    return "policy_error" if find_config_path(file_path) else "unmanaged"
+
+
+def is_managed_file(file_path: str) -> bool:
+    return path_policy_state(file_path) != "unmanaged"
 
 
 def parse_hook_input(raw: str) -> dict:
@@ -322,7 +328,7 @@ def extract_candidate_paths(command: str) -> list[str]:
     return deduped
 
 
-def resolve_existing_path(raw_path: str) -> str | None:
+def resolve_candidate_path(raw_path: str, *, require_existing: bool) -> str | None:
     candidate = Path(raw_path).expanduser()
     if not candidate.is_absolute():
         candidate = Path.cwd() / candidate
@@ -330,26 +336,30 @@ def resolve_existing_path(raw_path: str) -> str | None:
         resolved = candidate.resolve()
     except OSError:
         return None
-    if resolved.is_file():
-        return str(resolved)
-    return None
+    if require_existing and not resolved.is_file():
+        return None
+    return str(resolved)
 
 
 def command_targets_managed_file(command: str) -> bool:
-    candidates = extract_candidate_paths(command)
-    candidates.extend(
+    explicit_candidates = extract_candidate_paths(command)
+    fallback_candidates = [
         token.strip("\"'`")
         for token in re.split(r"\s+", command.strip())
         if token.strip("\"'`")
-    )
+    ]
     seen: set[str] = set()
-    for raw_path in candidates:
-        if raw_path in seen:
-            continue
-        seen.add(raw_path)
-        resolved = resolve_existing_path(raw_path)
-        if resolved and is_managed_file(resolved):
-            return True
+    for candidates, require_existing in (
+        (explicit_candidates, False),
+        (fallback_candidates, True),
+    ):
+        for raw_path in candidates:
+            if raw_path in seen:
+                continue
+            seen.add(raw_path)
+            resolved = resolve_candidate_path(raw_path, require_existing=require_existing)
+            if resolved and is_managed_file(resolved):
+                return True
     return False
 
 
@@ -365,12 +375,15 @@ def verify_file(cli: str, file_path: str) -> dict | None:
         )
     except OSError:
         return None
-    if not completed.stdout.strip():
+    output = completed.stdout.strip() or completed.stderr.strip()
+    if not output:
         return None
     try:
-        return json.loads(completed.stdout)
+        result = json.loads(output)
     except json.JSONDecodeError:
         return None
+    result.setdefault("path", file_path)
+    return result
 
 
 def verify_changed(cli: str) -> dict | None:
@@ -396,6 +409,8 @@ def verify_changed(cli: str) -> dict | None:
 def format_verify_issues(result: dict) -> str:
     path = result.get("path") or result.get("profile", {}).get("path") or "unknown"
     issues = result.get("issues") or []
+    if not issues and result.get("message"):
+        issues = [result["message"]]
     if not issues:
         return ""
     joined = "; ".join(str(item) for item in issues)

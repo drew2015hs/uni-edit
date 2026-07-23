@@ -12,6 +12,7 @@ from .core import (
     format_numbered_lines,
     inspect_file,
     parse_line_range,
+    path_policy,
     profile_field_value,
     read_file,
     replace_in_file,
@@ -25,6 +26,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
+        if args.command == "policy":
+            result = path_policy(Path(args.file), config_path=_path_or_none(args.config))
+            emit(result, args.json, render_path_policy)
+            return 1 if result["state"] == "policy_error" else 0
+
         if args.command == "inspect":
             profile = inspect_file(Path(args.file), config_path=_path_or_none(args.config))
             if args.field:
@@ -113,6 +119,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="uni-edit")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
+    policy_parser = subparsers.add_parser(
+        "policy",
+        help="Resolve managed status from path and config without reading file bytes",
+    )
+    policy_parser.add_argument("file")
+    policy_parser.add_argument("--config")
+    policy_parser.add_argument("--json", action="store_true")
+
     inspect_parser = subparsers.add_parser("inspect", help="Inspect file encoding and newline profile")
     inspect_parser.add_argument("file")
     inspect_parser.add_argument("--config")
@@ -137,7 +151,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-require-hash",
         action="store_false",
         dest="require_hash",
-        help="Allow writes without expect_hash (default: required)",
+        help="Allow hashless writes only for unmanaged paths (default: required)",
     )
     replace_parser.set_defaults(require_hash=True)
     replace_parser.add_argument("--config")
@@ -149,7 +163,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-require-hash",
         action="store_false",
         dest="require_hash",
-        help="Allow apply specs without expect_hash (default: required)",
+        help="Allow hashless specs only for unmanaged paths (default: required)",
     )
     apply_parser.set_defaults(require_hash=True)
     apply_parser.add_argument("--config")
@@ -195,8 +209,25 @@ def render_profile(payload: dict[str, object]) -> str:
             f"newline_counts: crlf={counts['crlf']} lf={counts['lf']} cr={counts['cr']}",
             f"config_path: {payload['config_path']}",
             f"matched_rule: {payload['matched_rule']}",
+            f"managed: {payload['managed']}",
         ]
     )
+
+
+def render_path_policy(payload: dict[str, object]) -> str:
+    fields = (
+        "state",
+        "managed",
+        "path",
+        "exists",
+        "config_path",
+        "root_dir",
+        "relative_path",
+        "matched_rule",
+        "error",
+        "reason",
+    )
+    return "\n".join(f"{field}: {payload.get(field)}" for field in fields)
 
 
 def render_write_result(payload: dict[str, object]) -> str:

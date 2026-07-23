@@ -135,7 +135,7 @@ Do not use these on managed files:
 Every `replace` and `apply` **must** include `expect_hash` from the most recent `uni-edit read FILE ... --json` for that file. A focused `read --lines` counts as read proof because it returns the current `sha256` and exact anchor text. Do not reuse a hash from `inspect` alone or from an earlier read after any write.
 
 - `inspect --field sha256` is useful for diagnostics, but it is not read proof for writes.
-- CLI requires hashes by default; use `--no-require-hash` only when intentionally opting out.
+- CLI requires hashes by default. `--no-require-hash` applies only to unmanaged paths; managed policy cannot be overridden.
 - Do not rely on allowlist auto-approval as a substitute for read proof.
 
 ## Locating text (no python pipes)
@@ -190,7 +190,7 @@ For search by pattern (not line range), use `rg -n 'pattern' FILE`.
 
 ### Writes
 
-`replace`/`apply` require `expect_hash` by default; use `--no-require-hash` only when opting out intentionally.
+`replace`/`apply` require `expect_hash` by default. Managed paths reject `--no-require-hash`; the flag is only for deliberate unmanaged writes.
 
 Never add fragmented `python3 -c "..."` entries to permission allowlists.
 

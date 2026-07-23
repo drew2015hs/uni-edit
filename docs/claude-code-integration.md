@@ -304,22 +304,22 @@ sequenceDiagram
 
 ### 「受管文件」定义
 
-**受管文件** = 在本 uni-edit 项目中、按策略必须用 uni-edit 修改的文本文件。非 CC 内置术语，hook 自行判定。
+**受管路径** = 在本 uni-edit 项目中、按路径策略必须用 uni-edit 修改的文件。非 CC 内置术语，hook 自行判定；判定不读取或解码文件字节。
 
 #### 检查步骤
 
 1. **项目是否启用**：从 `file_path` 向上查找 `.uni-edit.toml`（同 `discover_config`）。找不到 → 放行 Edit/Write。
-2. **路径范围**：文件须在 config 所在 `root_dir` 下。否则放行。
-3. **是否文本**：`./uni-edit inspect FILE --json`，看 `text_like`。`false` → 放行（二进制等）。
-4. **规则策略**（项目须选定其一）：
+2. **路径范围**：解析后的路径须在 config 所在 `root_dir` 下；越界或经 symlink 逃逸属于 `policy_error`，核心写入拒绝。
+3. **规则策略**：`defaults.managed` 提供默认值，首个匹配 `[[rules]]` 可用 `managed = true/false` 覆盖。
+4. **失败策略**：配置无效、策略命令失败或无法判定时 fail closed；不存在或不可解码的受管路径仍受管。
 
 | 策略 | 条件 | 适用 |
 |------|------|------|
-| **策略 1（宽，推荐起步）** | 有 `.uni-edit.toml` + 在项目内 + `text_like` | 默认仅 `[defaults]`、无 `[[rules]]` 时，约等于全仓库文本受管 |
-| **策略 2（窄）** | 仅 `matched_rule` 命中显式 `[[rules]]` glob，`*` 默认规则不放行拦截 | 仅 legacy 等高危目录 |
-| **策略 3** | 扩展名白名单 | 快但不准，不推荐单独使用 |
+| **策略 1（宽）** | `[defaults] managed = true` | 根目录内所有路径受管，规则可显式排除 |
+| **策略 2（窄，后续新项目默认）** | `[defaults] managed = false` + 显式规则 `managed = true` | 仅 legacy 等高风险目录 |
+| **策略 3** | 仅扩展名规则 | 快但可能漏掉无扩展名文件，不推荐单独使用 |
 
-`inspect` 返回的 `matched_rule` 来自 `config.resolve_for()` 的 glob 匹配（见 `src/uni_edit/config.py`）。
+`uni-edit policy FILE --json` 返回 `managed`、`unmanaged` 或 `policy_error`，以及 `root_dir`、`relative_path` 与 `matched_rule`。它可用于不存在或已损坏的路径。
 
 #### 图 7：受管文件判定流程
 
@@ -331,18 +331,11 @@ flowchart TD
     Empty -->|否| Config{向上找到
 .uni-edit.toml?}
     Config -->|否| Allow2[非 uni-edit 项目 · 放行]
-    Config -->|是| InRoot{文件在
-root_dir 内?}
-    InRoot -->|否| Allow3[放行]
-    InRoot -->|是| Inspect[./uni-edit inspect --json]
-    Inspect --> TextLike{text_like?}
-    TextLike -->|false| Allow4[二进制等 · 放行]
-    TextLike -->|true| Policy{规则策略}
-    Policy -->|策略 1 宽| Deny[deny · 请用 uni-edit]
-    Policy -->|策略 2 窄| RuleMatch{matched_rule
-为显式 glob?}
-    RuleMatch -->|否 *| Allow5[放行]
-    RuleMatch -->|是| Deny
+    Config -->|是| Resolve[uni-edit policy --json]
+    Resolve --> State{state}
+    State -->|unmanaged| Allow3[放行]
+    State -->|managed| Deny[deny · 请用 uni-edit]
+    State -->|policy_error| DenyClosed[fail closed · 修复配置]
 ```
 
 #### pre-tool-guard 伪代码
@@ -351,24 +344,13 @@ root_dir 内?}
 FILE=$(jq -r '.tool_input.file_path // empty')
 [ -z "$FILE" ] && exit 0
 
-# 1. 无 .uni-edit.toml → 不管
-CONFIG_ROOT=$(find_config_root "$FILE") || exit 0
+POLICY=$(./uni-edit policy "$FILE" --json)
+STATE=$(echo "$POLICY" | jq -r '.state')
 
-# 2. 不在项目根下 → 不管
-is_under_root "$FILE" "$CONFIG_ROOT" || exit 0
+[ "$STATE" = "unmanaged" ] && exit 0
 
-# 3. inspect
-PROFILE=$(./uni-edit inspect "$FILE" --json)
-TEXT_LIKE=$(echo "$PROFILE" | jq -r '.text_like')
-RULE=$(echo "$PROFILE" | jq -r '.matched_rule')
-
-[ "$TEXT_LIKE" != "true" ] && exit 0
-
-# 策略 2 时：
-# [ "$RULE" = "*" ] && exit 0
-
-# deny
-emit_pre_tool_deny "Use ./uni-edit instead of Edit/Write for this file."
+# managed 与 policy_error 都 deny（fail closed）
+emit_pre_tool_deny "Use ./uni-edit instead of Edit/Write for this path."
 ```
 
 ### 方案 A 扩展：PreToolUse 拦截 Bash 直写
@@ -542,7 +524,7 @@ flowchart TB
 
 | # | 议题 | 决定 |
 |---|------|------|
-| 1 | 受管范围 | **策略 1（宽）**：有 `.uni-edit.toml` + 项目内 + `text_like` |
+| 1 | 受管范围 | **路径策略**：`defaults.managed` + 首个匹配规则；无需读取文件字节（ADR-0012） |
 | 2 | Bash 拦截 | **写模式黑名单** + uni-edit 白名单 |
 | 3 | verify 失败 | **软反馈**（`additionalContext`，不阻断） |
 | 4 | verify 触发 | Bash：**仅写操作后** `verify --changed` + **受管过滤** + **会话去重**；Edit/Write：每次 `verify FILE` |
@@ -558,9 +540,10 @@ flowchart TB
 
 ### 受管文件判定（策略 1）
 
-1. 从 `file_path` 向上找不到 `.uni-edit.toml` → 放行。
-2. `inspect` 返回 `text_like: false` → 放行。
-3. 否则 → 受管，PreToolUse deny Edit/Write 与 Bash 直写。
+1. 从 `file_path` 向上找不到 `.uni-edit.toml` → `unmanaged`，放行。
+2. `policy` 命中 `managed = false` → `unmanaged`，放行。
+3. `policy` 命中 `managed = true` → 受管，PreToolUse deny Edit/Write 与 Bash 直写。
+4. 配置、根目录或判定出错 → `policy_error`，fail closed。
 
 ### Bash 写模式标准集
 

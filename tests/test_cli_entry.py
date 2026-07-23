@@ -273,6 +273,65 @@ class CliEntryTests(unittest.TestCase):
             payload = json.loads(result.stdout)
             self.assertTrue(payload["verified"]["ok"])
 
+    def test_cli_policy_classifies_missing_path_without_reading_bytes(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / ".uni-edit.toml").write_text(
+                '[defaults]\nencoding = "auto"\nnewline = "preserve"\nmanaged = true\n',
+                encoding="utf-8",
+            )
+
+            result = self.run_cli("policy", str(root / "future.txt"), "--json", cwd=root)
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            payload = json.loads(result.stdout)
+            self.assertEqual(payload["state"], "managed")
+            self.assertFalse(payload["exists"])
+            self.assertEqual(payload["relative_path"], "future.txt")
+
+    def test_cli_policy_reports_invalid_config_as_policy_error(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / ".uni-edit.toml").write_text(
+                '[defaults]\nmanaged = "yes"\n',
+                encoding="utf-8",
+            )
+
+            result = self.run_cli("policy", str(root / "future.txt"), "--json", cwd=root)
+
+            self.assertEqual(result.returncode, 1)
+            payload = json.loads(result.stdout)
+            self.assertEqual(payload["state"], "policy_error")
+            self.assertEqual(payload["error"], "invalid_config")
+
+    def test_cli_no_require_hash_cannot_override_managed_policy(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / ".uni-edit.toml").write_text(
+                '[defaults]\nencoding = "auto"\nnewline = "preserve"\nmanaged = true\n',
+                encoding="utf-8",
+            )
+            path = root / "sample.txt"
+            path.write_text("before\n", encoding="utf-8")
+
+            result = self.run_cli(
+                "replace",
+                str(path),
+                "--old",
+                "before\n",
+                "--new",
+                "after\n",
+                "--no-require-hash",
+                "--json",
+                cwd=root,
+            )
+
+            self.assertEqual(result.returncode, 1)
+            payload = json.loads(result.stderr)
+            self.assertEqual(payload["error"], "hash_required")
+            self.assertIn("cannot be disabled", payload["message"])
+            self.assertEqual(path.read_text(encoding="utf-8"), "before\n")
+
 
 
 if __name__ == "__main__":

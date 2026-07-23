@@ -19,6 +19,7 @@ from uni_edit.core import (
     apply_spec,
     apply_spec_text,
     inspect_file,
+    path_policy,
     read_file,
     replace_in_file,
     verify_changed,
@@ -625,6 +626,113 @@ class UniEditTests(unittest.TestCase):
                 apply_spec_text(json.dumps(invalid_spec))
             self.assertEqual(context.exception.code, "invalid_spec")
             self.assertEqual(invalid_path.read_text(encoding="utf-8"), "alpha\n")
+
+    def test_path_policy_is_byte_independent_and_supports_exclusions(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            config_path = root / ".uni-edit.toml"
+            config_path.write_text(
+                "\n".join(
+                    [
+                        "[defaults]",
+                        'encoding = "auto"',
+                        'newline = "preserve"',
+                        "managed = true",
+                        "",
+                        "[[rules]]",
+                        'glob = "generated/**"',
+                        "managed = false",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            corrupt = root / "corrupt.txt"
+            corrupt.write_bytes(b"\x80")
+
+            corrupt_policy = path_policy(corrupt)
+            missing_policy = path_policy(root / "future.txt")
+            excluded_policy = path_policy(root / "generated" / "future.bin")
+
+            self.assertEqual(corrupt_policy["state"], "managed")
+            self.assertTrue(corrupt_policy["exists"])
+            self.assertEqual(missing_policy["state"], "managed")
+            self.assertFalse(missing_policy["exists"])
+            self.assertEqual(excluded_policy["state"], "unmanaged")
+            self.assertEqual(excluded_policy["matched_rule"], "generated/**")
+
+    def test_explicit_config_confines_target_and_symlink_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            workspace = Path(temp_dir)
+            root = workspace / "project"
+            root.mkdir()
+            config_path = root / ".uni-edit.toml"
+            config_path.write_text(
+                '[defaults]\nencoding = "auto"\nnewline = "preserve"\nmanaged = true\n',
+                encoding="utf-8",
+            )
+            outside = workspace / "outside.txt"
+            outside.write_text("alpha\n", encoding="utf-8")
+
+            with self.assertRaises(UniEditError) as context:
+                inspect_file(outside, config_path=config_path)
+            self.assertEqual(context.exception.code, "path_outside_root")
+
+            symlink = root / "escape.txt"
+            try:
+                symlink.symlink_to(outside)
+            except OSError:
+                self.skipTest("symlinks are unavailable")
+            with self.assertRaises(UniEditError) as context:
+                read_file(symlink, config_path=config_path)
+            self.assertEqual(context.exception.code, "path_outside_root")
+
+            policy = path_policy(outside, config_path=config_path)
+            self.assertEqual(policy["state"], "policy_error")
+            self.assertEqual(policy["error"], "path_outside_root")
+
+    def test_managed_hash_requirement_cannot_be_disabled(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / ".uni-edit.toml").write_text(
+                "\n".join(
+                    [
+                        "[defaults]",
+                        'encoding = "auto"',
+                        'newline = "preserve"',
+                        "managed = true",
+                        "",
+                        "[[rules]]",
+                        'glob = "scratch/**"',
+                        "managed = false",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            managed = root / "managed.txt"
+            managed.write_text("alpha\n", encoding="utf-8")
+
+            with self.assertRaises(UniEditError) as context:
+                replace_in_file(
+                    managed,
+                    old_text="alpha",
+                    new_text="beta",
+                    require_hash=False,
+                )
+            self.assertEqual(context.exception.code, "hash_required")
+            self.assertIn("cannot be disabled", str(context.exception))
+            self.assertEqual(managed.read_text(encoding="utf-8"), "alpha\n")
+
+            scratch_dir = root / "scratch"
+            scratch_dir.mkdir()
+            unmanaged = scratch_dir / "note.txt"
+            unmanaged.write_text("alpha\n", encoding="utf-8")
+            replace_in_file(
+                unmanaged,
+                old_text="alpha",
+                new_text="beta",
+                require_hash=False,
+            )
+            self.assertEqual(unmanaged.read_text(encoding="utf-8"), "beta\n")
 
 
 if __name__ == "__main__":

@@ -111,12 +111,24 @@ Example:
 [defaults]
 encoding = "auto"
 newline = "preserve"
+managed = true
+
+[[rules]]
+glob = "generated/**"
+managed = false
 
 [[rules]]
 glob = "legacy/**/*.cpp"
 encoding = "gbk"
 newline = "crlf"
+managed = true
 ```
+
+Managed status is resolved from the path before bytes are decoded. Run
+`uni-edit policy FILE --json` to see `managed`, `unmanaged`, or
+`policy_error`, including the matched rule and project root. A configured path
+cannot escape that root (including through a symlink), and `expect_hash`
+cannot be disabled for managed paths.
 
 ## Agent integration
 

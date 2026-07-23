@@ -19,11 +19,15 @@ SUPPORTED_CONFIG_ENCODINGS = {
 
 SUPPORTED_CONFIG_NEWLINES = {"preserve", "lf", "crlf", "cr"}
 TOP_LEVEL_KEYS = frozenset({"defaults", "rules"})
-DEFAULT_KEYS = frozenset({"encoding", "newline"})
-RULE_KEYS = frozenset({"glob", "encoding", "newline"})
+DEFAULT_KEYS = frozenset({"encoding", "newline", "managed"})
+RULE_KEYS = frozenset({"glob", "encoding", "newline", "managed"})
 
 
 class ConfigError(RuntimeError):
+    pass
+
+
+class PathOutsideRootError(ConfigError):
     pass
 
 
@@ -32,6 +36,7 @@ class Rule:
     glob: str
     encoding: str = "auto"
     newline: str = "preserve"
+    managed: bool = True
 
 
 @dataclass(slots=True)
@@ -40,23 +45,36 @@ class Config:
     config_path: Path | None
     default_encoding: str = "auto"
     default_newline: str = "preserve"
+    default_managed: bool = True
     rules: tuple[Rule, ...] = ()
 
     def resolve_for(self, file_path: Path) -> Rule:
         if not self.config_path:
-            return Rule(glob="*", encoding=self.default_encoding, newline=self.default_newline)
+            return Rule(
+                glob="*",
+                encoding=self.default_encoding,
+                newline=self.default_newline,
+                managed=False,
+            )
 
         try:
             relative = file_path.resolve().relative_to(self.root_dir.resolve())
-            relative_text = relative.as_posix()
-        except ValueError:
-            relative_text = file_path.resolve().as_posix()
+        except ValueError as error:
+            raise PathOutsideRootError(
+                f"path is outside config root {self.root_dir.resolve()}: {file_path.resolve()}"
+            ) from error
+        relative_text = relative.as_posix()
 
         for rule in self.rules:
             if glob_matches(relative_text, rule.glob):
                 return rule
 
-        return Rule(glob="*", encoding=self.default_encoding, newline=self.default_newline)
+        return Rule(
+            glob="*",
+            encoding=self.default_encoding,
+            newline=self.default_newline,
+            managed=self.default_managed,
+        )
 
 
 def glob_matches(relative_text: str, pattern: str) -> bool:
@@ -133,6 +151,7 @@ def _load_config(config_path: Path) -> Config:
 
     default_encoding = _normalize_encoding(defaults.get("encoding", "auto"), "defaults.encoding")
     default_newline = _normalize_newline(defaults.get("newline", "preserve"), "defaults.newline")
+    default_managed = _normalize_managed(defaults.get("managed", True), "defaults.managed")
 
     rules: list[Rule] = []
     for index, item in enumerate(rules_raw, start=1):
@@ -143,13 +162,15 @@ def _load_config(config_path: Path) -> Config:
         glob = _normalize_glob(item.get("glob"), index)
         encoding = _normalize_encoding(item.get("encoding", default_encoding), f"rules[{index}].encoding")
         newline = _normalize_newline(item.get("newline", default_newline), f"rules[{index}].newline")
-        rules.append(Rule(glob=glob, encoding=encoding, newline=newline))
+        managed = _normalize_managed(item.get("managed", default_managed), f"rules[{index}].managed")
+        rules.append(Rule(glob=glob, encoding=encoding, newline=newline, managed=managed))
 
     return Config(
         root_dir=config_path.parent,
         config_path=config_path,
         default_encoding=default_encoding,
         default_newline=default_newline,
+        default_managed=default_managed,
         rules=tuple(rules),
     )
 
@@ -172,11 +193,19 @@ def _normalize_glob(value: object, index: int) -> str:
     normalized = value.strip().replace("\\", "/")
     while normalized.startswith("./"):
         normalized = normalized[2:]
+    if not normalized:
+        raise ConfigError(f"rules[{index}].glob must be a non-empty relative pattern")
 
     path = PurePosixPath(normalized)
     if path.is_absolute() or ".." in path.parts:
         raise ConfigError(f"rules[{index}].glob must be relative and stay within the project")
     return path.as_posix()
+
+
+def _normalize_managed(value: object, field: str) -> bool:
+    if not isinstance(value, bool):
+        raise ConfigError(f"{field} must be a boolean")
+    return value
 
 
 def _normalize_encoding(value: object, field: str) -> str:

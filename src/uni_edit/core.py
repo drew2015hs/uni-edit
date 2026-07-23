@@ -8,7 +8,13 @@ import os
 import subprocess
 import tempfile
 
-from .config import Config, ConfigError, Rule, discover_config
+from .config import (
+    Config,
+    ConfigError,
+    PathOutsideRootError,
+    Rule,
+    discover_config,
+)
 
 
 BOM_BYTES = {
@@ -57,6 +63,7 @@ class FileProfile:
     text_like: bool
     config_path: str | None
     matched_rule: str
+    managed: bool
     encoding_candidates: list[str]
     ambiguous_encoding: bool
 
@@ -75,6 +82,7 @@ class FileProfile:
             "text_like": self.text_like,
             "config_path": self.config_path,
             "matched_rule": self.matched_rule,
+            "managed": self.managed,
             "encoding_candidates": self.encoding_candidates,
             "ambiguous_encoding": self.ambiguous_encoding,
         }
@@ -116,6 +124,69 @@ def read_file(
     else:
         data["text"] = text
     return data
+
+
+def path_policy(file_path: Path, config_path: Path | None = None) -> dict[str, object]:
+    path = file_path.expanduser().resolve()
+    try:
+        config = discover_config(path, explicit_path=config_path)
+    except ConfigError as error:
+        return {
+            "state": "policy_error",
+            "managed": None,
+            "path": str(path),
+            "exists": path.is_file(),
+            "config_path": str(config_path.resolve()) if config_path else None,
+            "root_dir": str(config_path.resolve().parent) if config_path else None,
+            "relative_path": None,
+            "matched_rule": None,
+            "error": "invalid_config",
+            "reason": str(error),
+        }
+
+    if not config.config_path:
+        return {
+            "state": "unmanaged",
+            "managed": False,
+            "path": str(path),
+            "exists": path.is_file(),
+            "config_path": None,
+            "root_dir": None,
+            "relative_path": None,
+            "matched_rule": None,
+            "error": None,
+            "reason": "no .uni-edit.toml found",
+        }
+
+    try:
+        rule = config.resolve_for(path)
+        relative_path = path.relative_to(config.root_dir.resolve()).as_posix()
+    except PathOutsideRootError as error:
+        return {
+            "state": "policy_error",
+            "managed": None,
+            "path": str(path),
+            "exists": path.is_file(),
+            "config_path": str(config.config_path),
+            "root_dir": str(config.root_dir.resolve()),
+            "relative_path": None,
+            "matched_rule": None,
+            "error": "path_outside_root",
+            "reason": str(error),
+        }
+
+    return {
+        "state": "managed" if rule.managed else "unmanaged",
+        "managed": rule.managed,
+        "path": str(path),
+        "exists": path.is_file(),
+        "config_path": str(config.config_path),
+        "root_dir": str(config.root_dir.resolve()),
+        "relative_path": relative_path,
+        "matched_rule": rule.glob,
+        "error": None,
+        "reason": "matched path policy",
+    }
 
 
 def replace_in_file(
@@ -436,15 +507,11 @@ def verify_changed(start_path: Path | None = None, config_path: Path | None = No
 
 
 def load_file(file_path: Path, config_path: Path | None = None) -> LoadedFile:
-    path = file_path.resolve()
+    path = file_path.expanduser().resolve()
+    config, rule = resolve_config_rule(path, config_path)
+
     if not path.is_file():
         raise UniEditError(f"file not found: {path}", code="file_not_found")
-
-    try:
-        config = discover_config(path, explicit_path=config_path)
-    except ConfigError as error:
-        raise UniEditError(str(error), code="invalid_config") from error
-    rule = config.resolve_for(path)
 
     raw = path.read_bytes()
     encoding, bom, source, candidates = detect_encoding(raw, rule.encoding)
@@ -467,10 +534,25 @@ def load_file(file_path: Path, config_path: Path | None = None) -> LoadedFile:
         text_like=looks_text_like(text),
         config_path=str(config.config_path) if config.config_path else None,
         matched_rule=rule.glob,
+        managed=rule.managed,
         encoding_candidates=candidates,
         ambiguous_encoding=len(candidates) > 1 and source in {"utf-8", "gbk"},
     )
     return LoadedFile(path=path, raw=raw, text=text, profile=profile, config=config, rule=rule)
+
+
+def resolve_config_rule(
+    path: Path,
+    config_path: Path | None = None,
+) -> tuple[Config, Rule]:
+    try:
+        config = discover_config(path, explicit_path=config_path)
+        rule = config.resolve_for(path)
+    except PathOutsideRootError as error:
+        raise UniEditError(str(error), code="path_outside_root") from error
+    except ConfigError as error:
+        raise UniEditError(str(error), code="invalid_config") from error
+    return config, rule
 
 
 def detect_encoding(raw: bytes, forced_encoding: str) -> tuple[str, str, str, list[str]]:
@@ -957,9 +1039,15 @@ def check_expected_hash(
     require_hash: bool = False,
 ) -> None:
     if expect_hash is None:
-        if require_hash:
+        managed_requires_hash = loaded.config.config_path is not None and loaded.rule.managed
+        if require_hash or managed_requires_hash:
+            policy_note = (
+                " by managed path policy; this requirement cannot be disabled"
+                if managed_requires_hash
+                else ""
+            )
             raise UniEditError(
-                f"expect_hash is required for {file_path}; use --no-require-hash to opt out",
+                f"expect_hash is required{policy_note} for {file_path}",
                 code="hash_required",
             )
         return
