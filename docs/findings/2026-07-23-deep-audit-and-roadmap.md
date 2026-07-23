@@ -39,7 +39,7 @@ Statuses are `open`, `in_progress`, `done`, or `accepted`. Priorities are P0 (tr
 
 | ID | Priority | Status | Finding | Acceptance evidence |
 |---|---|---|---|---|
-| A01 | P0 | open | `verify` validates only the current file and explicit rule. Under `auto/preserve`, direct GBK-to-UTF-8 conversion can pass before and after. | A Git or lockfile baseline detects encoding, BOM, newline, or trailing-newline profile changes. |
+| A01 | P0 | done | `verify` validates only the current file and explicit rule. Under `auto/preserve`, direct GBK-to-UTF-8 conversion can pass before and after. | Checkout-filtered HEAD/index baselines detect encoding, BOM, newline, trailing-newline, and text-classification changes. |
 | A02 | P0 | done | Managed-file detection depends on successful `inspect`; a corrupt/undecodable file becomes unmanaged. | Path policy works without decoding and corrupt managed files fail closed. |
 | A03 | P0 | done | Post-verify re-filters failures through the same content-dependent managed check, hiding severe corruption. | Post-verify reports managed decode/profile failures. |
 | A04 | P0 | open | Bash guard can be bypassed with `;`, pipes, `cp`, `truncate`, script writes, and other unmodelled commands. | Common bypass regression matrix passes; documentation states the remaining boundary. |
@@ -51,8 +51,8 @@ Statuses are `open`, `in_progress`, `done`, or `accepted`. Priorities are P0 (tr
 | A10 | P0 | open | Write verification happens after replacement; `verified.ok=false` can still return exit code 0 and leave bytes on disk. | Candidate bytes validate before replace; failure is nonzero and original bytes remain. |
 | A11 | P0 | open | Expected hash is checked at command load but not immediately before `os.replace`, leaving a TOCTOU window. | Final compare-and-swap check prevents overwriting a concurrent edit. |
 | A12 | P0 | open | Binary/control-like files can be written through the core even when `text_like=false`. | Unsafe content is rejected before writing unless policy explicitly allows it. |
-| A13 | P1 | open | `verify --changed` uses newline-delimited Git text output; quoted/non-ASCII filenames can be skipped. | Git collection uses `-z` and byte-safe path decoding. |
-| A14 | P1 | open | `verify --changed` checks every changed binary/generated file and emits full profiles for successes. | Default scope is managed files; compact output reports failures plus a summary. |
+| A13 | P1 | done | `verify --changed` uses newline-delimited Git text output; quoted/non-ASCII filenames can be skipped. | Git collection uses `-z`, filesystem decoding, and output-safe path rendering. |
+| A14 | P1 | in_progress | Managed-only changed-file scope and `--all-files` diagnostics are implemented; successful JSON still emits full profiles. | Compact success output plus a summary remains in S2.1. |
 | A15 | P1 | open | Atomic replacement preserves mode only; inode identity, hardlinks, xattrs, ACLs, flags, and ownership semantics are not fully preserved. | Claims are narrowed or metadata policy/tests are implemented. |
 | A16 | P1 | open | Full skill injection costs roughly 3k model tokens at startup/clear/compact and is duplicated by plugin skill discovery. | Minimal always-on context; detailed skill loads on demand. |
 | A17 | P1 | open | Required `inspect -> read -> write -> verify` repeats profile loading and verification already embedded in JSON writes. | Normal local edit uses two calls: focused read and verified write. |
@@ -95,6 +95,9 @@ Stage 1 fixes correctness and safety semantics before adding new surfaces.
 - report unmanaged, managed, and policy-error states distinctly.
 
 ### S1.3 Baseline-aware verification
+
+Status: done on 2026-07-23 under ADR-0013. A14 remains `in_progress` only
+for the compact-output half assigned to S2.1.
 
 - compare changed managed files with the Git index/HEAD byte profile;
 - use NUL-delimited Git paths;

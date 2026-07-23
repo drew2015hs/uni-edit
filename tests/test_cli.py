@@ -29,6 +29,37 @@ from uni_edit.config import glob_matches
 
 
 class UniEditTests(unittest.TestCase):
+    def _init_git_repository(self, root: Path) -> None:
+        for args in (
+            ["git", "init"],
+            ["git", "config", "user.email", "uni-edit-tests@example.invalid"],
+            ["git", "config", "user.name", "Uni Edit Tests"],
+            ["git", "config", "core.autocrlf", "false"],
+        ):
+            subprocess.run(
+                args,
+                cwd=root,
+                check=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+
+    def _commit_all(self, root: Path, message: str = "baseline") -> None:
+        subprocess.run(
+            ["git", "add", "--", "."],
+            cwd=root,
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        subprocess.run(
+            ["git", "commit", "-m", message],
+            cwd=root,
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+
     def test_inspect_utf8_bom_file(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
@@ -312,15 +343,297 @@ class UniEditTests(unittest.TestCase):
     def test_verify_changed_checks_untracked_git_files(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
-            subprocess.run(["git", "init"], cwd=root, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            self._init_git_repository(root)
             path = root / "sample.txt"
             path.write_text("hello\n", encoding="utf-8")
 
             result = verify_changed(root)
+            all_files_result = verify_changed(root, all_files=True)
 
             self.assertTrue(result["ok"])
+            self.assertEqual(result["changed_count"], 1)
+            self.assertEqual(result["count"], 0)
+            self.assertEqual(result["skipped_unmanaged"], 1)
+            self.assertTrue(all_files_result["ok"])
+            self.assertEqual(all_files_result["count"], 1)
+            self.assertEqual(all_files_result["files"][0]["relative_path"], "sample.txt")
+
+    @unittest.skipUnless(shutil.which("git"), "git executable is required")
+    def test_verify_changed_detects_encoding_change_against_head(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            self._init_git_repository(root)
+            (root / ".uni-edit.toml").write_text(
+                "\n".join(
+                    [
+                        "[defaults]",
+                        "managed = true",
+                        'encoding = "auto"',
+                        'newline = "preserve"',
+                        "",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            path = root / "legacy.txt"
+            text = "中文内容\r\n"
+            path.write_bytes(text.encode("gbk"))
+            self._commit_all(root)
+
+            path.write_bytes(text.encode("utf-8"))
+            result = verify_changed(root)
+
+            self.assertFalse(result["ok"])
             self.assertEqual(result["count"], 1)
-            self.assertEqual(result["files"][0]["relative_path"], "sample.txt")
+            self.assertEqual(result["baseline_count"], 1)
+            self.assertEqual(result["files"][0]["baseline"]["source"], "HEAD")
+            self.assertTrue(
+                any(
+                    "Git baseline (HEAD) encoding changed: gbk -> utf-8" in issue
+                    for issue in result["files"][0]["issues"]
+                )
+            )
+
+    @unittest.skipUnless(shutil.which("git"), "git executable is required")
+    def test_verify_changed_tracks_head_baseline_across_staged_rename(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            self._init_git_repository(root)
+            (root / ".uni-edit.toml").write_text(
+                "\n".join(
+                    [
+                        "[defaults]",
+                        "managed = true",
+                        'encoding = "auto"',
+                        'newline = "preserve"',
+                        "",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            original = root / "legacy.txt"
+            text = ("stable ascii line\n" * 20) + "中文内容\n"
+            original.write_bytes(text.encode("gbk"))
+            self._commit_all(root)
+
+            renamed = root / "renamed.txt"
+            subprocess.run(
+                ["git", "mv", "legacy.txt", "renamed.txt"],
+                cwd=root,
+                check=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            renamed.write_bytes(text.encode("utf-8"))
+            subprocess.run(
+                ["git", "add", "--all"],
+                cwd=root,
+                check=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            result = verify_changed(root)
+
+            self.assertFalse(result["ok"])
+            self.assertEqual(result["changed_count"], 1)
+            baseline = result["files"][0]["baseline"]
+            self.assertEqual(baseline["source"], "HEAD")
+            self.assertEqual(baseline["relative_path"], "legacy.txt")
+            self.assertIn(
+                "Git baseline (HEAD) encoding changed: gbk -> utf-8",
+                result["files"][0]["issues"],
+            )
+
+    @unittest.skipUnless(shutil.which("git"), "git executable is required")
+    def test_verify_changed_uses_index_baseline_for_new_staged_file(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            self._init_git_repository(root)
+            (root / ".uni-edit.toml").write_text(
+                "\n".join(
+                    [
+                        "[defaults]",
+                        "managed = true",
+                        'encoding = "utf-8"',
+                        'newline = "preserve"',
+                        "",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            self._commit_all(root)
+
+            path = root / "new.txt"
+            path.write_bytes(b"alpha\r\n")
+            subprocess.run(
+                ["git", "add", "--", "new.txt"],
+                cwd=root,
+                check=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            path.write_bytes(b"alpha")
+            result = verify_changed(root)
+
+            self.assertFalse(result["ok"])
+            self.assertEqual(result["changed_count"], 1)
+            self.assertEqual(result["baseline_count"], 1)
+            self.assertEqual(result["files"][0]["baseline"]["source"], "index")
+            self.assertIn(
+                "Git baseline (index) trailing newline changed: crlf -> none",
+                result["files"][0]["issues"],
+            )
+
+    @unittest.skipUnless(shutil.which("git"), "git executable is required")
+    def test_verify_changed_detects_newline_and_trailing_newline_changes(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            self._init_git_repository(root)
+            (root / ".uni-edit.toml").write_text(
+                "\n".join(
+                    [
+                        "[defaults]",
+                        "managed = true",
+                        'encoding = "utf-8"',
+                        'newline = "preserve"',
+                        "",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            path = root / "sample.txt"
+            path.write_bytes(b"alpha\r\nbeta\r\n")
+            self._commit_all(root)
+
+            path.write_bytes(b"alpha\nbeta")
+            result = verify_changed(root)
+            issues = result["files"][0]["issues"]
+
+            self.assertFalse(result["ok"])
+            self.assertIn(
+                "Git baseline (HEAD) newline profile changed: crlf -> lf",
+                issues,
+            )
+            self.assertIn(
+                "Git baseline (HEAD) trailing newline changed: crlf -> none",
+                issues,
+            )
+
+    @unittest.skipUnless(shutil.which("git"), "git executable is required")
+    def test_verify_changed_respects_git_worktree_filters(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            self._init_git_repository(root)
+            (root / ".uni-edit.toml").write_text(
+                "\n".join(
+                    [
+                        "[defaults]",
+                        "managed = true",
+                        'encoding = "utf-8"',
+                        'newline = "preserve"',
+                        "",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            (root / ".gitattributes").write_text(
+                "*.txt text eol=crlf\n",
+                encoding="utf-8",
+            )
+            path = root / "sample.txt"
+            path.write_bytes(b"before\r\n")
+            self._commit_all(root)
+            raw_blob = subprocess.run(
+                ["git", "show", "HEAD:sample.txt"],
+                cwd=root,
+                check=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            ).stdout
+            self.assertEqual(raw_blob, b"before\n")
+
+            path.write_bytes(b"after\r\n")
+            result = verify_changed(root)
+
+            self.assertTrue(result["ok"])
+            self.assertEqual(result["baseline_count"], 1)
+            baseline_profile = result["files"][0]["baseline"]["profile"]
+            self.assertEqual(baseline_profile["newline"], "crlf")
+            self.assertEqual(baseline_profile["trailing_newline"], "crlf")
+
+    @unittest.skipUnless(shutil.which("git"), "git executable is required")
+    def test_verify_changed_uses_nul_delimited_non_ascii_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            self._init_git_repository(root)
+            (root / ".uni-edit.toml").write_text(
+                "\n".join(
+                    [
+                        "[defaults]",
+                        "managed = true",
+                        'encoding = "utf-8"',
+                        'newline = "preserve"',
+                        "",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            relative = "line\nquote-中文.txt"
+            path = root / relative
+            path.write_text("before\n", encoding="utf-8")
+            self._commit_all(root)
+
+            path.write_text("after\n", encoding="utf-8")
+            result = verify_changed(root)
+
+            self.assertTrue(result["ok"])
+            self.assertEqual(result["changed_count"], 1)
+            self.assertEqual(result["count"], 1)
+            self.assertEqual(result["files"][0]["relative_path"], relative)
+
+    @unittest.skipUnless(shutil.which("git"), "git executable is required")
+    def test_verify_changed_filters_unmanaged_files_unless_requested(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            self._init_git_repository(root)
+            (root / ".uni-edit.toml").write_text(
+                "\n".join(
+                    [
+                        "[defaults]",
+                        "managed = false",
+                        'encoding = "auto"',
+                        'newline = "preserve"',
+                        "",
+                        "[[rules]]",
+                        'glob = "managed/**"',
+                        "managed = true",
+                        'encoding = "utf-8"',
+                        "",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            managed = root / "managed" / "sample.txt"
+            unmanaged = root / "generated" / "cache.bin"
+            managed.parent.mkdir()
+            unmanaged.parent.mkdir()
+            managed.write_text("before\n", encoding="utf-8")
+            unmanaged.write_bytes(b"\x00before")
+            self._commit_all(root)
+
+            managed.write_text("after\n", encoding="utf-8")
+            unmanaged.write_bytes(b"\x00after")
+            result = verify_changed(root)
+            all_files_result = verify_changed(root, all_files=True)
+
+            self.assertTrue(result["ok"])
+            self.assertEqual(result["changed_count"], 2)
+            self.assertEqual(result["count"], 1)
+            self.assertEqual(result["skipped_unmanaged"], 1)
+            self.assertEqual(result["baseline_count"], 1)
+            self.assertEqual(all_files_result["count"], 2)
+            self.assertEqual(all_files_result["skipped_unmanaged"], 0)
+            self.assertEqual(all_files_result["baseline_count"], 2)
 
     def test_inspect_utf16_le_with_bom(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

@@ -3,8 +3,17 @@ encoding = "auto"
 newline = "preserve"
 managed = true
 
+# Common generated artifacts are outside the managed text surface.
+[[rules]]
+glob = ".coverage"
+managed = false
+
+[[rules]]
+glob = "**/*.egg-info/**"
+managed = false
+
 # Minimal consumer config (strategy 1 — wide).
-# All paths under this repo root are managed without reading file bytes.
+# All other paths under this repo root are managed without reading file bytes.
 # Add [[rules]] only when auto-detection is insufficient, e.g.:
 #
 # [[rules]]

@@ -4,6 +4,14 @@ newline = "preserve"
 managed = true
 
 [[rules]]
+glob = ".coverage"
+managed = false
+
+[[rules]]
+glob = "**/*.egg-info/**"
+managed = false
+
+[[rules]]
 glob = "tests/**"
 encoding = "utf-8"
 newline = "lf"

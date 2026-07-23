@@ -34,6 +34,7 @@ Run locally from the repository:
 ./uni-edit replace path/to/file --old-file /tmp/old.txt --new-file /tmp/new.txt --expect-hash SHA256 --json
 ./uni-edit verify path/to/file --json
 ./uni-edit verify --changed --json
+./uni-edit verify --changed --all-files --json
 ```
 
 Or install it as a CLI:
@@ -52,7 +53,7 @@ Returns the current file profile:
 - sha256
 - encoding and encoding candidates
 - BOM
-- newline distribution
+- newline distribution and trailing-newline style
 - text-like and ambiguous-encoding flags
 - config path and matched rule
 
@@ -99,7 +100,12 @@ EOF
 
 ### `verify`
 
-Checks whether the current file still round-trips cleanly and still matches configured expectations. `verify --changed` checks changed Git files plus untracked files.
+Checks whether the current file still round-trips cleanly and still matches
+configured expectations. `verify --changed` uses NUL-delimited Git paths,
+checks managed changed/untracked files by default, and compares each file with
+its checkout-filtered HEAD profile (or the index for a new staged path). It
+reports encoding, BOM, newline-profile, trailing-newline, or text-classification
+changes. `--all-files` also diagnoses changed paths marked `managed = false`.
 
 ## Configuration
 

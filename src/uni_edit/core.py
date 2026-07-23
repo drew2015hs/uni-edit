@@ -58,6 +58,7 @@ class FileProfile:
     bom: str
     newline: str
     dominant_newline: str
+    trailing_newline: str
     mixed_newlines: bool
     newline_counts: dict[str, int]
     text_like: bool
@@ -77,6 +78,7 @@ class FileProfile:
             "bom": self.bom,
             "newline": self.newline,
             "dominant_newline": self.dominant_newline,
+            "trailing_newline": self.trailing_newline,
             "mixed_newlines": self.mixed_newlines,
             "newline_counts": self.newline_counts,
             "text_like": self.text_like,
@@ -96,6 +98,12 @@ class LoadedFile:
     profile: FileProfile
     config: Config
     rule: Rule
+
+
+@dataclass(slots=True)
+class GitChangedPath:
+    relative: str
+    head_relative: str | None = None
 
 
 def inspect_file(file_path: Path, config_path: Path | None = None) -> FileProfile:
@@ -441,7 +449,13 @@ def _validate_alias_group(
         )
 
 
-def verify_file(file_path: Path, config_path: Path | None = None) -> dict[str, object]:
+def verify_file(
+    file_path: Path,
+    config_path: Path | None = None,
+    *,
+    baseline_raw: bytes | None = None,
+    baseline_source: str | None = None,
+) -> dict[str, object]:
     loaded = load_file(file_path, config_path=config_path)
     write_bom = resolve_write_bom(loaded.rule.encoding, loaded.profile.bom)
     expected_bytes = encode_text(loaded.text, loaded.profile.encoding, write_bom)
@@ -469,39 +483,115 @@ def verify_file(file_path: Path, config_path: Path | None = None) -> dict[str, o
         elif actual != expected_newline:
             issues.append(f"expected newline {expected_newline}, got {actual}")
 
-    return {
+    baseline: dict[str, object] | None = None
+    if baseline_raw is not None:
+        source = baseline_source or "Git"
+        try:
+            baseline_loaded = load_raw_file(
+                loaded.path,
+                baseline_raw,
+                loaded.config,
+                loaded.rule,
+            )
+        except UniEditError as error:
+            issues.append(f"Git baseline ({source}) could not be profiled: {error}")
+            baseline = {
+                "source": source,
+                "error": error.code,
+                "message": str(error),
+            }
+        else:
+            issues.extend(
+                git_baseline_profile_issues(
+                    baseline_loaded.profile,
+                    loaded.profile,
+                    source,
+                )
+            )
+            baseline = {
+                "source": source,
+                "profile": baseline_loaded.profile.to_dict(),
+            }
+
+    result: dict[str, object] = {
         "ok": not issues,
         "issues": issues,
         "profile": loaded.profile.to_dict(),
     }
+    if baseline is not None:
+        result["baseline"] = baseline
+    return result
 
 
-def verify_changed(start_path: Path | None = None, config_path: Path | None = None) -> dict[str, object]:
+def verify_changed(
+    start_path: Path | None = None,
+    config_path: Path | None = None,
+    *,
+    all_files: bool = False,
+) -> dict[str, object]:
     root = find_git_root(start_path or Path.cwd())
     changed_paths = collect_git_changed_files(root)
     files: list[dict[str, object]] = []
+    skipped_unmanaged = 0
+    baseline_count = 0
 
-    for relative in changed_paths:
+    for changed_path in changed_paths:
+        relative = changed_path.relative
         path = (root / relative).resolve()
         if not path.is_file():
             continue
-        try:
-            result = verify_file(path, config_path=config_path)
-        except UniEditError as error:
+        policy = path_policy(path, config_path=config_path)
+        if policy["state"] == "unmanaged" and not all_files:
+            skipped_unmanaged += 1
+            continue
+
+        if policy["state"] == "policy_error":
             result = {
                 "ok": False,
-                "issues": [str(error)],
-                "error": error.code,
-                "profile": {"path": str(path)},
+                "issues": [str(policy["reason"])],
+                "error": policy["error"],
+                "profile": {"path": display_path(path)},
             }
-        result["path"] = str(path)
-        result["relative_path"] = relative
+        else:
+            baseline = read_git_baseline(
+                root,
+                relative,
+                head_relative=changed_path.head_relative,
+            )
+            if baseline is not None:
+                baseline_source, baseline_relative, baseline_raw = baseline
+                baseline_count += 1
+            else:
+                baseline_source, baseline_relative, baseline_raw = None, None, None
+            try:
+                result = verify_file(
+                    path,
+                    config_path=config_path,
+                    baseline_raw=baseline_raw,
+                    baseline_source=baseline_source,
+                )
+                baseline_evidence = result.get("baseline")
+                if isinstance(baseline_evidence, dict) and baseline_relative is not None:
+                    baseline_evidence["relative_path"] = display_path(baseline_relative)
+            except UniEditError as error:
+                result = {
+                    "ok": False,
+                    "issues": [str(error)],
+                    "error": error.code,
+                    "profile": {"path": display_path(path)},
+                }
+        result["path"] = display_path(path)
+        result["relative_path"] = display_path(relative)
         files.append(result)
 
     return {
         "ok": all(bool(item["ok"]) for item in files),
-        "root": str(root),
+        "root": display_path(root),
+        "changed_count": len(changed_paths),
         "count": len(files),
+        "skipped_unmanaged": skipped_unmanaged,
+        "baseline_count": baseline_count,
+        "all_files": all_files,
         "files": files,
     }
 
@@ -514,6 +604,10 @@ def load_file(file_path: Path, config_path: Path | None = None) -> LoadedFile:
         raise UniEditError(f"file not found: {path}", code="file_not_found")
 
     raw = path.read_bytes()
+    return load_raw_file(path, raw, config, rule)
+
+
+def load_raw_file(path: Path, raw: bytes, config: Config, rule: Rule) -> LoadedFile:
     encoding, bom, source, candidates = detect_encoding(raw, rule.encoding)
     if encoding not in SUPPORTED_ENCODINGS:
         raise UniEditError(f"unsupported encoding: {encoding}", code="unsupported_encoding")
@@ -521,7 +615,7 @@ def load_file(file_path: Path, config_path: Path | None = None) -> LoadedFile:
     text = decode_text(raw, encoding, bom)
     newline, dominant_newline, mixed_newlines, newline_counts = analyze_newlines(text)
     profile = FileProfile(
-        path=str(path),
+        path=display_path(path),
         sha256=sha256_hex(raw),
         size=len(raw),
         encoding=encoding,
@@ -529,6 +623,7 @@ def load_file(file_path: Path, config_path: Path | None = None) -> LoadedFile:
         bom=bom,
         newline=newline,
         dominant_newline=dominant_newline,
+        trailing_newline=detect_trailing_newline(text),
         mixed_newlines=mixed_newlines,
         newline_counts=newline_counts,
         text_like=looks_text_like(text),
@@ -539,6 +634,52 @@ def load_file(file_path: Path, config_path: Path | None = None) -> LoadedFile:
         ambiguous_encoding=len(candidates) > 1 and source in {"utf-8", "gbk"},
     )
     return LoadedFile(path=path, raw=raw, text=text, profile=profile, config=config, rule=rule)
+
+
+def detect_trailing_newline(text: str) -> str:
+    if text.endswith("\r\n"):
+        return "crlf"
+    if text.endswith("\n"):
+        return "lf"
+    if text.endswith("\r"):
+        return "cr"
+    return "none"
+
+
+def git_baseline_profile_issues(
+    before: FileProfile,
+    after: FileProfile,
+    source: str,
+) -> list[str]:
+    prefix = f"Git baseline ({source})"
+    issues: list[str] = []
+
+    for field, label in (
+        ("encoding", "encoding"),
+        ("bom", "BOM"),
+        ("newline", "newline profile"),
+        ("trailing_newline", "trailing newline"),
+    ):
+        before_value = getattr(before, field)
+        after_value = getattr(after, field)
+        if before_value != after_value:
+            issues.append(f"{prefix} {label} changed: {before_value} -> {after_value}")
+
+    if (
+        before.newline == after.newline == "mixed"
+        and before.dominant_newline != after.dominant_newline
+    ):
+        issues.append(
+            f"{prefix} dominant newline changed: "
+            f"{before.dominant_newline} -> {after.dominant_newline}"
+        )
+
+    if before.text_like != after.text_like:
+        before_kind = "text" if before.text_like else "binary/control"
+        after_kind = "text" if after.text_like else "binary/control"
+        issues.append(f"{prefix} content classification changed: {before_kind} -> {after_kind}")
+
+    return issues
 
 
 def resolve_config_rule(
@@ -1140,50 +1281,175 @@ def find_git_root(start_path: Path) -> Path:
             ["git", "-C", str(start), "rev-parse", "--show-toplevel"],
             check=False,
             capture_output=True,
-            text=True,
-            encoding="utf-8",
         )
     except FileNotFoundError as error:
         raise UniEditError("git executable not found", code="git_not_found") from error
 
     if result.returncode != 0:
-        detail = result.stderr.strip() or str(start)
+        detail = result.stderr.decode("utf-8", errors="replace").strip() or str(start)
         raise UniEditError(f"not inside a git repository: {detail}", code="not_git_repository")
-    return Path(result.stdout.strip()).resolve()
+    root_bytes = result.stdout[:-1] if result.stdout.endswith(b"\n") else result.stdout
+    return Path(os.fsdecode(root_bytes)).resolve()
 
 
-def collect_git_changed_files(root: Path) -> list[str]:
-    seen: set[str] = set()
-    ordered: list[str] = []
-    commands = [
-        ["diff", "--name-only", "--diff-filter=ACMRTUXB"],
-        ["diff", "--cached", "--name-only", "--diff-filter=ACMRTUXB"],
-        ["ls-files", "--others", "--exclude-standard"],
-    ]
-    for args in commands:
-        for relative in run_git_lines(root, args):
-            if relative and relative not in seen:
-                seen.add(relative)
-                ordered.append(relative)
+def collect_git_changed_files(root: Path) -> list[GitChangedPath]:
+    by_relative: dict[str, GitChangedPath] = {}
+    ordered: list[GitChangedPath] = []
+
+    def add(relative: str, head_relative: str | None = None) -> None:
+        if not relative:
+            return
+        existing = by_relative.get(relative)
+        if existing is None:
+            existing = GitChangedPath(relative=relative, head_relative=head_relative)
+            by_relative[relative] = existing
+            ordered.append(existing)
+        elif head_relative is not None:
+            existing.head_relative = head_relative
+
+    for relative in run_git_paths(
+        root,
+        ["diff", "--name-only", "-z", "--diff-filter=ACMRTUXB"],
+    ):
+        add(relative)
+
+    for changed_path in run_git_name_status(
+        root,
+        [
+            "diff",
+            "--cached",
+            "--name-status",
+            "-z",
+            "--diff-filter=ACMRTUXB",
+            "-M",
+        ],
+    ):
+        add(changed_path.relative, changed_path.head_relative)
+
+    for relative in run_git_paths(
+        root,
+        ["ls-files", "-z", "--others", "--exclude-standard"],
+    ):
+        add(relative)
+
     return ordered
 
 
-def run_git_lines(root: Path, args: list[str]) -> list[str]:
+def run_git_paths(root: Path, args: list[str]) -> list[str]:
     try:
         result = subprocess.run(
             ["git", "-C", str(root), *args],
             check=False,
             capture_output=True,
-            text=True,
-            encoding="utf-8",
         )
     except FileNotFoundError as error:
         raise UniEditError("git executable not found", code="git_not_found") from error
 
     if result.returncode != 0:
-        detail = result.stderr.strip() or "git command failed"
+        detail = result.stderr.decode("utf-8", errors="replace").strip() or "git command failed"
         raise UniEditError(detail, code="git_failed")
-    return [line.strip() for line in result.stdout.splitlines() if line.strip()]
+    return [os.fsdecode(item) for item in result.stdout.split(b"\0") if item]
+
+
+def run_git_name_status(root: Path, args: list[str]) -> list[GitChangedPath]:
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(root), *args],
+            check=False,
+            capture_output=True,
+        )
+    except FileNotFoundError as error:
+        raise UniEditError("git executable not found", code="git_not_found") from error
+
+    if result.returncode != 0:
+        detail = result.stderr.decode("utf-8", errors="replace").strip() or "git command failed"
+        raise UniEditError(detail, code="git_failed")
+
+    fields = [field for field in result.stdout.split(b"\0") if field]
+    changed: list[GitChangedPath] = []
+    index = 0
+    while index < len(fields):
+        status_field = fields[index]
+        index += 1
+        if b"\t" in status_field:
+            status, first_path = status_field.split(b"\t", 1)
+        else:
+            status = status_field
+            if index >= len(fields):
+                raise UniEditError("malformed NUL-delimited Git status", code="git_failed")
+            first_path = fields[index]
+            index += 1
+
+        if status[:1] in {b"R", b"C"}:
+            if index >= len(fields):
+                raise UniEditError("malformed Git rename/copy status", code="git_failed")
+            current_path = fields[index]
+            index += 1
+            changed.append(
+                GitChangedPath(
+                    relative=os.fsdecode(current_path),
+                    head_relative=os.fsdecode(first_path),
+                )
+            )
+        else:
+            changed.append(GitChangedPath(relative=os.fsdecode(first_path)))
+    return changed
+
+
+def read_git_baseline(
+    root: Path,
+    relative: str,
+    *,
+    head_relative: str | None = None,
+) -> tuple[str, str, bytes] | None:
+    head_path = head_relative or relative
+    for source, object_path, object_name in (
+        ("HEAD", head_path, f"HEAD:{head_path}"),
+        ("index", relative, f":{relative}"),
+    ):
+        try:
+            exists = subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    str(root),
+                    "cat-file",
+                    "-e",
+                    object_name,
+                ],
+                check=False,
+                capture_output=True,
+            )
+        except FileNotFoundError as error:
+            raise UniEditError("git executable not found", code="git_not_found") from error
+        if exists.returncode != 0:
+            continue
+
+        result = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(root),
+                "cat-file",
+                "--filters",
+                f"--path={relative}",
+                object_name,
+            ],
+            check=False,
+            capture_output=True,
+        )
+        if result.returncode != 0:
+            detail = (
+                result.stderr.decode("utf-8", errors="replace").strip()
+                or f"cannot materialize Git baseline for {display_path(relative)}"
+            )
+            raise UniEditError(detail, code="git_failed")
+        return source, object_path, result.stdout
+    return None
+
+
+def display_path(value: str | os.PathLike[str]) -> str:
+    return os.fsencode(value).decode("utf-8", errors="backslashreplace")
 
 
 def sha256_hex(raw: bytes) -> str:

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -31,6 +32,7 @@ class CliEntryTests(unittest.TestCase):
             payload = json.loads(result.stdout)
             self.assertEqual(payload["encoding"], "ascii")
             self.assertEqual(payload["newline"], "lf")
+            self.assertEqual(payload["trailing_newline"], "lf")
             self.assertIn("sha256", payload)
 
     def test_cli_read_plain_stdout(self) -> None:
@@ -132,6 +134,42 @@ class CliEntryTests(unittest.TestCase):
         payload = json.loads(result.stderr)
         self.assertFalse(payload["ok"])
         self.assertEqual(payload["error"], "invalid_arguments")
+
+    def test_cli_all_files_requires_changed(self) -> None:
+        result = self.run_cli("verify", "--all-files", "--json")
+
+        self.assertEqual(result.returncode, 1)
+        payload = json.loads(result.stderr)
+        self.assertEqual(payload["error"], "invalid_arguments")
+        self.assertEqual(payload["message"], "--all-files requires --changed")
+
+    @unittest.skipUnless(shutil.which("git"), "git executable is required")
+    def test_cli_verify_changed_all_files_includes_unmanaged_path(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            subprocess.run(
+                ["git", "init"],
+                cwd=root,
+                check=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            (root / "sample.txt").write_text("hello\n", encoding="utf-8")
+
+            result = self.run_cli(
+                "verify",
+                "--changed",
+                "--all-files",
+                "--json",
+                cwd=root,
+            )
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            payload = json.loads(result.stdout)
+            self.assertTrue(payload["all_files"])
+            self.assertEqual(payload["changed_count"], 1)
+            self.assertEqual(payload["count"], 1)
+            self.assertEqual(payload["skipped_unmanaged"], 0)
 
     def test_cli_apply_from_spec(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

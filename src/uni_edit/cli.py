@@ -96,8 +96,17 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "verify":
             if args.changed:
                 start_path = Path(args.file) if args.file else Path.cwd()
-                result = verify_changed(start_path, config_path=_path_or_none(args.config))
+                result = verify_changed(
+                    start_path,
+                    config_path=_path_or_none(args.config),
+                    all_files=args.all_files,
+                )
             else:
+                if args.all_files:
+                    raise UniEditError(
+                        "--all-files requires --changed",
+                        code="invalid_arguments",
+                    )
                 if not args.file:
                     raise UniEditError("verify requires FILE unless --changed is used", code="invalid_arguments")
                 result = verify_file(Path(args.file), config_path=_path_or_none(args.config))
@@ -172,6 +181,11 @@ def build_parser() -> argparse.ArgumentParser:
     verify_parser = subparsers.add_parser("verify", help="Verify file profile against configured expectations")
     verify_parser.add_argument("file", nargs="?")
     verify_parser.add_argument("--changed", action="store_true", help="Verify changed Git files")
+    verify_parser.add_argument(
+        "--all-files",
+        action="store_true",
+        help="With --changed, include unmanaged files (default: managed files only)",
+    )
     verify_parser.add_argument("--config")
     verify_parser.add_argument("--json", action="store_true")
 
@@ -205,6 +219,7 @@ def render_profile(payload: dict[str, object]) -> str:
             f"bom: {payload['bom']}",
             f"newline: {payload['newline']}",
             f"dominant_newline: {payload['dominant_newline']}",
+            f"trailing_newline: {payload['trailing_newline']}",
             f"mixed_newlines: {payload['mixed_newlines']}",
             f"newline_counts: crlf={counts['crlf']} lf={counts['lf']} cr={counts['cr']}",
             f"config_path: {payload['config_path']}",
@@ -254,7 +269,11 @@ def render_verify_result(payload: dict[str, object]) -> str:
     lines = [f"ok: {payload['ok']}"]
     if "files" in payload:
         lines.append(f"root: {payload['root']}")
+        lines.append(f"changed_count: {payload['changed_count']}")
         lines.append(f"count: {payload['count']}")
+        lines.append(f"skipped_unmanaged: {payload['skipped_unmanaged']}")
+        lines.append(f"baseline_count: {payload['baseline_count']}")
+        lines.append(f"all_files: {payload['all_files']}")
         for item in payload["files"]:
             label = item.get("relative_path", item.get("path", "<unknown>"))
             lines.append(f"file: {label} ok={item['ok']}")
