@@ -26,22 +26,31 @@ It exists to stop this failure mode:
 
 ## Quick start
 
-Run locally from the repository:
+The normal agent path is two calls: one focused read, then one verified write.
+Use the `revision` returned by the read as `expect_hash`:
+
+```bash
+./uni-edit read path/to/file --lines 10-20 --agent
+./uni-edit apply - --agent <<'EOF'
+{"file":"path/to/file","expect_hash":"REVISION_FROM_READ","edits":[...]}
+EOF
+```
+
+`--agent` emits compact one-line JSON. Use detailed diagnostics only when a
+risk flag, error, or audit requires them:
 
 ```bash
 ./uni-edit inspect path/to/file --json
-./uni-edit read path/to/file --json
-./uni-edit replace path/to/file --old-file /tmp/old.txt --new-file /tmp/new.txt --expect-hash SHA256 --json
 ./uni-edit verify path/to/file --json
 ./uni-edit verify --changed --json
-./uni-edit verify --changed --all-files --json
+./uni-edit verify --changed --agent
 ```
 
 Or install it as a CLI:
 
 ```bash
 python3 -m pip install -e .
-uni-edit inspect path/to/file --json
+uni-edit read path/to/file --lines 1-20 --agent
 ```
 
 ## Commands
@@ -59,11 +68,15 @@ Returns the current file profile:
 
 ### `read`
 
-Returns a UTF-8 text view of the file. With `--json`, includes the file profile and hash.
+Returns a UTF-8 text view of the file. `--agent` returns only `revision`,
+material `risks`, and either selected `lines` or full `text`; unlike detailed
+`--json`, a focused read does not duplicate selected content.
 
 ### `replace`
 
-Safely replaces one text fragment. By default it fails if the target matches more than once.
+Safely replaces one text fragment. By default it fails if the target matches
+more than once. Every presentation mode performs candidate validation and
+post-write verification; `--agent` returns a compact verified result.
 
 ### `apply`
 
@@ -72,7 +85,7 @@ Applies a structured JSON edit spec. Supported edit types are `replace`, `insert
 Read spec from a file path or stdin (`apply -`):
 
 ```bash
-uni-edit apply - --json <<'EOF'
+uni-edit apply - --agent <<'EOF'
 {"file":"path/to/file","expect_hash":"sha256-here","edits":[...]}
 EOF
 ```
@@ -106,6 +119,8 @@ checks managed changed/untracked files by default, and compares each file with
 its checkout-filtered HEAD profile (or the index for a new staged path). It
 reports encoding, BOM, newline-profile, trailing-newline, or text-classification
 changes. `--all-files` also diagnoses changed paths marked `managed = false`.
+`verify --changed --agent` keeps the summary and failures but omits successful
+per-file profiles.
 
 ## Configuration
 

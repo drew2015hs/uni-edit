@@ -82,7 +82,7 @@ ADR-0010 pauses feature expansion until two audited stages are complete. The iss
 
 ### Stage 2: low-noise product workflow
 
-- [ ] S2.1 two-call read/write workflow and compact agent output
+- [x] S2.1 two-call read/write workflow and compact agent output
 - [ ] S2.2 minimal SessionStart policy with on-demand detailed skill
 - [ ] S2.3 `init --scan`, `doctor`, `config check`, and `explain`
 - [ ] S2.4 UTF-8 semantic diff/preview and explicit-risk default scope

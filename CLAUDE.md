@@ -2,27 +2,26 @@
 
 This repository uses `uni-edit` to preserve encoding, BOM, and line endings.
 
-## Before editing
+## Editing workflow
 
-Run `./uni-edit inspect FILE --json`, then read only the context needed to prove the edit:
-
-```bash
-./uni-edit read FILE --lines START-END --json
-```
-
-Use full `./uni-edit read FILE --json` only when file-level context is needed or the anchor may not be unique.
-
-## For writing
-
-Use:
+Use one focused read:
 
 ```bash
-./uni-edit replace ...
-./uni-edit apply ...
-./uni-edit verify FILE --json
+./uni-edit read FILE --lines START-END --agent
 ```
 
-Every write must include the `sha256` from the most recent `read` as `--expect-hash` or `expect_hash`.
+Then make one verified write with the returned `revision`:
+
+```bash
+./uni-edit replace ... --expect-hash REVISION --agent
+./uni-edit apply - --agent
+```
+
+Use full `read FILE --agent` only when file-level context is needed or the
+anchor may not be unique. Every write must include the `revision` from the most
+recent read as `--expect-hash` or `expect_hash`. `ok: true` means built-in
+verification passed; use explicit `inspect --json` or `verify --json` only for
+diagnostics and audits.
 
 Do not directly edit managed text files with native write tools or editor saves.
 

@@ -4,25 +4,27 @@ This repository exists to prevent AI tools from corrupting file bytes while edit
 
 ## Required workflow
 
-Before editing a text file:
+Use two calls for a normal edit:
 
-1. Run `./uni-edit inspect FILE --json`.
-2. Read the smallest UTF-8 view that proves the edit:
-   - use `./uni-edit read FILE --lines START-END --json` when the target line or range is known;
+1. Read the smallest UTF-8 view that proves the edit:
+   - use `./uni-edit read FILE --lines START-END --agent` when the target line or range is known;
    - use `rg -n` to find candidate anchors, then `read --lines` to copy exact anchor text;
-   - use full `./uni-edit read FILE --json` only when file-level context is required.
-3. Prepare the edit as `replace` or `apply` with `--expect-hash` / `expect_hash` from the most recent `read`.
-4. Run `./uni-edit verify FILE --json` after the write.
+   - use full `./uni-edit read FILE --agent` only when file-level context is required.
+2. Run `replace` or `apply` with `--expect-hash` / `expect_hash` set to the
+   `revision` from that read and add `--agent`. A result with `ok: true` has
+   already passed candidate validation and post-write verification.
 
-Keep each file to one inspect, one focused read, one write, and one verify when possible. Re-read after a write before editing the same file again.
+Use explicit `inspect --json` and `verify --json` for diagnostics, audits, or a
+reported risk/error, not as routine calls. Re-read after a write before editing
+the same file again.
 
 ## When to full-read
 
-Use full `read FILE --json` or several `read --lines` windows when:
+Use full `read FILE --agent` or several `read --lines` windows when:
 
 - anchor text may not be unique;
 - the edit depends on function, class, tag, or section boundaries;
-- `inspect` reports ambiguous encoding, mixed newlines, or another profile issue;
+- a focused read reports encoding, BOM, newline, ambiguity, or another risk;
 - a previous edit changed line numbers before the target area;
 - the task is a broad refactor instead of a local replacement.
 
@@ -48,13 +50,13 @@ Single replacement:
   --old-file /tmp/old.txt \
   --new-file /tmp/new.txt \
   --expect-hash SHA256 \
-  --json
+  --agent
 ```
 
 Structured edits:
 
 ```bash
-./uni-edit apply /tmp/edit-spec.json --json
+./uni-edit apply /tmp/edit-spec.json --agent
 ```
 
 ## Backup note

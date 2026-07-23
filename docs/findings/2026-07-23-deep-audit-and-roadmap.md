@@ -52,11 +52,11 @@ Statuses are `open`, `in_progress`, `done`, or `accepted`. Priorities are P0 (tr
 | A11 | P0 | done | Expected hash is checked at command load but not immediately before `os.replace`, leaving a TOCTOU window. | Final snapshot comparison detects concurrent edits through the last userspace check before replacement. |
 | A12 | P0 | done | Binary/control-like files can be written through the core even when `text_like=false`. | Existing and candidate content with unsafe C0/DEL controls is rejected before writing. |
 | A13 | P1 | done | `verify --changed` uses newline-delimited Git text output; quoted/non-ASCII filenames can be skipped. | Git collection uses `-z`, filesystem decoding, and output-safe path rendering. |
-| A14 | P1 | in_progress | Managed-only changed-file scope and `--all-files` diagnostics are implemented; successful JSON still emits full profiles. | Compact success output plus a summary remains in S2.1. |
+| A14 | P1 | done | Managed-only changed-file scope and `--all-files` diagnostics are implemented; successful JSON still emits full profiles. | `verify --changed --agent` emits a compact summary and failures only; detailed JSON remains available for diagnosis. |
 | A15 | P1 | accepted | Atomic replacement preserves mode only; inode identity, hardlinks, xattrs, ACLs, flags, and ownership semantics are not fully preserved. | ADR-0014 narrows the guarantee: mode, owner/group, and available xattrs are preserved; hardlinks/flags are rejected; inode, timestamps, ACLs, and unavailable xattr APIs remain outside the guarantee. |
 | A16 | P1 | open | Full skill injection costs roughly 3k model tokens at startup/clear/compact and is duplicated by plugin skill discovery. | Minimal always-on context; detailed skill loads on demand. |
-| A17 | P1 | open | Required `inspect -> read -> write -> verify` repeats profile loading and verification already embedded in JSON writes. | Normal local edit uses two calls: focused read and verified write. |
-| A18 | P1 | open | `read --lines --json` duplicates content in `text` and `lines[].text`; write responses echo full profile and matched text. | Agent format returns only revision, risk flags, selected lines, and compact result. |
+| A17 | P1 | done | Required `inspect -> read -> write -> verify` repeats profile loading and verification already embedded in JSON writes. | Normal local edit is a focused `read --agent` followed by a verified `replace`/`apply --agent`; inspect and verify are diagnostic. |
+| A18 | P1 | done | `read --lines --json` duplicates content in `text` and `lines[].text`; write responses echo full profile and matched text. | Agent format returns only revision, risk flags, selected lines, and a compact verified result; detailed JSON remains backward compatible. |
 | A19 | P1 | open | Hook implementation starts multiple Bash/Python/CLI processes per tool call. | One hook process performs parsing, policy resolution, and decision. |
 | A20 | P1 | open | Missing `--old-file` and some filesystem failures escape as Python tracebacks instead of structured errors. | All expected CLI failures return stable error JSON and nonzero status. |
 | A21 | P1 | open | ASCII files under `encoding=auto` are decoded as ASCII and cannot accept new Unicode text. | Doctor/explain gives a clear policy action; optional explicit encoding upgrade is safe and deliberate. |
@@ -96,8 +96,8 @@ Stage 1 fixes correctness and safety semantics before adding new surfaces.
 
 ### S1.3 Baseline-aware verification
 
-Status: done on 2026-07-23 under ADR-0013. A14 remains `in_progress` only
-for the compact-output half assigned to S2.1.
+Status: done on 2026-07-23 under ADR-0013. Its compact-output follow-up A14
+was completed by S2.1 under ADR-0016.
 
 - compare changed managed files with the Git index/HEAD byte profile;
 - use NUL-delimited Git paths;
@@ -141,6 +141,9 @@ shell behavior.
 Stage 2 makes the safe path cheaper than bypassing it.
 
 ### S2.1 Two-call agent workflow
+
+Status: done on 2026-07-23 under ADR-0016. Detailed JSON remains compatible;
+the compact format is an explicit agent-oriented presentation.
 
 - focused `read` returns revision plus risk flags;
 - `replace`/`apply` verify by default regardless of presentation format;

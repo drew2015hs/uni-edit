@@ -59,6 +59,54 @@ class CliEntryTests(unittest.TestCase):
             self.assertEqual(payload["text"], "alpha\n")
             self.assertEqual(payload["encoding"], "ascii")
 
+    def test_cli_agent_read_is_compact_and_does_not_duplicate_selected_text(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            path = root / "sample.txt"
+            path.write_bytes("你好\r\n第二行\r\n".encode("gbk"))
+
+            result = self.run_cli("read", str(path), "--lines", "1-1", "--agent")
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            payload = json.loads(result.stdout)
+            self.assertEqual(set(payload), {"revision", "risks", "lines"})
+            self.assertEqual(payload["lines"], [{"number": 1, "text": "你好\r\n"}])
+            self.assertIn("encoding:gbk", payload["risks"])
+            self.assertIn("newline:crlf", payload["risks"])
+            self.assertNotIn("text", payload)
+            self.assertEqual(result.stdout.count("\n"), 1)
+
+    def test_cli_agent_two_call_edit_is_verified_and_under_budget(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            path = root / "sample.txt"
+            path.write_text("before\n", encoding="utf-8")
+
+            read_result = self.run_cli("read", str(path), "--lines", "1", "--agent")
+            revision = json.loads(read_result.stdout)["revision"]
+            write_result = self.run_cli(
+                "replace",
+                str(path),
+                "--old",
+                "before\n",
+                "--new",
+                "after\n",
+                "--expect-hash",
+                revision,
+                "--agent",
+            )
+
+            self.assertEqual(read_result.returncode, 0, read_result.stderr)
+            self.assertEqual(write_result.returncode, 0, write_result.stderr)
+            payload = json.loads(write_result.stdout)
+            self.assertEqual(set(payload), {"ok", "changed", "revision", "matches"})
+            self.assertTrue(payload["ok"])
+            self.assertTrue(payload["changed"])
+            self.assertEqual(payload["matches"], 1)
+            self.assertEqual(path.read_text(encoding="utf-8"), "after\n")
+            total_bytes = len(read_result.stdout.encode()) + len(write_result.stdout.encode())
+            self.assertLess(total_bytes, 1000)
+
     def test_cli_replace_json_success(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
@@ -84,6 +132,29 @@ class CliEntryTests(unittest.TestCase):
             payload = json.loads(result.stdout)
             self.assertTrue(payload["changed"])
             self.assertEqual(path.read_text(encoding="utf-8"), "after\n")
+
+    def test_cli_plain_write_verifies_by_default(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            path = root / "sample.txt"
+            path.write_text("before\n", encoding="utf-8")
+            revision = json.loads(
+                self.run_cli("read", str(path), "--lines", "1", "--agent").stdout
+            )["revision"]
+
+            result = self.run_cli(
+                "replace",
+                str(path),
+                "--old",
+                "before\n",
+                "--new",
+                "after\n",
+                "--expect-hash",
+                revision,
+            )
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("verified.ok: True", result.stdout)
 
     def test_cli_replace_ambiguous_match_emits_error_json(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -135,6 +206,14 @@ class CliEntryTests(unittest.TestCase):
         self.assertFalse(payload["ok"])
         self.assertEqual(payload["error"], "invalid_arguments")
 
+    def test_cli_agent_error_is_compact_json(self) -> None:
+        result = self.run_cli("verify", "--agent")
+
+        self.assertEqual(result.returncode, 1)
+        payload = json.loads(result.stderr)
+        self.assertEqual(payload["error"], "invalid_arguments")
+        self.assertEqual(result.stderr.count("\n"), 1)
+
     def test_cli_all_files_requires_changed(self) -> None:
         result = self.run_cli("verify", "--all-files", "--json")
 
@@ -170,6 +249,32 @@ class CliEntryTests(unittest.TestCase):
             self.assertEqual(payload["changed_count"], 1)
             self.assertEqual(payload["count"], 1)
             self.assertEqual(payload["skipped_unmanaged"], 0)
+
+    @unittest.skipUnless(shutil.which("git"), "git executable is required")
+    def test_cli_agent_verify_changed_emits_summary_without_profiles(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            subprocess.run(
+                ["git", "init"],
+                cwd=root,
+                check=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            (root / ".uni-edit.toml").write_text(
+                '[defaults]\nencoding = "utf-8"\nnewline = "lf"\nmanaged = true\n',
+                encoding="utf-8",
+            )
+            (root / "sample.txt").write_text("hello\n", encoding="utf-8")
+
+            result = self.run_cli("verify", "--changed", "--agent", cwd=root)
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            payload = json.loads(result.stdout)
+            self.assertEqual(payload["summary"]["changed"], 2)
+            self.assertEqual(payload["summary"]["checked"], 2)
+            self.assertEqual(payload["failures"], [])
+            self.assertNotIn("profile", result.stdout)
 
     def test_cli_apply_from_spec(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

@@ -28,19 +28,32 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "policy":
             result = path_policy(Path(args.file), config_path=_path_or_none(args.config))
-            emit(result, args.json, render_path_policy)
+            emit(
+                result,
+                args.json,
+                render_path_policy,
+                as_agent=args.agent,
+                agent_payload=agent_policy_result(result),
+            )
             return 1 if result["state"] == "policy_error" else 0
 
         if args.command == "inspect":
             profile = inspect_file(Path(args.file), config_path=_path_or_none(args.config))
             if args.field:
                 value = profile_field_value(profile, args.field)
-                if args.json:
-                    print(json.dumps({args.field: value}, ensure_ascii=False, indent=2))
+                if args.json or args.agent:
+                    print_json({args.field: value}, compact=args.agent)
                 else:
                     print(value)
                 return 0
-            emit(profile.to_dict(), args.json, render_profile)
+            profile_data = profile.to_dict()
+            emit(
+                profile_data,
+                args.json,
+                render_profile,
+                as_agent=args.agent,
+                agent_payload=agent_profile_result(profile_data),
+            )
             return 0
 
         if args.command == "read":
@@ -53,8 +66,10 @@ def main(argv: list[str] | None = None) -> int:
                 line_start=line_start,
                 line_end=line_end,
             )
-            if args.json:
-                print(json.dumps(result, ensure_ascii=False, indent=2))
+            if args.agent:
+                print_json(agent_read_result(result), compact=True)
+            elif args.json:
+                print_json(result)
             elif line_start is not None and line_end is not None:
                 sys.stdout.write(format_numbered_lines(result["lines"]))  # type: ignore[arg-type]
             else:
@@ -70,9 +85,15 @@ def main(argv: list[str] | None = None) -> int:
                 expect_hash=args.expect_hash,
                 config_path=_path_or_none(args.config),
                 require_hash=args.require_hash,
-                auto_verify=args.json,
+                auto_verify=True,
             )
-            emit(result, args.json, render_write_result)
+            emit(
+                result,
+                args.json,
+                render_write_result,
+                as_agent=args.agent,
+                agent_payload=agent_write_result(result),
+            )
             return write_result_exit_code(result)
 
         if args.command == "apply":
@@ -81,16 +102,22 @@ def main(argv: list[str] | None = None) -> int:
                     sys.stdin.read(),
                     config_path=_path_or_none(args.config),
                     require_hash=args.require_hash,
-                    auto_verify=args.json,
+                    auto_verify=True,
                 )
             else:
                 result = apply_spec(
                     Path(args.spec),
                     config_path=_path_or_none(args.config),
                     require_hash=args.require_hash,
-                    auto_verify=args.json,
+                    auto_verify=True,
                 )
-            emit(result, args.json, render_write_result)
+            emit(
+                result,
+                args.json,
+                render_write_result,
+                as_agent=args.agent,
+                agent_payload=agent_write_result(result),
+            )
             return write_result_exit_code(result)
 
         if args.command == "verify":
@@ -110,12 +137,20 @@ def main(argv: list[str] | None = None) -> int:
                 if not args.file:
                     raise UniEditError("verify requires FILE unless --changed is used", code="invalid_arguments")
                 result = verify_file(Path(args.file), config_path=_path_or_none(args.config))
-            emit(result, args.json, render_verify_result)
+            emit(
+                result,
+                args.json,
+                render_verify_result,
+                as_agent=args.agent,
+                agent_payload=agent_verify_result(result),
+            )
             return 0 if result["ok"] else 1
     except UniEditError as error:
         payload = {"ok": False, "error": error.code, "message": str(error)}
-        if getattr(args, "json", False):
-            print(json.dumps(payload, ensure_ascii=False, indent=2), file=sys.stderr)
+        if getattr(args, "agent", False):
+            print_json(payload, compact=True, file=sys.stderr)
+        elif getattr(args, "json", False):
+            print_json(payload, file=sys.stderr)
         else:
             print(f"{error.code}: {error}", file=sys.stderr)
         return 1
@@ -134,19 +169,19 @@ def build_parser() -> argparse.ArgumentParser:
     )
     policy_parser.add_argument("file")
     policy_parser.add_argument("--config")
-    policy_parser.add_argument("--json", action="store_true")
+    add_output_arguments(policy_parser)
 
     inspect_parser = subparsers.add_parser("inspect", help="Inspect file encoding and newline profile")
     inspect_parser.add_argument("file")
     inspect_parser.add_argument("--config")
     inspect_parser.add_argument("--field", help="Emit a single profile field (e.g. sha256)")
-    inspect_parser.add_argument("--json", action="store_true")
+    add_output_arguments(inspect_parser)
 
     read_parser = subparsers.add_parser("read", help="Read a file as UTF-8 text")
     read_parser.add_argument("file")
     read_parser.add_argument("--config")
     read_parser.add_argument("--lines", help="1-based line range, e.g. 10-20 or 10")
-    read_parser.add_argument("--json", action="store_true")
+    add_output_arguments(read_parser)
 
     replace_parser = subparsers.add_parser("replace", help="Replace one text fragment safely")
     replace_parser.add_argument("file")
@@ -164,7 +199,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     replace_parser.set_defaults(require_hash=True)
     replace_parser.add_argument("--config")
-    replace_parser.add_argument("--json", action="store_true")
+    add_output_arguments(replace_parser)
 
     apply_parser = subparsers.add_parser("apply", help="Apply a JSON edit spec")
     apply_parser.add_argument("spec")
@@ -176,7 +211,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     apply_parser.set_defaults(require_hash=True)
     apply_parser.add_argument("--config")
-    apply_parser.add_argument("--json", action="store_true")
+    add_output_arguments(apply_parser)
 
     verify_parser = subparsers.add_parser("verify", help="Verify file profile against configured expectations")
     verify_parser.add_argument("file", nargs="?")
@@ -187,7 +222,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="With --changed, include unmanaged files (default: managed files only)",
     )
     verify_parser.add_argument("--config")
-    verify_parser.add_argument("--json", action="store_true")
+    add_output_arguments(verify_parser)
 
     return parser
 
@@ -202,11 +237,156 @@ def load_text_arg(direct_value: str | None, file_value: str | None) -> str:
     return direct_value
 
 
-def emit(payload: dict[str, object], as_json: bool, renderer) -> None:
+def add_output_arguments(parser: argparse.ArgumentParser) -> None:
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--json", action="store_true", help="Emit detailed JSON")
+    group.add_argument(
+        "--agent",
+        action="store_true",
+        help="Emit compact one-line JSON for agent workflows",
+    )
+
+
+def print_json(
+    payload: dict[str, object],
+    *,
+    compact: bool = False,
+    file=None,
+) -> None:
+    if compact:
+        rendered = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    else:
+        rendered = json.dumps(payload, ensure_ascii=False, indent=2)
+    print(rendered, file=file)
+
+
+def emit(
+    payload: dict[str, object],
+    as_json: bool,
+    renderer,
+    *,
+    as_agent: bool = False,
+    agent_payload: dict[str, object] | None = None,
+) -> None:
+    if as_agent:
+        print_json(agent_payload if agent_payload is not None else payload, compact=True)
+        return
     if as_json:
-        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        print_json(payload)
         return
     print(renderer(payload))
+
+
+def agent_risk_flags(profile: dict[str, object]) -> list[str]:
+    risks: list[str] = []
+    encoding = str(profile.get("encoding", "unknown"))
+    if encoding != "utf-8":
+        risks.append(f"encoding:{encoding}")
+    bom = str(profile.get("bom", "none"))
+    if bom != "none":
+        risks.append(f"bom:{bom}")
+    newline = str(profile.get("newline", "none"))
+    if newline == "mixed":
+        risks.append("mixed_newlines")
+    else:
+        dominant = str(profile.get("dominant_newline", newline))
+        if dominant not in {"lf", "none"}:
+            risks.append(f"newline:{dominant}")
+    size = profile.get("size")
+    if profile.get("trailing_newline") == "none" and isinstance(size, int) and size > 0:
+        risks.append("no_trailing_newline")
+    if profile.get("ambiguous_encoding") is True:
+        risks.append("ambiguous_encoding")
+    if profile.get("text_like") is False:
+        risks.append("binary_like")
+    if profile.get("managed") is False:
+        risks.append("unmanaged")
+    return risks
+
+
+def agent_profile_result(payload: dict[str, object]) -> dict[str, object]:
+    return {
+        "revision": payload["sha256"],
+        "size": payload["size"],
+        "risks": agent_risk_flags(payload),
+    }
+
+
+def agent_policy_result(payload: dict[str, object]) -> dict[str, object]:
+    result = {
+        "state": payload["state"],
+        "root": payload.get("root_dir"),
+        "relative_path": payload.get("relative_path"),
+        "rule": payload.get("matched_rule"),
+    }
+    if payload.get("error"):
+        result["error"] = payload["error"]
+        result["reason"] = payload.get("reason")
+    return result
+
+
+def agent_read_result(payload: dict[str, object]) -> dict[str, object]:
+    result = {
+        "revision": payload["sha256"],
+        "risks": agent_risk_flags(payload),
+    }
+    if "lines" in payload:
+        result["lines"] = payload["lines"]
+    else:
+        result["text"] = payload["text"]
+    return result
+
+
+def agent_write_result(payload: dict[str, object]) -> dict[str, object]:
+    verified = payload.get("verified")
+    ok = isinstance(verified, dict) and verified.get("ok") is True
+    result = {
+        "ok": ok,
+        "changed": payload["changed"],
+        "revision": payload["after_sha256"],
+        "matches": payload["match_count"],
+    }
+    if isinstance(verified, dict) and verified.get("issues"):
+        result["issues"] = verified["issues"]
+    return result
+
+
+def agent_verify_result(payload: dict[str, object]) -> dict[str, object]:
+    if "files" not in payload:
+        profile = payload.get("profile")
+        revision = profile.get("sha256") if isinstance(profile, dict) else None
+        return {
+            "ok": payload["ok"],
+            "revision": revision,
+            "issues": payload.get("issues", []),
+        }
+
+    failures: list[dict[str, object]] = []
+    files = payload.get("files")
+    if not isinstance(files, list):
+        files = []
+    for item in files:
+        if not isinstance(item, dict):
+            continue
+        if item.get("ok") is True:
+            continue
+        failure = {
+            "path": item.get("relative_path", item.get("path")),
+            "issues": item.get("issues", []),
+        }
+        if item.get("error"):
+            failure["error"] = item["error"]
+        failures.append(failure)
+    return {
+        "ok": payload["ok"],
+        "summary": {
+            "changed": payload["changed_count"],
+            "checked": payload["count"],
+            "skipped": payload["skipped_unmanaged"],
+            "baselines": payload["baseline_count"],
+        },
+        "failures": failures,
+    }
 
 
 def render_profile(payload: dict[str, object]) -> str:

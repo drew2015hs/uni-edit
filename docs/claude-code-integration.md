@@ -29,7 +29,7 @@ Claude Code 与 uni-edit 各自有写前约束，目的不同，**不能互相�
 |------|--------|---------------|
 | CC `read-before-write` | 会话里未用 Read 读过、或磁盘已变，仍用 Edit/Write | `readFileState` LRU，仅在 **Edit/Write** 工具内 |
 | Edit 的 `old_string` | 替换片段是否与磁盘内容精确匹配 | Edit 工具内，在 read 检查之后 |
-| uni-edit 工作流 | 编码/BOM/换行被整文件保存破坏 | `inspect` → `read` → `replace`/`apply` + `expect_hash` |
+| uni-edit 工作流 | 编码/BOM/换行被整文件保存破坏 | `read --agent` → `replace`/`apply --agent` + `expect_hash`；写入内置 verify |
 
 ### Claude Code 源码要点
 
@@ -88,12 +88,12 @@ flowchart TB
 
     subgraph ue_path [路径 B — uni-edit CLI / MCP]
         direction TB
-        I[inspect] --> RD[read 得 sha256 + 文本]
-        RD --> P[replace / apply
+        RD[read --agent
+得 revision + 文本] --> P[replace / apply --agent
 带 expect_hash]
-        P --> D2[(磁盘文件)]
-        V[verify] --> D2
-        Note2[检查: hash + old 文本
+        P --> V[写前预检 + 写后 verify]
+        V --> D2[(磁盘文件)]
+        Note2[检查: revision + anchor
 写回: 保留原字节画像]
     end
 
@@ -297,7 +297,7 @@ sequenceDiagram
   "hookSpecificOutput": {
     "hookEventName": "PreToolUse",
     "permissionDecision": "deny",
-    "permissionDecisionReason": "Managed file: use ./uni-edit replace/apply instead of Edit/Write. Run inspect + read first."
+    "permissionDecisionReason": "Managed file: use uni-edit. Read the smallest view with --agent, then write with its revision as expect_hash."
   }
 }
 ```
@@ -533,7 +533,7 @@ flowchart TB
 | 13 | Phase 2 时机 | **先安装 plugin、收集反馈、修完 Phase 1 问题后再做 MCP**（见 ADR-0002） |
 | 7 | 平台范围 | **仅 Claude Code**（Cursor 暂不纳入） |
 | 8 | readFileState | **故意绕过**；Read proof = anchor text + `expect_hash` |
-| 9 | deny 消息 | **完整四步工作流** |
+| 9 | deny 消息 | **两步工作流**：聚焦 read + 内置验证的 write；诊断时才 inspect/verify |
 | 10 | Bash 黑名单 | **标准集**（重定向、复制/移动/截断、脚本写入、嵌套 shell 与替换表达式等） |
 | 11 | 多重匹配消歧 | **上下文优先** + `occurrence` 退路，不新增行号 |
 | 12 | 消歧文档落点 | **skill + deny 双写** |
@@ -581,7 +581,7 @@ consumer-repo-b 实测：编码保护有效，但 agent 效率与 PostToolUse �
 | 问题 | 修复 |
 |------|------|
 | `./uni-edit` 在消费仓库不存在，agent 全盘搜索 CLI | `skills/using-uni-edit/SKILL.md` 明确 CLI 解析顺序：`$CLAUDE_PLUGIN_ROOT/uni-edit` → PATH；禁止搜盘与硬编码路径 |
-| 单行注释任务触发 ~10 次 Bash | skill 要求标准四步流（inspect/read/replace/verify），避免多余步骤 |
+| 单行注释任务触发 ~10 次 Bash | 当时收敛为四步流；ADR-0016 后进一步收敛为聚焦 read + 内置验证 write 两步 |
 | 每次只读 Bash 后 PostToolUse 重复注入 ambiguous-encoding 警告 | `post-tool-verify` 仅在写操作 Bash 后跑 `verify --changed`；同会话同类警告去重 |
 | 对 GBK 文件跑 `git diff` 误导 | skill 禁止对 legacy 编码文件用 `git diff` 确认；用 `uni-edit read` |
 | 输出冗长 | skill 增加简短完成模板（文件 / 改动 / 编码） |
@@ -655,7 +655,7 @@ claude plugin list   # 确认 uni-edit@uni-edit-dev enabled
 
 ### Q: PreToolUse deny Edit 后，是否绕过了 CC 的 read-before-write？
 
-是，agent 改走 Bash/uni-edit 时不经过 `readFileState`。这是**刻意的**：受管文件不应走 Edit/Write。读写在 uni-edit 侧用 `inspect` + `read` + `expect_hash` 完成。
+是，agent 改走 Bash/uni-edit 时不经过 `readFileState`。这是**刻意的**：受管文件不应走 Edit/Write。uni-edit 用聚焦 `read --agent` 返回的 revision 作为 `expect_hash`，并在写入命令中完成验证。
 
 ### Q: 只提供 old_string 够不够？
 
