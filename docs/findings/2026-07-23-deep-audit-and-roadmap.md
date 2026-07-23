@@ -42,8 +42,8 @@ Statuses are `open`, `in_progress`, `done`, or `accepted`. Priorities are P0 (tr
 | A01 | P0 | done | `verify` validates only the current file and explicit rule. Under `auto/preserve`, direct GBK-to-UTF-8 conversion can pass before and after. | Checkout-filtered HEAD/index baselines detect encoding, BOM, newline, trailing-newline, and text-classification changes. |
 | A02 | P0 | done | Managed-file detection depends on successful `inspect`; a corrupt/undecodable file becomes unmanaged. | Path policy works without decoding and corrupt managed files fail closed. |
 | A03 | P0 | done | Post-verify re-filters failures through the same content-dependent managed check, hiding severe corruption. | Post-verify reports managed decode/profile failures. |
-| A04 | P0 | open | Bash guard can be bypassed with `;`, pipes, `cp`, `truncate`, script writes, and other unmodelled commands. | Common bypass regression matrix passes; documentation states the remaining boundary. |
-| A05 | P0 | open | A command containing `uni-edit` can short-circuit Bash checking even when another segment writes directly. | Only a standalone/allowed uni-edit segment bypasses generic write checks. |
+| A04 | P0 | done | Bash guard can be bypassed with `;`, pipes, `cp`, `truncate`, script writes, and other unmodelled commands. | The common bypass regression matrix passes; ADR-0015 explicitly limits the hook to a defense-in-depth guardrail rather than a shell sandbox. |
+| A05 | P0 | done | A command containing `uni-edit` can short-circuit Bash checking even when another segment writes directly. | Bypass requires executable-position uni-edit operations in every segment; mixed segments, output redirects, and substitutions are denied. |
 | A06 | P0 | done | `replace`/`apply` can target paths outside the configured project root. | Managed writes are root-confined unless a human-only unsafe policy explicitly permits otherwise. |
 | A07 | P0 | done | `--no-require-hash` lets an allowlisted agent bypass read proof. | Project policy can make hashes non-overridable; default managed writes cannot opt out. |
 | A08 | P0 | done | Unknown TOML keys and unknown edit-spec keys are silently ignored. The repository config itself contains `ewline`. | Strict schema rejects unknown keys and the repository config validates. |
@@ -117,6 +117,10 @@ deliberately narrow metadata guarantee rather than an unsafe portability claim.
 - clarify or preserve metadata according to an explicit policy.
 
 ### S1.5 Hook boundary hardening
+
+Status: done on 2026-07-23 under ADR-0015. The hook is accepted as a strict
+defense-in-depth guardrail; it does not claim to parse or sandbox arbitrary
+shell behavior.
 
 - parse all common shell separators;
 - never allow unrelated segments because one segment invokes uni-edit;

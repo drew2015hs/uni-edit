@@ -187,6 +187,13 @@ class HookTests(unittest.TestCase):
             ("sed -i 's/a/b/' file.txt", 0),
             ("echo $CLAUDE_PLUGIN_ROOT 2>/dev/null || true", 1),
             ("echo hi > /tmp/out.txt", 0),
+            ("cp source.txt target.txt", 0),
+            ("truncate -s 0 target.txt", 0),
+            ("dd if=/dev/null of=target.txt", 0),
+            ("touch target.txt", 0),
+            ("rm target.txt", 0),
+            ('python3 -c \'open("target.txt","w").write("x")\'', 0),
+            ('node -e \'require("fs").writeFileSync("target.txt", "x")\'', 0),
         ]
         for command, expected_rc in cases:
             with self.subTest(command=command):
@@ -205,9 +212,14 @@ class HookTests(unittest.TestCase):
             # Real redirects outside quotes are still caught.
             ("echo hi > /tmp/out.txt", 0),
             ("echo hi >> /tmp/out.txt", 0),
+            ("echo hi 2> managed.txt", 0),
+            ("echo hi 2>/dev/null", 1),
             # Code-level writes inside strings are still caught.
             ('python3 -c \'open("managed.txt","w").write("x")\'', 0),
             ('bash -c "echo x | tee managed.txt"', 0),
+            ("cp source.txt managed.txt", 0),
+            ("truncate -s 0 managed.txt", 0),
+            ("dd if=/dev/null of=managed.txt", 0),
         ]
         for command, expected_rc in cases:
             with self.subTest(command=command):
@@ -307,6 +319,26 @@ class HookTests(unittest.TestCase):
             ("uni-edit read file.txt --json", 0),
             ("uni-edit read file.txt --json && uni-edit verify file.txt --json", 0),
             ("uni-edit replace file.txt --old a --new b && git commit -m msg", 1),
+            ("uni-edit read file.txt --json; git status", 1),
+            ("uni-edit read file.txt --json || true", 1),
+            ("uni-edit read file.txt --json | tee file.txt", 1),
+            ("uni-edit read file.txt --json & git status", 1),
+            ("uni-edit read file.txt --json\ngit status", 1),
+            ("uni-edit read file.txt --json > file.txt", 1),
+            ('uni-edit read "$(cp source.txt file.txt)" --json', 1),
+            ("uni-edit read 'name;with|operators.txt' --json", 0),
+            (
+                "uni-edit apply - --json <<'JSON'\n"
+                '{"file":"x","edits":[]}\n'
+                "JSON",
+                0,
+            ),
+            (
+                "uni-edit apply - --json <<'JSON'\n"
+                '{"file":"x","edits":[]}\n'
+                "JSON\ncp source.txt file.txt",
+                1,
+            ),
         ]
         for command, expected_rc in cases:
             with self.subTest(command=command):
@@ -328,6 +360,140 @@ class HookTests(unittest.TestCase):
         self.assertEqual(code, 0)
         payload = json.loads(output)
         self.assertEqual(payload["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_pre_tool_bash_guard_does_not_trust_quoted_uni_edit_text(self) -> None:
+        code, output = run_hook(
+            "pre-tool-bash-guard",
+            {
+                "hook_event_name": "PreToolUse",
+                "tool_name": "Bash",
+                "tool_input": {
+                    "command": "printf '%s\\n' 'uni-edit read file.txt --json'",
+                },
+            },
+        )
+
+        self.assertEqual(code, 0)
+        self.assertEqual(output, "{}")
+
+    def test_pre_tool_bash_guard_denies_common_managed_write_bypasses(self) -> None:
+        with self.isolated_temp_dir() as temp_dir:
+            root = Path(temp_dir)
+            (root / ".uni-edit.toml").write_text(
+                '[defaults]\nencoding = "auto"\nnewline = "preserve"\nmanaged = true\n',
+                encoding="utf-8",
+            )
+            source = root / "source.txt"
+            source.write_text("source\n", encoding="utf-8")
+            target = root / "target.txt"
+            target.write_text("target\n", encoding="utf-8")
+            commands = [
+                f"cp {source} {target}",
+                f"mv {source} {target}",
+                f"truncate -s 0 {target}",
+                f"dd if=/dev/null of={target}",
+                f"touch {target}",
+                f"rm {target}",
+                f"printf x | tee {target}",
+                f"echo x 2> {target}",
+                f"bash -c 'printf x > {target}'",
+                f'echo "$(cp {source} {target})"',
+                f"echo `truncate -s 0 {target}`",
+                f"cat <(cp {source} {target})",
+                (
+                    "python3 -c 'from pathlib import Path; "
+                    f'Path("{target}").write_text("x")\''
+                ),
+                (
+                    "node -e 'require(\"fs\")."
+                    f'writeFileSync("{target}", "x")\''
+                ),
+            ]
+
+            for command in commands:
+                with self.subTest(command=command):
+                    code, output = run_hook(
+                        "pre-tool-bash-guard",
+                        {
+                            "hook_event_name": "PreToolUse",
+                            "tool_name": "Bash",
+                            "tool_input": {"command": command},
+                        },
+                        cwd=root,
+                    )
+                    self.assertEqual(code, 0)
+                    self.assertEqual(
+                        json.loads(output)["hookSpecificOutput"][
+                            "permissionDecision"
+                        ],
+                        "deny",
+                    )
+
+    def test_pre_tool_bash_guard_denies_all_mixed_uni_edit_separators(self) -> None:
+        with self.isolated_temp_dir() as temp_dir:
+            root = Path(temp_dir)
+            (root / ".uni-edit.toml").write_text(
+                '[defaults]\nmanaged = true\n',
+                encoding="utf-8",
+            )
+            source = root / "source.txt"
+            source.write_text("source\n", encoding="utf-8")
+            target = root / "target.txt"
+            target.write_text("target\n", encoding="utf-8")
+            commands = [
+                f"uni-edit read {target} --json; cp {source} {target}",
+                f"uni-edit read {target} --json || truncate -s 0 {target}",
+                f"uni-edit read {target} --json | tee {target}",
+                f"uni-edit read {target} --json & cp {source} {target}",
+                f"uni-edit read {target} --json\ncp {source} {target}",
+                f"uni-edit read {target} --json > {target}",
+                f'uni-edit read "$(cp {source} {target})" --json',
+            ]
+
+            for command in commands:
+                with self.subTest(command=command):
+                    code, output = run_hook(
+                        "pre-tool-bash-guard",
+                        {
+                            "hook_event_name": "PreToolUse",
+                            "tool_name": "Bash",
+                            "tool_input": {"command": command},
+                        },
+                        cwd=root,
+                    )
+                    self.assertEqual(code, 0)
+                    self.assertEqual(
+                        json.loads(output)["hookSpecificOutput"][
+                            "permissionDecision"
+                        ],
+                        "deny",
+                    )
+
+    def test_pre_tool_bash_guard_allows_copy_from_managed_to_unmanaged(self) -> None:
+        with self.isolated_temp_dir() as temp_dir:
+            root = Path(temp_dir)
+            (root / ".uni-edit.toml").write_text(
+                '[defaults]\nmanaged = true\n',
+                encoding="utf-8",
+            )
+            source = root / "source.txt"
+            source.write_text("source\n", encoding="utf-8")
+            destination = Path("/tmp") / f"uni-edit-copy-{root.name}.txt"
+
+            code, output = run_hook(
+                "pre-tool-bash-guard",
+                {
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "Bash",
+                    "tool_input": {
+                        "command": f"cp {source} {destination}",
+                    },
+                },
+                cwd=root,
+            )
+
+            self.assertEqual(code, 0)
+            self.assertEqual(output, "{}")
 
     def test_pre_tool_guard_fails_closed_for_missing_corrupt_and_policy_error(self) -> None:
         with self.isolated_temp_dir() as temp_dir:

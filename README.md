@@ -197,6 +197,21 @@ new inode and updates timestamps; ACL preservation is not guaranteed. Repos
 that depend on inode identity, hardlink topology, ACLs, or unsupported metadata
 should mark those paths unmanaged.
 
+## Hook safety boundary
+
+The Bash hook tokenizes quoted text, common shell separators, redirections, and
+the destination operands of common file-writing commands. A `uni-edit`
+invocation bypasses the generic write guard only when every executable segment
+is an allowed `uni-edit` operation; mixed commands, output redirections, and
+command/process substitutions are denied.
+
+This hook is a defensive guardrail, not a shell parser or security sandbox.
+Aliases, functions, arbitrary scripts/interpreters, dynamic expansions, and
+other indirect effects can escape heuristic classification. Use least-privilege
+tool permissions together with core candidate preflight and post-write/Git
+verification; do not treat hook approval as proof that an untrusted command is
+safe.
+
 ## Current scope
 
 The current implementation supports:

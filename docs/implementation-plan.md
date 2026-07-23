@@ -78,7 +78,7 @@ ADR-0010 pauses feature expansion until two audited stages are complete. The iss
 - [x] S1.2 path-based managed scope, root confinement, and non-overridable read proof
 - [x] S1.3 baseline-aware verification and NUL-delimited Git paths
 - [x] S1.4 candidate preflight, final compare-and-swap, and failure-without-write
-- [ ] S1.5 Bash guard regression hardening and explicit security boundary
+- [x] S1.5 Bash guard regression hardening and explicit security boundary
 
 ### Stage 2: low-noise product workflow
 

@@ -32,6 +32,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import sys
 from pathlib import Path
 
@@ -128,31 +129,86 @@ def emit_post_tool_context(context: str) -> None:
     print(json.dumps(payload, ensure_ascii=True))
 
 
-def is_uni_edit_command(command: str) -> bool:
-    pattern = re.compile(
-        r"(?:^|[\s\"'`/])(?:\./)?(?:/?[\w./-]*/)?uni-edit(?:\.py)?\s+"
-        r"(?:inspect|read|replace|apply|verify)\b"
-    )
-    return bool(pattern.search(command))
+UNI_EDIT_SUBCOMMANDS = {
+    "policy",
+    "inspect",
+    "read",
+    "replace",
+    "apply",
+    "verify",
+}
+
+WRITE_UTILITIES = {
+    "cp",
+    "mv",
+    "install",
+    "truncate",
+    "touch",
+    "rm",
+    "unlink",
+    "ln",
+    "chmod",
+    "chown",
+    "chgrp",
+    "tee",
+    "sponge",
+    "rsync",
+}
 
 
-def is_uni_edit_write_command(command: str) -> bool:
-    if re.search(r"(?:--help\b|-h\b)", command):
-        return False
-    pattern = re.compile(
-        r"(?:^|[\s\"'`/])(?:\./)?(?:/?[\w./-]*/)?uni-edit(?:\.py)?\s+"
-        r"(?:replace|apply)\b"
-    )
-    return bool(pattern.search(command))
+def shell_tokens(command: str) -> list[str]:
+    try:
+        lexer = shlex.shlex(
+            command,
+            posix=True,
+            punctuation_chars="|&;<>",
+        )
+        lexer.whitespace_split = True
+        lexer.commenters = ""
+        return list(lexer)
+    except ValueError:
+        return []
 
 
-def bash_should_verify_changed(command: str) -> bool:
-    if is_uni_edit_command(command):
-        return is_uni_edit_write_command(command)
-    return has_write_pattern(command)
+def heredoc_specs(line: str) -> list[tuple[str, bool]]:
+    tokens = shell_tokens(line)
+    specs: list[tuple[str, bool]] = []
+    for index, token in enumerate(tokens[:-1]):
+        if token != "<<":
+            continue
+        delimiter = tokens[index + 1]
+        strip_tabs = delimiter.startswith("-")
+        if strip_tabs:
+            delimiter = delimiter[1:]
+        if delimiter:
+            specs.append((delimiter, strip_tabs))
+    return specs
+
+
+def strip_heredoc_bodies(command: str) -> str:
+    lines = command.splitlines()
+    retained: list[str] = []
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        retained.append(line)
+        specs = heredoc_specs(line)
+        index += 1
+        for delimiter, strip_tabs in specs:
+            found = False
+            while index < len(lines):
+                candidate = lines[index].lstrip("\t") if strip_tabs else lines[index]
+                index += 1
+                if candidate == delimiter:
+                    found = True
+                    break
+            if not found:
+                return command
+    return "\n".join(retained)
 
 
 def split_compound_segments(command: str) -> list[str]:
+    command = strip_heredoc_bodies(command)
     segments: list[str] = []
     current: list[str] = []
     i = 0
@@ -184,13 +240,16 @@ def split_compound_segments(command: str) -> list[str]:
             if i < n:
                 current.append(command[i])
                 i += 1
-        elif ch == "&" and i + 1 < n and command[i + 1] == "&":
+        elif ch == "#" and (i == 0 or command[i - 1].isspace()):
+            while i < n and command[i] != "\n":
+                i += 1
+        elif ch in ";&|(){}\n":
             segment = "".join(current).strip()
             if segment:
                 segments.append(segment)
             current = []
-            i += 2
-            while i < n and command[i].isspace():
+            i += 1
+            if i < n and command[i] == ch and ch in ";&|":
                 i += 1
         else:
             current.append(ch)
@@ -201,123 +260,377 @@ def split_compound_segments(command: str) -> list[str]:
     return segments
 
 
-def allows_compound_uni_edit(command: str) -> bool:
-    if not is_uni_edit_command(command):
-        return True
-    segments = split_compound_segments(command)
-    if len(segments) <= 1:
-        return True
-    return all(is_uni_edit_command(segment) for segment in segments)
-
-
-def _unquoted_mask(command: str) -> str:
-    """Return a copy of command with quoted or escaped characters replaced by spaces.
-
-    Single quotes ('...'), double quotes ("..."), and backslash escapes (\\X)
-    are treated as literal regions. The returned string preserves length so
-    redirect-detection regexes can run against it.
-    """
-    result = list(command)
+def contains_command_substitution(command: str) -> bool:
+    quote = ""
     i = 0
-    n = len(command)
-    while i < n:
+    while i < len(command):
         ch = command[i]
-        if ch == "\\" and i + 1 < n:
-            result[i] = " "
-            result[i + 1] = " "
+        if ch == "\\" and quote != "'" and i + 1 < len(command):
             i += 2
-        elif ch == "'":
-            result[i] = " "
+            continue
+        if ch == "'" and quote != '"':
+            quote = "" if quote == "'" else "'"
             i += 1
-            while i < n and command[i] != "'":
-                result[i] = " "
-                i += 1
-            if i < n:
-                result[i] = " "
-                i += 1
-        elif ch == '"':
-            result[i] = " "
+            continue
+        if ch == '"' and quote != "'":
+            quote = "" if quote == '"' else '"'
             i += 1
-            while i < n and command[i] != '"':
-                if command[i] == "\\" and i + 1 < n:
-                    result[i] = " "
-                    result[i + 1] = " "
-                    i += 2
-                else:
-                    result[i] = " "
-                    i += 1
-            if i < n:
-                result[i] = " "
+            continue
+        if quote != "'":
+            if ch == "`":
+                return True
+            if command[i : i + 2] in {"$(", "<(", ">("}:
+                return True
+        i += 1
+    return False
+
+
+def command_substitution_bodies(command: str) -> list[str]:
+    bodies: list[str] = []
+    quote = ""
+    i = 0
+    while i < len(command):
+        ch = command[i]
+        if ch == "\\" and quote != "'" and i + 1 < len(command):
+            i += 2
+            continue
+        if ch == "'" and quote != '"':
+            quote = "" if quote == "'" else "'"
+            i += 1
+            continue
+        if ch == '"' and quote != "'":
+            quote = "" if quote == '"' else '"'
+            i += 1
+            continue
+        if quote == "'":
+            i += 1
+            continue
+        if ch == "`":
+            end = i + 1
+            while end < len(command):
+                if command[end] == "\\" and end + 1 < len(command):
+                    end += 2
+                    continue
+                if command[end] == "`":
+                    bodies.append(command[i + 1 : end])
+                    i = end + 1
+                    break
+                end += 1
+            else:
                 i += 1
+            continue
+        prefix = command[i : i + 2]
+        if prefix not in {"$(", "<(", ">("} or command[i : i + 3] == "$((":
+            i += 1
+            continue
+        depth = 1
+        nested_quote = ""
+        end = i + 2
+        while end < len(command):
+            nested = command[end]
+            if nested == "\\" and nested_quote != "'" and end + 1 < len(command):
+                end += 2
+                continue
+            if nested == "'" and nested_quote != '"':
+                nested_quote = "" if nested_quote == "'" else "'"
+                end += 1
+                continue
+            if nested == '"' and nested_quote != "'":
+                nested_quote = "" if nested_quote == '"' else '"'
+                end += 1
+                continue
+            if not nested_quote:
+                if nested == "(":
+                    depth += 1
+                elif nested == ")":
+                    depth -= 1
+                    if depth == 0:
+                        bodies.append(command[i + 2 : end])
+                        i = end + 1
+                        break
+            end += 1
         else:
-            i += 1
-    return "".join(result)
+            i += 2
+    return bodies
 
 
-def has_write_pattern(command: str) -> bool:
-    # Code-level and command-level write calls are matched even inside quoted
-    # strings, because the quoted text is often the code/script that performs
-    # the write (e.g., python -c 'open("f","w")...' or bash -c '... | tee f').
+def is_output_redirect_token(token: str) -> bool:
+    return ">" in token and not token.startswith("<<")
+
+
+def uni_edit_segment_subcommand(
+    segment: str,
+    *,
+    require_safe: bool,
+) -> str | None:
+    tokens = shell_tokens(segment)
+    if not tokens:
+        return None
+    index = 0
+    while index < len(tokens) and re.fullmatch(
+        r"[A-Za-z_][A-Za-z0-9_]*=.*",
+        tokens[index],
+    ):
+        index += 1
+    if index + 1 >= len(tokens):
+        return None
+    executable = Path(tokens[index]).name
+    if executable not in {"uni-edit", "uni-edit.py"}:
+        return None
+    subcommand = tokens[index + 1]
+    if subcommand not in UNI_EDIT_SUBCOMMANDS:
+        return None
+    if require_safe:
+        if contains_command_substitution(segment):
+            return None
+        if any(is_output_redirect_token(token) for token in tokens[index + 2 :]):
+            return None
+    return subcommand
+
+
+def contains_uni_edit_invocation(command: str) -> bool:
+    return any(
+        uni_edit_segment_subcommand(segment, require_safe=False) is not None
+        for segment in split_compound_segments(command)
+    )
+
+
+def is_uni_edit_command(command: str) -> bool:
+    segments = split_compound_segments(command)
+    return bool(segments) and all(
+        uni_edit_segment_subcommand(segment, require_safe=True) is not None
+        for segment in segments
+    )
+
+
+def is_uni_edit_write_command(command: str) -> bool:
+    if not is_uni_edit_command(command):
+        return False
+    for segment in split_compound_segments(command):
+        tokens = shell_tokens(segment)
+        subcommand = uni_edit_segment_subcommand(segment, require_safe=True)
+        if subcommand in {"replace", "apply"} and not any(
+            token in {"-h", "--help"} for token in tokens
+        ):
+            return True
+    return False
+
+
+def bash_should_verify_changed(command: str) -> bool:
+    if is_uni_edit_command(command):
+        return is_uni_edit_write_command(command)
+    return is_uni_edit_write_command(command) or has_write_pattern(command)
+
+
+def allows_compound_uni_edit(command: str) -> bool:
+    if not contains_uni_edit_invocation(command):
+        return True
+    return is_uni_edit_command(command)
+
+
+def command_parts(segment: str) -> tuple[str, list[str]]:
+    tokens = shell_tokens(segment)
+    if not tokens:
+        return "", []
+    index = 0
+    while index < len(tokens) and re.fullmatch(
+        r"[A-Za-z_][A-Za-z0-9_]*=.*",
+        tokens[index],
+    ):
+        index += 1
+    while index < len(tokens) and Path(tokens[index]).name in {
+        "command",
+        "builtin",
+        "exec",
+        "nohup",
+    }:
+        index += 1
+    if index >= len(tokens):
+        return "", []
+    return Path(tokens[index]).name, tokens[index + 1 :]
+
+
+def redirect_targets(command: str) -> list[str]:
+    targets: list[str] = []
+    tokens = shell_tokens(strip_heredoc_bodies(command))
+    for index, token in enumerate(tokens[:-1]):
+        if not is_output_redirect_token(token):
+            continue
+        target = tokens[index + 1]
+        if target.isdigit() or target in {"-", "/dev/null", "/dev/stdout", "/dev/stderr"}:
+            continue
+        if target and not any(character in target for character in ";&|<>"):
+            targets.append(target)
+    return targets
+
+
+def embedded_shell_commands(command: str) -> list[str]:
+    embedded = command_substitution_bodies(command)
+    for segment in split_compound_segments(command):
+        executable, arguments = command_parts(segment)
+        if executable in {"sh", "bash", "dash", "ksh", "zsh"}:
+            for index, argument in enumerate(arguments[:-1]):
+                if argument == "-c" or (
+                    argument.startswith("-") and "c" in argument[1:]
+                ):
+                    embedded.append(arguments[index + 1])
+                    break
+        elif executable == "eval" and arguments:
+            embedded.append(" ".join(arguments))
+    return embedded
+
+
+def plain_operands(arguments: list[str]) -> list[str]:
+    operands: list[str] = []
+    skip_redirect_target = False
+    options_done = False
+    for argument in arguments:
+        if skip_redirect_target:
+            skip_redirect_target = False
+            continue
+        if is_output_redirect_token(argument) or argument.startswith("<"):
+            skip_redirect_target = True
+            continue
+        if argument == "--":
+            options_done = True
+            continue
+        if not options_done and argument.startswith("-"):
+            continue
+        operands.append(argument)
+    return operands
+
+
+def utility_write_targets(executable: str, arguments: list[str]) -> list[str]:
+    operands = plain_operands(arguments)
+    if executable == "cp":
+        for index, argument in enumerate(arguments[:-1]):
+            if argument in {"-t", "--target-directory"}:
+                return [arguments[index + 1]]
+        for argument in arguments:
+            if argument.startswith("--target-directory="):
+                return [argument.split("=", 1)[1]]
+        return operands[-1:] if operands else []
+    if executable in {"install", "rsync"}:
+        return operands[-1:] if operands else []
+    if executable == "mv":
+        return operands
+    if executable in {
+        "truncate",
+        "touch",
+        "rm",
+        "unlink",
+        "ln",
+        "chmod",
+        "chown",
+        "chgrp",
+        "tee",
+        "sponge",
+    }:
+        return operands
+    if executable == "dd":
+        return [
+            argument.split("=", 1)[1]
+            for argument in arguments
+            if argument.startswith("of=") and argument != "of=/dev/null"
+        ]
+    if executable == "sed" and any(
+        argument == "-i" or argument.startswith("-i")
+        for argument in arguments
+    ):
+        return operands[1:] if len(operands) > 1 else operands
+    if executable == "perl" and any(
+        "i" in argument[1:]
+        for argument in arguments
+        if argument.startswith("-")
+    ):
+        return [
+            argument
+            for argument in operands
+            if not argument.startswith(("s/", "s\\"))
+        ]
+    if executable in {"curl", "wget"}:
+        targets: list[str] = []
+        output_flags = {"-o", "--output", "-O"}
+        for index, argument in enumerate(arguments[:-1]):
+            if argument in output_flags:
+                targets.append(arguments[index + 1])
+        for argument in arguments:
+            if argument.startswith("--output="):
+                targets.append(argument.split("=", 1)[1])
+        return targets
+    return []
+
+
+def has_write_pattern(command: str, *, _depth: int = 0) -> bool:
+    if _depth > 3:
+        return False
     code_patterns = [
-        re.compile(r"\bsed\s+(?:-[^\s|;&]+\s+)*-i\S*"),
-        re.compile(r"\bperl\s+(?:-[^\s|;&]+\s+)*-p\s*i"),
-        re.compile(r"\bperl\s+-pi"),
-        re.compile(r"\btee\s+"),
-        re.compile(r"open\([^)]*['\"]w"),
+        re.compile(r"\bopen\(\s*['\"][^'\"]+['\"]\s*,\s*['\"][^'\"]*[wax+]"),
         re.compile(r"\.write(?:_text|_bytes)?\s*\("),
+        re.compile(r"\b(?:write|append)File(?:Sync)?\s*\("),
+        re.compile(r"\bcreateWriteStream\s*\("),
+        re.compile(r"\bFile\.(?:write|open)\s*\("),
     ]
     if any(pattern.search(command) for pattern in code_patterns):
         return True
-
-    # Shell-level redirect operators are only matched in unquoted regions.
-    # This prevents false positives such as angle brackets in git commit messages.
-    unquoted = _unquoted_mask(command)
-    redirect_patterns = [
-        re.compile(r">>"),
-        re.compile(r"(?<![0-9&<])(?<![<>])>(?![=>&-])"),
-    ]
-    return any(pattern.search(unquoted) for pattern in redirect_patterns)
-
-
-def looks_like_sed_script(token: str) -> bool:
-    stripped = token.strip("\"'`")
-    return stripped.startswith(("s/", "y/", "s\\", "/"))
+    if redirect_targets(command):
+        return True
+    for segment in split_compound_segments(command):
+        executable, arguments = command_parts(segment)
+        if executable in WRITE_UTILITIES:
+            return True
+        if utility_write_targets(executable, arguments):
+            return True
+    return any(
+        has_write_pattern(embedded, _depth=_depth + 1)
+        for embedded in embedded_shell_commands(command)
+    )
 
 
-def extract_candidate_paths(command: str) -> list[str]:
+def extract_candidate_paths(command: str, *, _depth: int = 0) -> list[str]:
     paths: list[str] = []
 
     def add(raw: str) -> None:
         cleaned = raw.strip().strip("\"'`")
-        if not cleaned or cleaned.startswith("-"):
-            return
         if (
-            "/" in cleaned
-            or cleaned.startswith(".")
-            or re.search(r"\.[A-Za-z0-9]+$", cleaned)
+            not cleaned
+            or cleaned.startswith("-")
+            or cleaned.isdigit()
+            or cleaned in {"/dev/null", "/dev/stdout", "/dev/stderr"}
         ):
-            paths.append(cleaned)
+            return
+        paths.append(cleaned)
 
-    for match in re.finditer(r">>?\s*([^\s|;&]+)", command):
-        add(match.group(1))
-    for match in re.finditer(r"\btee\s+(?:-a\s+)?([^|;&\s]+)", command):
-        add(match.group(1))
+    for target in redirect_targets(command):
+        add(target)
 
-    tokens = re.split(r"\s+", command.strip())
-    for index, token in enumerate(tokens):
-        if token in {">", ">>"} and index + 1 < len(tokens):
-            add(tokens[index + 1])
-        if token == "sed" or token.endswith("/sed"):
-            if any(
-                part == "-i" or part.startswith("-i") or part.startswith("-ibak")
-                for part in tokens[index + 1 :]
-            ):
-                for part in tokens[index + 1 :]:
-                    if part.startswith("-"):
-                        continue
-                    if looks_like_sed_script(part):
-                        continue
-                    add(part)
+    for segment in split_compound_segments(command):
+        executable, arguments = command_parts(segment)
+        for target in utility_write_targets(executable, arguments):
+            add(target)
+
+    script_path_patterns = [
+        re.compile(
+            r"\bopen\(\s*['\"]([^'\"]+)['\"]\s*,\s*['\"][^'\"]*[wax+]"
+        ),
+        re.compile(
+            r"\bPath\(\s*['\"]([^'\"]+)['\"]\s*\)\s*\.\s*"
+            r"write(?:_text|_bytes)\s*\("
+        ),
+        re.compile(
+            r"\b(?:write|append)File(?:Sync)?\(\s*['\"]([^'\"]+)['\"]"
+        ),
+        re.compile(r"\bcreateWriteStream\(\s*['\"]([^'\"]+)['\"]"),
+        re.compile(r"\bFile\.(?:write|open)\(\s*['\"]([^'\"]+)['\"]"),
+    ]
+    for pattern in script_path_patterns:
+        for match in pattern.finditer(command):
+            add(match.group(1))
+
+    if _depth < 3:
+        for embedded in embedded_shell_commands(command):
+            for target in extract_candidate_paths(embedded, _depth=_depth + 1):
+                add(target)
 
     deduped: list[str] = []
     seen: set[str] = set()
@@ -342,24 +655,14 @@ def resolve_candidate_path(raw_path: str, *, require_existing: bool) -> str | No
 
 
 def command_targets_managed_file(command: str) -> bool:
-    explicit_candidates = extract_candidate_paths(command)
-    fallback_candidates = [
-        token.strip("\"'`")
-        for token in re.split(r"\s+", command.strip())
-        if token.strip("\"'`")
-    ]
     seen: set[str] = set()
-    for candidates, require_existing in (
-        (explicit_candidates, False),
-        (fallback_candidates, True),
-    ):
-        for raw_path in candidates:
-            if raw_path in seen:
-                continue
-            seen.add(raw_path)
-            resolved = resolve_candidate_path(raw_path, require_existing=require_existing)
-            if resolved and is_managed_file(resolved):
-                return True
+    for raw_path in extract_candidate_paths(command):
+        if raw_path in seen:
+            continue
+        seen.add(raw_path)
+        resolved = resolve_candidate_path(raw_path, require_existing=False)
+        if resolved and is_managed_file(resolved):
+            return True
     return False
 
 
@@ -493,6 +796,8 @@ if command == "parse_command":
     raise SystemExit(0)
 if command == "is_uni_edit_command":
     raise SystemExit(0 if is_uni_edit_command(sys.argv[2]) else 1)
+if command == "contains_uni_edit_invocation":
+    raise SystemExit(0 if contains_uni_edit_invocation(sys.argv[2]) else 1)
 if command == "allows_compound_uni_edit":
     raise SystemExit(0 if allows_compound_uni_edit(sys.argv[2]) else 1)
 if command == "bash_should_verify_changed":

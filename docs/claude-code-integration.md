@@ -525,7 +525,7 @@ flowchart TB
 | # | 议题 | 决定 |
 |---|------|------|
 | 1 | 受管范围 | **路径策略**：`defaults.managed` + 首个匹配规则；无需读取文件字节（ADR-0012） |
-| 2 | Bash 拦截 | **写模式黑名单** + uni-edit 白名单 |
+| 2 | Bash 拦截 | **引号感知词法守卫** + 目标路径策略；仅作 guardrail，不是 shell sandbox |
 | 3 | verify 失败 | **软反馈**（`additionalContext`，不阻断） |
 | 4 | verify 触发 | Bash：**仅写操作后** `verify --changed` + **受管过滤** + **会话去重**；Edit/Write：每次 `verify FILE` |
 | 5 | CLI 路径 | **Plugin-bundled CLI 优先** → PATH fallback |
@@ -534,7 +534,7 @@ flowchart TB
 | 7 | 平台范围 | **仅 Claude Code**（Cursor 暂不纳入） |
 | 8 | readFileState | **故意绕过**；Read proof = anchor text + `expect_hash` |
 | 9 | deny 消息 | **完整四步工作流** |
-| 10 | Bash 黑名单 | **标准集**（`sed -i`、`perl -pi`、重定向、`tee`、`open(...,'w')` 等） |
+| 10 | Bash 黑名单 | **标准集**（重定向、复制/移动/截断、脚本写入、嵌套 shell 与替换表达式等） |
 | 11 | 多重匹配消歧 | **上下文优先** + `occurrence` 退路，不新增行号 |
 | 12 | 消歧文档落点 | **skill + deny 双写** |
 
@@ -547,7 +547,13 @@ flowchart TB
 
 ### Bash 写模式标准集
 
-拦截：`sed -i`、`perl -pi`、`>` / `>>`、`tee`、`open(...,'w'/'w')`、`.write*`。始终放行 `uni-edit` 子命令。
+守卫按引号感知方式拆分 `;`、`&&`、`||`、管道、`&`、换行和分组符号，并识别输出重定向、`cp` / `mv` / `install` / `truncate` / `touch` / `rm` / `ln`、`dd of=`、`sed -i`、Perl inplace、`curl` / `wget` 输出、Python/Node/Ruby 常见写 API、嵌套 `shell -c`，以及命令、进程和反引号替换。目标路径判定只检查写入效果，所以从受管源复制到非受管目标仍可放行。
+
+`uni-edit` 只在每个命令段的可执行位置被识别；若命令中出现任何 `uni-edit` 调用，则所有可执行段都必须是允许的 `uni-edit` 操作。混入其他命令、输出重定向或替换表达式都会拒绝。安全的 `uni-edit apply` heredoc 输入仍可使用。
+
+#### 安全边界
+
+该守卫是启发式纵深防御，不是完整 shell AST、进程沙箱或针对恶意用户的安全边界。别名、函数、任意脚本/解释器、动态展开和其他间接副作用仍可能绕过分类。因此必须同时依赖最小权限、核心写前预检、乐观并发校验，以及写后/Git 基线验证。
 
 ### Anchor text 消歧
 
