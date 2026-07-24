@@ -66,6 +66,47 @@ class CliEntryTests(unittest.TestCase):
             self.assertEqual(payload["trailing_newline"], "lf")
             self.assertIn("sha256", payload)
 
+    def test_cli_surfaces_utf16_evidence_and_requires_explicit_rule(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            path = root / "utf16.txt"
+            path.write_bytes("hello\n".encode("utf-16-le"))
+
+            inspect_result = self.run_cli("inspect", str(path), "--agent")
+            read_result = self.run_cli("read", str(path), "--agent")
+
+            self.assertEqual(inspect_result.returncode, 0, inspect_result.stderr)
+            self.assertEqual(read_result.returncode, 0, read_result.stderr)
+            inspect_payload = json.loads(inspect_result.stdout)
+            read_payload = json.loads(read_result.stdout)
+            encoding = inspect_payload["encoding"]
+            self.assertEqual(encoding["selected"], "utf-16-le")
+            self.assertEqual(encoding["confidence"], "probable")
+            self.assertTrue(encoding["requires_rule"])
+            self.assertEqual(
+                encoding["evidence"]["method"],
+                "utf16-nul-pattern",
+            )
+            self.assertIn("uncertain_encoding", read_payload["risks"])
+            self.assertEqual(read_payload["text"], "hello\n")
+
+            replace_result = self.run_cli(
+                "replace",
+                str(path),
+                "--old",
+                "hello\n",
+                "--new",
+                "world\n",
+                "--expect-hash",
+                read_payload["revision"],
+                "--agent",
+            )
+
+            self.assertEqual(replace_result.returncode, 1)
+            error = json.loads(replace_result.stderr)
+            self.assertEqual(error["error"], "uncertain_encoding")
+            self.assertIn("explicit encoding rule", error["next_action"])
+
     @unittest.skipUnless(shutil.which("git"), "git executable is required")
     def test_cli_plain_renderers_handle_nested_payloads(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

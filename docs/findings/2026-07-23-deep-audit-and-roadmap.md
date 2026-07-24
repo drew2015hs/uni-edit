@@ -127,7 +127,7 @@ Statuses are `open`, `in_progress`, `done`, or `accepted`. Priorities are P0 (tr
 | A28 | P1 | done | Claude E2E deny tests reset the target before asserting unchanged; success did not require the self-verifying agent workflow. | Deny assertions observe actual bytes without resetting fixtures; success requires `read --agent` plus `replace`/`apply --agent`. |
 | A29 | P1 | done | Windows hook runner silently succeeds when Bash is unavailable; adapter enforcement levels differ. | Missing Git Bash exits nonzero; docs and `doctor` report `hard_guardrail`, `guidance_only`, or `unavailable`, with the full Claude hook bundle checked. |
 | A30 | P2 | open | Supported encodings omit GB18030, Big5, Shift-JIS, and common legacy Western code pages. | Add only from validated consumer demand with round-trip fixtures. |
-| A31 | P2 | open | UTF-16-without-BOM detection is a narrow NUL heuristic; no confidence/explanation model exists. | Detection evidence is surfaced and fuzzed; uncertain writes require a rule. |
+| A31 | P2 | done | UTF-16-without-BOM detection was a narrow NUL heuristic with no confidence/explanation model. | ADR-0024: profiles expose confidence, explicit-rule requirement, and structured evidence; seeded endian fuzz coverage passes; probable and ambiguous auto detections reject writes until configured. |
 | A32 | P2 | open | No file-size/token guard prevents accidental full reads of very large files. | Agent reads have configurable limits and actionable truncation metadata. |
 | A33 | P2 | done | The project lacked CI, a tag contract, licensing, clean packaging, and an authoritative version. | ADR-0022: pinned builds, MIT metadata, checked version mirrors, three-platform install smoke, reproducible wheel/sdist validation, and gated tag releases pass. |
 | A34 | P2 | done | Static checks were not clean: Mypy reported source errors and Ruff reported the intentional test bootstrap import order. | ADR-0021: repository-wide Ruff, strict Mypy, focused renderer regression, and the Python 3.12 quality CI job pass. |
@@ -289,7 +289,11 @@ S3.0 exit criteria:
 
 With S3.0 complete, the current ordering is:
 
-- S3.1 read-size/token limits and encoding-detection evidence (A31-A32);
+- S3.1 read-size/token limits and encoding-detection evidence (A31-A32) is in
+  progress:
+  - S3.1.1 closed A31 under ADR-0024 with structured detection evidence,
+    deterministic seeded fuzz coverage, and explicit-rule write gating;
+  - S3.1.2 keeps A32 open for bounded agent reads and truncation metadata;
 - S3.2 additional encodings backed by validated consumer demand (A30);
 - MCP or a persistent daemon (separate proposal, not active backlog);
 - enterprise audit/event log (separate proposal, not active backlog);

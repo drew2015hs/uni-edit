@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import random
 import shutil
 import subprocess
 import sys
@@ -19,6 +20,7 @@ from uni_edit.core import (
     UniEditError,
     apply_spec,
     apply_spec_text,
+    detect_encoding,
     inspect_file,
     path_policy,
     read_file,
@@ -524,6 +526,12 @@ class UniEditTests(unittest.TestCase):
             read_before = read_file(path)
 
             self.assertTrue(profile.ambiguous_encoding)
+            self.assertEqual(profile.encoding_confidence, "ambiguous")
+            self.assertTrue(profile.encoding_requires_rule)
+            self.assertEqual(
+                profile.encoding_evidence["valid_decoders"],
+                ["utf-8", "gbk"],
+            )
             self.assertFalse(verify_before["ok"])
             self.assertIn(
                 "ambiguous encoding candidates (utf-8, gbk); add a config rule",
@@ -895,10 +903,80 @@ class UniEditTests(unittest.TestCase):
             path.write_bytes("éééé".encode("utf-16-be"))
 
             profile = inspect_file(path)
+            read_before = read_file(path)
+            verification = verify_file(path)
 
             self.assertEqual(profile.encoding, "utf-16-be")
             self.assertEqual(profile.bom, "none")
             self.assertEqual(profile.encoding_source, "utf16-heuristic")
+            self.assertEqual(profile.encoding_confidence, "probable")
+            self.assertTrue(profile.encoding_requires_rule)
+            self.assertFalse(profile.ambiguous_encoding)
+            self.assertEqual(
+                profile.encoding_evidence["method"],
+                "utf16-nul-pattern",
+            )
+            self.assertEqual(profile.encoding_evidence["even_nul_ratio"], 1.0)
+            self.assertEqual(profile.encoding_evidence["odd_nul_ratio"], 0.0)
+            self.assertFalse(verification["ok"])
+            self.assertIn(
+                "uncertain encoding detection "
+                "(utf-16-be via utf16-heuristic, confidence probable); "
+                "add a config rule",
+                verification["issues"],
+            )
+            with self.assertRaises(UniEditError) as context:
+                replace_in_file(
+                    path,
+                    old_text="éééé",
+                    new_text="éééx",
+                    expect_hash=read_before["sha256"],
+                )
+            self.assertEqual(context.exception.code, "uncertain_encoding")
+
+            (root / ".uni-edit.toml").write_text(
+                '[defaults]\nencoding = "utf-16-be"\nnewline = "preserve"\n',
+                encoding="utf-8",
+            )
+            configured_read = read_file(path)
+            result = replace_in_file(
+                path,
+                old_text="éééé",
+                new_text="éééx",
+                expect_hash=configured_read["sha256"],
+            )
+
+            self.assertTrue(result["changed"])
+            self.assertEqual(path.read_bytes(), "éééx".encode("utf-16-be"))
+
+    def test_utf16_detection_evidence_is_stable_under_seeded_fuzz(self) -> None:
+        randomizer = random.Random(31)
+        for encoding, expected_even, expected_odd in (
+            ("utf-16-le", 0.0, 1.0),
+            ("utf-16-be", 1.0, 0.0),
+        ):
+            for _ in range(64):
+                text = "".join(
+                    chr(randomizer.randint(0x20, 0x7E))
+                    for _ in range(randomizer.randint(2, 80))
+                )
+                detection = detect_encoding(text.encode(encoding), "auto")
+
+                self.assertEqual(detection.encoding, encoding)
+                self.assertEqual(detection.confidence, "probable")
+                self.assertTrue(detection.requires_rule)
+                self.assertEqual(
+                    detection.evidence["method"],
+                    "utf16-nul-pattern",
+                )
+                self.assertEqual(
+                    detection.evidence["even_nul_ratio"],
+                    expected_even,
+                )
+                self.assertEqual(
+                    detection.evidence["odd_nul_ratio"],
+                    expected_odd,
+                )
 
     def test_replace_preserves_utf16_le_with_bom(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

@@ -239,12 +239,21 @@ managed = true
 
 1. 配置规则
 2. BOM
-3. ASCII
-4. UTF-16 启发式
+3. UTF-16 无 BOM 启发式
+4. ASCII
 5. UTF-8
 6. GBK
 
-当前实现采用确定性优先级读取，但会返回 `encoding_candidates` 和 `ambiguous_encoding`。当 UTF-8 / GBK 自动检测同时可行且没有配置规则锁定时，`verify` 会报告问题，写入命令会拒绝执行。对历史目录中的高风险文件，应通过配置规则锁定编码。
+检测结果同时返回 `encoding_candidates`、`encoding_confidence`、
+`encoding_requires_rule` 和结构化 `encoding_evidence`。配置/BOM 是
+`certain`；纯 ASCII 是可安全保持字节的 `compatible`；唯一解码器是
+`certain`；UTF-8/GBK 同时可解码是 `ambiguous`；无 BOM UTF-16 的 NUL
+lane 判定仅为 `probable`，evidence 包含样本长度、奇偶 lane NUL 数量/比例、
+阈值和两种 endian 的解码结果。
+
+`ambiguous` 和 `probable` 都允许只读检查，但在 `encoding = "auto"` 下会使
+`verify` 失败并拒绝写入。用户必须审核 evidence 并用配置规则锁定编码。
+这避免把启发式猜测升级成静默写回授权。
 
 ## 换行策略
 

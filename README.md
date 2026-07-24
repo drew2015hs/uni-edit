@@ -83,6 +83,7 @@ Returns the current file profile:
 
 - sha256
 - encoding and encoding candidates
+- encoding confidence, explicit-rule requirement, and detection evidence
 - BOM
 - newline distribution and trailing-newline style
 - text-like and ambiguous-encoding flags

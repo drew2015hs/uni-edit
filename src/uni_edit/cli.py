@@ -465,6 +465,8 @@ def error_next_action(code: str) -> str:
         return "Run uni-edit config check --json and correct the reported configuration issue."
     if code == "path_outside_root":
         return "Use a path inside the configured repository root or select the intended config."
+    if code in {"ambiguous_encoding", "uncertain_encoding"}:
+        return "Review encoding_evidence, set an explicit encoding rule, then re-read and retry."
     if code == "proposal_exists":
         return "Review the existing proposal or choose a different --output path."
     if code in {"filesystem_error", "input_file_error", "read_failed", "write_failed"}:
@@ -524,11 +526,15 @@ def emit(
 
 
 def agent_profile_result(payload: dict[str, object]) -> dict[str, object]:
-    return {
+    result = {
         "revision": payload["sha256"],
         "size": payload["size"],
         "risks": profile_risk_flags(payload),
     }
+    encoding = agent_encoding_evidence(payload)
+    if encoding is not None:
+        result["encoding"] = encoding
+    return result
 
 
 def agent_policy_result(payload: dict[str, object]) -> dict[str, object]:
@@ -553,7 +559,23 @@ def agent_read_result(payload: dict[str, object]) -> dict[str, object]:
         result["lines"] = payload["lines"]
     else:
         result["text"] = payload["text"]
+    encoding = agent_encoding_evidence(payload)
+    if encoding is not None:
+        result["encoding"] = encoding
     return result
+
+
+def agent_encoding_evidence(payload: dict[str, object]) -> dict[str, object] | None:
+    if payload.get("encoding_requires_rule") is not True:
+        return None
+    return {
+        "selected": payload.get("encoding"),
+        "source": payload.get("encoding_source"),
+        "confidence": payload.get("encoding_confidence"),
+        "candidates": payload.get("encoding_candidates"),
+        "evidence": payload.get("encoding_evidence"),
+        "requires_rule": True,
+    }
 
 
 def agent_write_result(payload: dict[str, object]) -> dict[str, object]:
@@ -668,6 +690,10 @@ def agent_explain_result(payload: dict[str, object]) -> dict[str, object]:
     if isinstance(profile, dict):
         profile_summary = {
             "encoding": profile.get("encoding"),
+            "encoding_source": profile.get("encoding_source"),
+            "encoding_confidence": profile.get("encoding_confidence"),
+            "encoding_requires_rule": profile.get("encoding_requires_rule"),
+            "encoding_evidence": profile.get("encoding_evidence"),
             "bom": profile.get("bom"),
             "newline": profile.get("newline"),
             "trailing_newline": profile.get("trailing_newline"),
@@ -829,6 +855,9 @@ def render_profile(payload: dict[str, object]) -> str:
             f"path: {payload['path']}",
             f"sha256: {payload['sha256']}",
             f"encoding: {payload['encoding']} ({payload['encoding_source']})",
+            f"encoding_confidence: {payload['encoding_confidence']}",
+            f"encoding_requires_rule: {payload['encoding_requires_rule']}",
+            f"encoding_evidence: {payload['encoding_evidence']}",
             f"bom: {payload['bom']}",
             f"newline: {payload['newline']}",
             f"dominant_newline: {payload['dominant_newline']}",

@@ -67,6 +67,8 @@ def profile_risk_flags(
         risks.append("no_trailing_newline")
     if profile.get("ambiguous_encoding") is True:
         risks.append("ambiguous_encoding")
+    elif profile.get("encoding_requires_rule") is True:
+        risks.append("uncertain_encoding")
     if profile.get("text_like") is False:
         risks.append("binary_like")
     if include_scope and profile.get("managed") is False:
@@ -215,11 +217,15 @@ def explain_file(
                     ),
                 }
             )
-        if profile.get("ambiguous_encoding") is True and rule.encoding == "auto":
+        if profile.get("encoding_requires_rule") is True and rule.encoding == "auto":
+            ambiguous = profile.get("ambiguous_encoding") is True
             recommendations.append(
                 {
-                    "code": "ambiguous_encoding",
-                    "action": "Set an explicit encoding rule before writing this file.",
+                    "code": "ambiguous_encoding" if ambiguous else "uncertain_encoding",
+                    "action": (
+                        "Review encoding_evidence and set an explicit encoding rule "
+                        "before writing this file."
+                    ),
                 }
             )
 
@@ -600,7 +606,11 @@ def init_scan(
             "encoding": proposal_encoding(profile),
             "newline": "preserve",
         }
-        if "binary_like" in risks or "ambiguous_encoding" in risks:
+        if (
+            "binary_like" in risks
+            or "ambiguous_encoding" in risks
+            or "uncertain_encoding" in risks
+        ):
             item["reason"] = "requires explicit human classification"
             needs_review.append(item)
         else:

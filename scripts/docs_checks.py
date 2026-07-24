@@ -19,7 +19,7 @@ ALLOWED_ADR_STATUSES = {
     "Superseded",
 }
 ALLOWED_ISSUE_STATUSES = {"accepted", "done", "in_progress", "open"}
-EXPECTED_OPEN_ISSUES = {"A30", "A31", "A32"}
+EXPECTED_OPEN_ISSUES = {"A30", "A32"}
 CURRENT_DOCS = (
     Path("README.md"),
     Path("CONTEXT.md"),

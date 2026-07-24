@@ -111,6 +111,8 @@ expansion:
 S3.0 已完成。活动登记表中剩余开放项仅为 A30-A32，后续仍按需求驱动：
 
 - [ ] S3.1 bounded agent reads and explicit encoding-detection evidence (A31-A32)
+  - S3.1.1 complete: encoding confidence/evidence and uncertain-write gating
+    (A31, ADR-0024); A32 remains.
 - [ ] S3.2 additional encodings with consumer fixtures (A30)
 - Deferred proposals (not active backlog): MCP/daemon, audit log, cross-file
   transactions, additional adapters, and AST-aware operations.

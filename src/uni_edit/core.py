@@ -54,6 +54,17 @@ class UniEditError(RuntimeError):
 
 
 @dataclass(slots=True)
+class EncodingDetection:
+    encoding: str
+    bom: str
+    source: str
+    candidates: list[str]
+    confidence: str
+    requires_rule: bool
+    evidence: dict[str, object]
+
+
+@dataclass(slots=True)
 class FileProfile:
     path: str
     sha256: str
@@ -72,6 +83,9 @@ class FileProfile:
     managed: bool
     encoding_candidates: list[str]
     ambiguous_encoding: bool
+    encoding_confidence: str
+    encoding_requires_rule: bool
+    encoding_evidence: dict[str, object]
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -92,6 +106,9 @@ class FileProfile:
             "managed": self.managed,
             "encoding_candidates": self.encoding_candidates,
             "ambiguous_encoding": self.ambiguous_encoding,
+            "encoding_confidence": self.encoding_confidence,
+            "encoding_requires_rule": self.encoding_requires_rule,
+            "encoding_evidence": self.encoding_evidence,
         }
 
 
@@ -484,9 +501,8 @@ def verification_issues(loaded: LoadedFile) -> list[str]:
     if not loaded.profile.text_like or has_unsafe_control_characters(loaded.text):
         issues.append("file contains binary or unsafe control characters")
 
-    if loaded.profile.ambiguous_encoding and loaded.rule.encoding == "auto":
-        candidates = ", ".join(loaded.profile.encoding_candidates)
-        issues.append(f"ambiguous encoding candidates ({candidates}); add a config rule")
+    if loaded.profile.encoding_requires_rule and loaded.rule.encoding == "auto":
+        issues.append(encoding_rule_required_message(loaded.profile))
 
     issues.extend(encoding_rule_issues(loaded.rule.encoding, loaded.profile))
 
@@ -651,19 +667,22 @@ def load_raw_file(
     *,
     stat_result: os.stat_result | None = None,
 ) -> LoadedFile:
-    encoding, bom, source, candidates = detect_encoding(raw, rule.encoding)
-    if encoding not in SUPPORTED_ENCODINGS:
-        raise UniEditError(f"unsupported encoding: {encoding}", code="unsupported_encoding")
+    detection = detect_encoding(raw, rule.encoding)
+    if detection.encoding not in SUPPORTED_ENCODINGS:
+        raise UniEditError(
+            f"unsupported encoding: {detection.encoding}",
+            code="unsupported_encoding",
+        )
 
-    text = decode_text(raw, encoding, bom)
+    text = decode_text(raw, detection.encoding, detection.bom)
     newline, dominant_newline, mixed_newlines, newline_counts = analyze_newlines(text)
     profile = FileProfile(
         path=display_path(path),
         sha256=sha256_hex(raw),
         size=len(raw),
-        encoding=encoding,
-        encoding_source=source,
-        bom=bom,
+        encoding=detection.encoding,
+        encoding_source=detection.source,
+        bom=detection.bom,
         newline=newline,
         dominant_newline=dominant_newline,
         trailing_newline=detect_trailing_newline(text),
@@ -673,8 +692,11 @@ def load_raw_file(
         config_path=str(config.config_path) if config.config_path else None,
         matched_rule=rule.glob,
         managed=rule.managed,
-        encoding_candidates=candidates,
-        ambiguous_encoding=len(candidates) > 1 and source in {"utf-8", "gbk"},
+        encoding_candidates=detection.candidates,
+        ambiguous_encoding=detection.confidence == "ambiguous",
+        encoding_confidence=detection.confidence,
+        encoding_requires_rule=detection.requires_rule,
+        encoding_evidence=detection.evidence,
     )
     return LoadedFile(
         path=path,
@@ -747,22 +769,57 @@ def resolve_config_rule(
     return config, rule
 
 
-def detect_encoding(raw: bytes, forced_encoding: str) -> tuple[str, str, str, list[str]]:
+def detect_encoding(raw: bytes, forced_encoding: str) -> EncodingDetection:
     normalized_forced = normalize_encoding_name(forced_encoding)
     if normalized_forced != "auto":
         encoding, bom = detect_forced_encoding(raw, normalized_forced)
-        return encoding, bom, "config", [encoding]
+        return EncodingDetection(
+            encoding=encoding,
+            bom=bom,
+            source="config",
+            candidates=[encoding],
+            confidence="certain",
+            requires_rule=False,
+            evidence={
+                "method": "configured",
+                "configured_encoding": normalized_forced,
+            },
+        )
 
     bom_encoding = detect_bom(raw)
     if bom_encoding:
-        return bom_encoding, bom_encoding, "bom", [bom_encoding]
+        return EncodingDetection(
+            encoding=bom_encoding,
+            bom=bom_encoding,
+            source="bom",
+            candidates=[bom_encoding],
+            confidence="certain",
+            requires_rule=False,
+            evidence={
+                "method": "bom",
+                "signature": BOM_BYTES[bom_encoding].hex(),
+            },
+        )
+
+    utf16_detection = detect_utf16_without_bom(raw)
+    if utf16_detection:
+        return utf16_detection
 
     if is_ascii(raw):
-        return "ascii", "none", "ascii", ["ascii", "utf-8", "gbk"]
-
-    utf16_guess = detect_utf16_without_bom(raw)
-    if utf16_guess:
-        return utf16_guess, "none", "utf16-heuristic", [utf16_guess]
+        compatible_encodings = ["ascii", "utf-8", "gbk"]
+        return EncodingDetection(
+            encoding="ascii",
+            bom="none",
+            source="ascii",
+            candidates=compatible_encodings,
+            confidence="compatible",
+            requires_rule=False,
+            evidence={
+                "method": "ascii-compatible",
+                "ascii_only": True,
+                "compatible_encodings": compatible_encodings,
+            },
+        )
 
     candidates: list[str] = []
     if can_decode(raw, "utf-8"):
@@ -770,10 +827,22 @@ def detect_encoding(raw: bytes, forced_encoding: str) -> tuple[str, str, str, li
     if can_decode(raw, "gbk"):
         candidates.append("gbk")
 
-    if "utf-8" in candidates:
-        return "utf-8", "none", "utf-8", candidates
-    if "gbk" in candidates:
-        return "gbk", "none", "gbk", candidates
+    selected = "utf-8" if "utf-8" in candidates else "gbk" if "gbk" in candidates else None
+    if selected:
+        ambiguous = len(candidates) > 1
+        return EncodingDetection(
+            encoding=selected,
+            bom="none",
+            source=selected,
+            candidates=candidates,
+            confidence="ambiguous" if ambiguous else "certain",
+            requires_rule=ambiguous,
+            evidence={
+                "method": "decode-candidates",
+                "valid_decoders": candidates,
+                "selected": selected,
+            },
+        )
 
     raise UniEditError("unable to detect a supported text encoding", code="encoding_detection_failed")
 
@@ -821,7 +890,7 @@ def detect_bom(raw: bytes) -> str | None:
     return None
 
 
-def detect_utf16_without_bom(raw: bytes) -> str | None:
+def detect_utf16_without_bom(raw: bytes) -> EncodingDetection | None:
     if len(raw) < 4 or len(raw) % 2 != 0:
         return None
 
@@ -830,12 +899,41 @@ def detect_utf16_without_bom(raw: bytes) -> str | None:
     pairs = len(raw) // 2
     even_ratio = even_nuls / pairs
     odd_ratio = odd_nuls / pairs
+    le_valid = can_decode(raw, "utf-16-le")
+    be_valid = can_decode(raw, "utf-16-be")
 
-    if odd_ratio >= 0.3 and even_ratio <= 0.1 and can_decode(raw, "utf-16-le"):
-        return "utf-16-le"
-    if even_ratio >= 0.3 and odd_ratio <= 0.1 and can_decode(raw, "utf-16-be"):
-        return "utf-16-be"
-    return None
+    selected: str | None = None
+    if odd_ratio >= 0.3 and even_ratio <= 0.1 and le_valid:
+        selected = "utf-16-le"
+    elif even_ratio >= 0.3 and odd_ratio <= 0.1 and be_valid:
+        selected = "utf-16-be"
+    if selected is None:
+        return None
+
+    return EncodingDetection(
+        encoding=selected,
+        bom="none",
+        source="utf16-heuristic",
+        candidates=[selected],
+        confidence="probable",
+        requires_rule=True,
+        evidence={
+            "method": "utf16-nul-pattern",
+            "byte_length": len(raw),
+            "code_units": pairs,
+            "even_nul_count": even_nuls,
+            "odd_nul_count": odd_nuls,
+            "even_nul_ratio": round(even_ratio, 6),
+            "odd_nul_ratio": round(odd_ratio, 6),
+            "strong_lane_min": 0.3,
+            "weak_lane_max": 0.1,
+            "decode_valid": {
+                "utf-16-le": le_valid,
+                "utf-16-be": be_valid,
+            },
+            "selected": selected,
+        },
+    )
 
 
 def decode_text(raw: bytes, encoding: str, bom: str) -> str:
@@ -1169,17 +1267,32 @@ def encoding_rule_issues(rule_encoding: str, profile: FileProfile) -> list[str]:
     return []
 
 
+def encoding_rule_required_message(
+    profile: FileProfile,
+    *,
+    before_writing: bool = False,
+) -> str:
+    suffix = " before writing" if before_writing else ""
+    if profile.ambiguous_encoding:
+        candidates = ", ".join(profile.encoding_candidates)
+        return f"ambiguous encoding candidates ({candidates}); add a config rule{suffix}"
+    return (
+        f"uncertain encoding detection ({profile.encoding} via {profile.encoding_source}, "
+        f"confidence {profile.encoding_confidence}); add a config rule{suffix}"
+    )
+
+
 def ensure_semantic_text_safe(loaded: LoadedFile) -> None:
     if not loaded.profile.text_like or has_unsafe_control_characters(loaded.text):
         raise UniEditError(
             "refusing decoded text operation on binary or unsafe control content",
             code="unsafe_content",
         )
-    if loaded.profile.ambiguous_encoding and loaded.rule.encoding == "auto":
-        candidates = ", ".join(loaded.profile.encoding_candidates)
+    if loaded.profile.encoding_requires_rule and loaded.rule.encoding == "auto":
+        code = "ambiguous_encoding" if loaded.profile.ambiguous_encoding else "uncertain_encoding"
         raise UniEditError(
-            f"ambiguous encoding candidates ({candidates}); add a config rule before writing",
-            code="ambiguous_encoding",
+            encoding_rule_required_message(loaded.profile, before_writing=True),
+            code=code,
         )
 
 
