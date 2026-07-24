@@ -38,8 +38,18 @@ SKILL documents this in **Consumer repo setup**.
 - Repos without the plugin need not add `.uni-edit.toml`.
 - Narrow `[[rules]]` glob scoping remains available later without changing this default.
 
+## Amendment (2026-07-23, ADR-0019)
+
+The requirement to ship an explicit repository config remains accepted, but the
+wide template default is superseded. New consumer configs now use
+`defaults.managed = false` and opt reviewed risky paths in with exact rules;
+`init --scan` generates a non-activating proposal in that shape. Wide
+all-text management remains available only as an explicit repository-owner
+choice. Existing wide repositories are not silently migrated.
+
 ## References
 
 - `docs/findings/2026-06-19-agent-workflow-friction.md` (F12)
 - `docs/claude-code-integration.md` (strategy 1, managed-file flow)
+- ADR-0019
 - Session `session-d` (consumer-repo-a)

@@ -22,7 +22,8 @@ It exists to stop this failure mode:
 - `hooks/`: session-start hook for Claude-style plugin systems
 - `.opencode/plugins/uni-edit.js`: OpenCode adapter
 - `docs/architecture.md`: design document
-- `docs/implementation-plan.md`: phased plan
+- `docs/README.md`: documentation map and lifecycle
+- `docs/implementation-plan.md`: execution mirror of the active roadmap
 
 ## Quick start
 
@@ -342,6 +343,7 @@ The standard local gates are:
 ```bash
 python -m ruff check .
 python -m mypy src
+python scripts/docs_checks.py
 python -m unittest discover -v
 python scripts/release_checks.py
 ```

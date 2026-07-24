@@ -69,7 +69,7 @@ A JSON document listing the target file, expect_hash, and one or more structured
 _Avoid_: Patch file, diff spec
 
 **Spec staging**:
-Writing an edit spec to a temporary path before invoking `uni-edit apply`, because Phase 1 `apply` accepts only a file path.
+Writing an edit spec to a temporary path before invoking `uni-edit apply`; this is a fallback when the preferred `apply -` stdin path cannot be used.
 _Avoid_: Temp file workaround, spec file
 
 **Compound Bash invocation**:

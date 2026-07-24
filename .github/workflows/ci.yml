@@ -22,6 +22,8 @@ jobs:
         run: python -m ruff check .
       - name: Mypy
         run: python -m mypy src
+      - name: Documentation consistency
+        run: python scripts/docs_checks.py
       - name: Unit tests
         run: python -m unittest discover -v
 

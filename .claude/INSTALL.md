@@ -53,7 +53,9 @@ Inside a Claude Code session, run `/reload-plugins` after updates.
 
 - Claude Code auto-loads `hooks/hooks.json`. Do not set `"hooks"` in `.claude-plugin/plugin.json` (duplicate load error).
 - Hooks apply in any project that contains `.uni-edit.toml`; projects without it are unaffected.
-- Phase 2 MCP is deferred until Phase 1 plugin feedback is resolved. See `docs/adr/0002-defer-mcp-until-phase1-validated.md`.
+- The Phase 1 validation prerequisite in ADR-0002 is satisfied. MCP is eligible
+  for a separate proposal but is not part of the current roadmap; see ADR-0020
+  and `docs/findings/2026-07-23-deep-audit-and-roadmap.md`.
 - Agent CLI resolution is documented in `docs/adr/0003-agent-cli-via-global-path.md`.
 
 ## CLI resolution by layer

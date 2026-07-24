@@ -35,6 +35,14 @@ Every completed step must include:
 
 MCP, new encodings, AST-aware operations, additional adapters, and enterprise features remain deferred until both stages meet their exit criteria.
 
+## Outcome (2026-07-24)
+
+Stage 1 and Stage 2 passed their exit criteria under ADR-0011 through ADR-0019.
+The conditional expansion gate in this ADR is satisfied. ADR-0020 then
+established the S3.0 productization baseline before any capability expansion;
+completing either gate makes deferred capabilities eligible for prioritization,
+not automatically approved.
+
 ## Consequences
 
 Positive:
@@ -69,4 +77,3 @@ Rejected because arbitrary shell behavior cannot be completely classified with a
 - `docs/findings/2026-07-23-deep-audit-and-roadmap.md`
 - `docs/implementation-plan.md`
 - ADR-0002, ADR-0004, ADR-0006, ADR-0008, ADR-0009
-

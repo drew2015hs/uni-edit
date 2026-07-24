@@ -1,5 +1,9 @@
 # Claude Code 接入方案
 
+本文档同时保留现行集成设计和已完成 rollout 的历史记录。活动 backlog 与
+优先级只在 [`findings/2026-07-23-deep-audit-and-roadmap.md`](findings/2026-07-23-deep-audit-and-roadmap.md)
+维护；下方 Phase 1/1.5 checklist 是历史证据，不是未完成计划。
+
 本文档整理 uni-edit 与 Claude Code 的集成设计，基于：
 
 - uni-edit 当前实现（CLI、plugin、skill、hooks）
@@ -404,7 +408,7 @@ emit_pre_tool_deny "Use ./uni-edit instead of Edit/Write for this path."
 
 ---
 
-## 方案 C：MCP 原生工具（中期）
+## 方案 C：MCP 原生工具（候选提案，未批准）
 
 Claude Code plugin 支持 `mcpServers`（见 CC 源码 `types/plugin.ts`）。在 `.claude-plugin/plugin.json` 或 `.mcp.json` 中挂载 stdio server：
 
@@ -426,7 +430,8 @@ Claude Code plugin 支持 `mcpServers`（见 CC 源码 `types/plugin.ts`）。�
 
 - MCP 工具同样**不更新** `readFileState`。
 - 受管文件**不应**再走 Edit/Write；MCP + 方案 A 是正确组合。
-- 对应 `implementation-plan.md` Phase 4 待办项。
+- ADR-0002 的 Phase 1 验证前置条件已经满足；是否实现仍需独立提案，
+  不属于当前活动 backlog（ADR-0020）。
 
 ---
 
@@ -501,7 +506,7 @@ flowchart TB
         Plugin[Claude Code Plugin]
         Hooks[Pre/PostToolUse hooks]
         Skill[using-uni-edit skill]
-        MCPnode[MCP server 待实现]
+        MCPnode[MCP server 候选（未批准）]
     end
 
     subgraph L3 [第 3 层 — project policy]
@@ -530,7 +535,7 @@ flowchart TB
 | 4 | verify 触发 | Bash：**仅写操作后** `verify --changed` + **受管过滤** + **会话去重**；Edit/Write：每次 `verify FILE` |
 | 5 | CLI 路径 | **Plugin-bundled CLI 优先** → PATH fallback |
 | 6 | plugin.json | **skills** 声明；Claude Code **自动加载** `hooks/hooks.json`，manifest 中勿重复声明 `hooks` |
-| 13 | Phase 2 时机 | **先安装 plugin、收集反馈、修完 Phase 1 问题后再做 MCP**（见 ADR-0002） |
+| 13 | MCP 时机 | ADR-0002 的验证门槛已满足；MCP 仅获得独立提案资格，并未自动进入路线图（ADR-0020） |
 | 7 | 平台范围 | **仅 Claude Code**（Cursor 暂不纳入） |
 | 8 | readFileState | **故意绕过**；Read proof = anchor text + `expect_hash` |
 | 9 | deny 消息 | **两步工作流**：聚焦 read + 内置验证的 write；诊断时才 inspect/verify |
@@ -562,6 +567,8 @@ flowchart TB
 - 多匹配且未指定 `occurrence` 时 CLI 返回 `ambiguous_match`，拒绝写入。
 
 ## 推荐实施顺序
+
+以下 Phase 1/1.5 条目记录已经完成的 rollout。未来工作以活动登记表为准。
 
 ### Phase 1（优先）
 
@@ -603,10 +610,10 @@ consumer-repo-b 实测：编码保护有效，但 agent 效率与 PostToolUse �
 | 问题 | 修复 |
 |------|------|
 | SessionStart 已注入 SKILL，agent 仍调 `Skill(uni-edit:using-uni-edit)` | SKILL 明确禁止重复调用 Skill 工具 |
-| native `Write` 写 `/tmp` 编辑 spec 触发 PostToolUse verify | PostToolUse 仅对 `is_managed_file` 的 Write/Edit 跑 verify；SKILL 要求用 `printf` 写 `/tmp` |
+| native `Write` 写 `/tmp` 编辑 spec 触发 PostToolUse verify | PostToolUse 仅对 `is_managed_file` 的 Write/Edit 跑 verify；ADR-0007 后多编辑优先使用 `apply -` stdin |
 | `uni-edit replace --help` 触发 `verify --changed`（~8s） | `is_uni_edit_write_command` 将 `--help`/`-h` 视为只读 |
 | SessionStart 显示 `uni_edit_tool//uni-edit` | `uni_edit_cmd` 去掉 `CLAUDE_PLUGIN_ROOT` 尾部 `/` |
-| Agent 把多条 shell 命令链成「脚本」 | SKILL 说明 Phase 1 只有 Bash 工具；一次 Bash 只跑一条 `uni-edit`；Phase 2 MCP 提供 typed `uni_edit_*` 工具 |
+| Agent 把多条 shell 命令链成「脚本」 | SKILL 要求一次 Bash 只运行一个 `uni-edit` 调用；typed MCP 仍是未批准候选，不是既定 Phase 2 交付 |
 
 详见 `docs/adr/0004-phase1-5-workflow-noise.md`。
 
@@ -647,19 +654,20 @@ claude plugin list   # 确认 uni-edit@uni-edit-dev enabled
 
 安装后在新会话中执行 `/reload-plugins` 以加载 hooks。
 
-### Phase 2（门禁：Phase 1 验证通过）
+### MCP 候选（验证门槛已满足，仍需独立批准）
 
-**前置条件**：plugin 已安装并在真实任务中跑通；反馈的问题已修复。详见 `docs/adr/0002-defer-mcp-until-phase1-validated.md`。
+Plugin 已在真实任务中跑通，ADR-0002 的条件已满足并由 ADR-0020
+取代为当前优先级决策。若未来批准 MCP 提案，候选范围包括：
 
-- [ ] 实现 `src/uni_edit/mcp.py`（或独立 MCP 包）
-- [ ] plugin 挂载 `mcpServers`
-- [ ] 更新 `skills/using-uni-edit/SKILL.md`：优先 MCP，Bash 作 fallback
+- 实现 `src/uni_edit/mcp.py`（或独立 MCP 包）；
+- plugin 挂载 `mcpServers`；
+- 更新 `skills/using-uni-edit/SKILL.md`：明确 MCP 与 Bash fallback。
 
-### Phase 3（可选）
+### 其他未批准候选
 
-- [ ] `FileChanged` hook：外部改动时触发 verify
-- [x] `.claude/INSTALL.md` 安装说明
-- [ ] 与 `verify --changed` 接入 CI / pre-commit
+- `FileChanged` hook：外部改动时触发 verify；
+- `verify --changed` 接入 pre-commit；
+- `.claude/INSTALL.md` 安装说明已经完成。
 
 ---
 

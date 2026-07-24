@@ -1,14 +1,19 @@
 # Deep audit and staged product roadmap (2026-07-23)
 
+<!-- docs-status: active-register -->
+
+Document status: **active canonical register**. `docs/implementation-plan.md`
+mirrors execution; dated findings and checkpoints are archived evidence.
+
 ## Executive decision
 
 `uni-edit` solves a real but deliberately narrow problem: AI agents can make a small semantic edit while their native save path rewrites the entire file and changes encoding, BOM, newline distribution, or trailing-newline behavior.
 
 The byte-first core, UTF-8 text view, content anchors, and `expect_hash` are
 worth keeping. The audited Stage 1 and Stage 2 hardening work is complete under
-ADR-0011 through ADR-0019. S3.0 now establishes the static-analysis,
-packaging/release, and documentation-consistency baseline under ADR-0020 before
-capability expansion. The tool is suitable for explicit-scope repository use,
+ADR-0011 through ADR-0019. S3.0 completed the static-analysis,
+packaging/release, and documentation-consistency baseline under ADR-0020 through
+ADR-0023. The tool is suitable for explicit-scope repository use,
 but its shell hooks remain defense-in-depth guardrails rather than a production
 security sandbox.
 
@@ -18,7 +23,8 @@ Release decision:
 - broad installation across ordinary UTF-8 repositories: **go with the Stage 2
   narrow default; wide all-text scope remains opt-in**;
 - claim that hooks are an unbypassable sandbox: **no-go**;
-- MCP, more encodings, AST-aware edits, and additional adapters: **deferred until S3.0 passes**.
+- MCP, AST-aware edits, and additional adapters: **eligible only for separate,
+  demand-backed proposals; completing S3.0 does not approve them**.
 
 ## Audit method and baseline
 
@@ -75,6 +81,16 @@ S3.0.2 validation on 2026-07-24:
 - MIT licensing and ignored build/cache outputs complete the package hygiene
   baseline; package-registry publication remains deliberately manual.
 
+S3.0.3 validation on 2026-07-24:
+
+- one documentation map distinguishes the canonical register, execution mirror,
+  ADR decisions, and archived evidence;
+- every ADR has an explicit status, satisfied conditional gates have outcomes,
+  and later narrow-policy decisions amend the original wide-template decision;
+- a standard-library documentation checker validates lifecycle markers, ADR
+  continuity/status/references, local links, active issue status, and S3.0
+  execution mirrors locally and in CI.
+
 ## Problem register
 
 Statuses are `open`, `in_progress`, `done`, or `accepted`. Priorities are P0 (trust boundary), P1 (required product quality), and P2 (follow-up).
@@ -115,7 +131,7 @@ Statuses are `open`, `in_progress`, `done`, or `accepted`. Priorities are P0 (tr
 | A32 | P2 | open | No file-size/token guard prevents accidental full reads of very large files. | Agent reads have configurable limits and actionable truncation metadata. |
 | A33 | P2 | done | The project lacked CI, a tag contract, licensing, clean packaging, and an authoritative version. | ADR-0022: pinned builds, MIT metadata, checked version mirrors, three-platform install smoke, reproducible wheel/sdist validation, and gated tag releases pass. |
 | A34 | P2 | done | Static checks were not clean: Mypy reported source errors and Ruff reported the intentional test bootstrap import order. | ADR-0021: repository-wide Ruff, strict Mypy, focused renderer regression, and the Python 3.12 quality CI job pass. |
-| A35 | P2 | open | Documentation contains stale decisions, including pre-stdin spec-staging terminology and contradictory backlog status. | Current docs and ADR statuses agree. |
+| A35 | P2 | done | Documentation contained stale decisions, including pre-stdin spec-staging terminology and contradictory backlog status. | ADR-0023: one canonical register, explicit archive/supersession markers, resolved local links, and CI-enforced documentation checks agree. |
 
 ## Stage 1 - trustworthy write boundary
 
@@ -249,14 +265,14 @@ capability surface.
 
 ### S3.0 Productization baseline
 
-Status: in progress from 2026-07-24 under ADR-0020.
+Status: complete on 2026-07-24 under ADR-0020 through ADR-0023.
 
 - S3.0.1 closed A34 under ADR-0021 with a CI-enforced, repository-wide Ruff
   and strict Mypy baseline;
 - S3.0.2 closed A33 under ADR-0022 with one authoritative version, MIT package
   metadata, reproducible wheel/sdist checks, and tag-driven multi-platform CI;
-- S3.0.3 closes A35 by reconciling current documentation and adding automated
-  decision/status consistency checks.
+- S3.0.3 closed A35 under ADR-0023 by reconciling current documentation and
+  adding automated lifecycle, decision, status, reference, and link checks.
 
 S3.0 exit criteria:
 
@@ -269,17 +285,17 @@ S3.0 exit criteria:
 - current documentation has one active backlog and clearly labels historical
   or superseded decisions.
 
-### Deferred Stage 3 expansion
+### Demand-driven Stage 3 expansion
 
-Only after S3.0:
+With S3.0 complete, the current ordering is:
 
 - S3.1 read-size/token limits and encoding-detection evidence (A31-A32);
 - S3.2 additional encodings backed by validated consumer demand (A30);
-- MCP or a persistent daemon;
-- enterprise audit/event log;
-- cross-file transactions;
-- additional agent adapters;
-- AST-aware operations.
+- MCP or a persistent daemon (separate proposal, not active backlog);
+- enterprise audit/event log (separate proposal, not active backlog);
+- cross-file transactions (separate proposal, not active backlog);
+- additional agent adapters (separate proposal, not active backlog);
+- AST-aware operations (separate proposal, not active backlog).
 
 These features must build on the stable policy, revision, quality, and release
 model rather than create parallel semantics.
@@ -305,4 +321,5 @@ Each implementation step must:
 2. add or amend an ADR for material decisions;
 3. add regression tests;
 4. run focused and full verification appropriate to risk;
-5. commit only that completed step.
+5. run `python scripts/docs_checks.py`;
+6. commit only that completed step.

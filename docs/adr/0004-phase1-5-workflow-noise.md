@@ -63,8 +63,18 @@ MCP changes *how* the allowed write path is invoked; hooks remain the enforcemen
 3. Write `/tmp` spec + separate `uni-edit apply` tool call
 4. Never chain shell redirects and `uni-edit` in one Bash
 
-Item 3's ban on native Write for `/tmp` is relaxed for split tool calls only; chaining remains forbidden.## References
+Item 3's ban on native Write for `/tmp` is relaxed for split tool calls only; chaining remains forbidden.
+
+## Amendment (2026-07-24, Stage 2 outcome)
+
+ADR-0016 and ADR-0017 removed most routine CLI and context noise without an MCP
+transport: the normal path is a focused `read --agent` followed by a compact,
+self-verifying write, and SessionStart injects only a small policy summary.
+MCP remains a possible typed transport, not a requirement for acceptable UX.
+
+## References
 
 - Session analysis: `session-c`
-- ADR-0002 (defer MCP), ADR-0003 (global PATH)
+- ADR-0002 (superseded MCP gate), ADR-0003 (global PATH)
+- ADR-0016, ADR-0017, ADR-0020
 - `hooks/lib.sh`, `hooks/post-tool-verify`, `skills/using-uni-edit/SKILL.md`

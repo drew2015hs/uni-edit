@@ -1,5 +1,9 @@
 # Managed files bypass Claude Code readFileState
 
+## Status
+
+Accepted (2026-06-17)
+
 Claude Code enforces read-before-write through `readFileState`, a session-level LRU cache updated only by the Read, Edit, and Write tools. uni-edit deliberately does not participate in that cache.
 
 For managed files, PreToolUse hooks deny native Edit and Write. The agent must use uni-edit instead. That path bypasses `readFileState` on purpose: the goal is not to preserve Claude Code's session gate, but to preserve each file's byte profile.

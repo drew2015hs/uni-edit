@@ -1,0 +1,28 @@
+# Documentation map
+
+This directory separates current product truth from historical evidence.
+
+| Document class | Authority and lifecycle |
+|---|---|
+| [Active audit register and roadmap](findings/2026-07-23-deep-audit-and-roadmap.md) | The only canonical source for issue priority, status, acceptance evidence, and open work. |
+| [Implementation plan](implementation-plan.md) | An execution mirror of scheduled roadmap steps; it must not create an independent backlog. |
+| [Architecture](architecture.md) and [Claude Code integration](claude-code-integration.md) | Current design and operator guidance. Historical rollout sections are labelled and do not own status. |
+| [ADRs](adr/) | Durable decisions. Every ADR has an explicit status and records an outcome, amendment, or superseding ADR when later work changes its scheduling or defaults. |
+| Dated [findings](findings/) other than the active register, and [checkpoints](checkpoints/) | Archived historical evidence. Time-bound "open", "next", and phase language is context, not current work. |
+| [Backups](backups/) | Frozen snapshots retained for recovery; excluded from current-document checks. |
+
+The root [README](../README.md) is the user-facing product entry point.
+`CONTEXT.md` defines shared terminology, while repository and adapter policy
+files define agent behavior.
+
+## Update rules
+
+1. Add or change issue status only in the active register.
+2. Mirror an approved execution step in the implementation plan.
+3. Record material decisions in a new ADR or an explicit amendment/outcome.
+4. Never revive an archived findings or checkpoint file as a backlog.
+5. Run `python scripts/docs_checks.py` before committing documentation changes.
+
+The checker enforces ADR numbering/status/references, lifecycle markers, local
+Markdown links, the canonical open-issue set, S3.0 execution status, and known
+stale active wording.

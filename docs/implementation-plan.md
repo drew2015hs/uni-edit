@@ -1,5 +1,11 @@
 # uni-edit 实施计划
 
+<!-- docs-status: execution-mirror -->
+
+本文件是执行清单，不是独立 backlog。问题状态、优先级和验收证据以
+[`docs/findings/2026-07-23-deep-audit-and-roadmap.md`](findings/2026-07-23-deep-audit-and-roadmap.md)
+为唯一活动登记表；历史记录的定位见 [`docs/README.md`](README.md)。
+
 ## Phase 1: 最小闭环
 
 - [x] 固定架构边界和协议
@@ -46,7 +52,8 @@
 - [x] 增加 `insert_before` / `insert_after`
 - [x] 增加更严格的歧义编码处理（输出候选集并拒绝未锁定的歧义写入）
 - [x] 增加 `verify --changed` 与 git 集成
-- [ ] 增加 MCP / plugin 级直接调用能力（**门禁**：Phase 1 Claude Code plugin 验证通过后再做，见 `docs/adr/0002-defer-mcp-until-phase1-validated.md`）
+- Deferred：MCP / plugin 级直接调用能力。ADR-0002 的验证前置条件已满足，
+  但该能力仍需独立提案和优先级决策（ADR-0020）。
 - [x] 增加更细粒度字节范围替换
 - [x] CLI `--require-hash` 默认开，`--no-require-hash` opt-out（grill F5，2026-06-19）
 - [x] CLI `read --lines START-END` 与 `inspect --field sha256`（grill F7，2026-06-19）
@@ -58,19 +65,24 @@
 
 ## Grill 2026-06-19
 
-Session `session-d`（consumer-repo-a）摩擦条目 F1–F18 已全部商讨；未决工程项收敛于本文件 Phase 4 与 [`docs/findings/2026-06-19-agent-workflow-friction.md`](findings/2026-06-19-agent-workflow-friction.md) F18 状态表。
+Session `session-d`（consumer-repo-a）摩擦条目 F1–F18 已全部商讨。
+原 findings 和 checkpoint 已归档；其中已实现结论保留为历史证据，未完成
+能力不再形成独立 backlog。
 
 ## 当前实现范围
 
-当前已完成 Phase 1 到 Phase 3、Claude Code 硬约束 hooks，以及 Phase 4 中的结构化插入、歧义编码保护、`verify --changed` 和字节范围替换。
+当前已完成 Phase 1 到 Phase 3、Claude Code 硬约束 hooks，以及旧 Phase 4
+中的结构化插入、歧义编码保护、`verify --changed` 和字节范围替换。
 
-MCP server 刻意延后：先在本仓库安装 plugin（`uni-edit@uni-edit-dev`）、收集使用反馈并修复 Phase 1 问题，再进入 Phase 2。安装说明见 `.claude/INSTALL.md`。
+MCP 的 Phase 1 验证门槛已经满足，但通过门槛不等于批准实施。它与 daemon、
+审计日志、跨文件事务、额外 adapter 和 AST 操作一样，需要另行提案。
 Phase 1 使用反馈（consumer-repo-b session `session-a`）已修复：PostToolUse 仅在写操作 Bash 后触发 verify、会话级警告去重、skill 明确 CLI 路径与简短输出模板。详见 `docs/claude-code-integration.md` Phase 1 反馈小节。
 ADR-0003：`scripts/install-cli-path.sh` 将 CLI 链到 `~/.local/bin`；消费仓可放 `./uni-edit` 包装。见 `docs/adr/0003-agent-cli-via-global-path.md`。
 
 ## Hardening program (2026-07-23)
 
-ADR-0010 pauses feature expansion until two audited stages are complete. The issue register, evidence, acceptance criteria, and status source of truth are in [`docs/findings/2026-07-23-deep-audit-and-roadmap.md`](findings/2026-07-23-deep-audit-and-roadmap.md).
+ADR-0010 的 Stage 1/2 扩展门槛已完成；ADR-0020 随后要求先完成 S3.0
+产品化基线。问题登记、证据、验收条件和状态 source of truth 均在活动登记表。
 
 ### Stage 1: trustworthy write boundary
 
@@ -94,12 +106,13 @@ expansion:
 
 - [x] S3.0.1 clean, CI-enforced Ruff and strict Mypy baseline (A34, ADR-0021)
 - [x] S3.0.2 unified version, package/license hygiene, and multi-platform tag release pipeline (A33, ADR-0022)
-- [ ] S3.0.3 current-document reconciliation and automated consistency checks (A35)
+- [x] S3.0.3 current-document reconciliation and automated consistency checks (A35, ADR-0023)
 
-After S3.0, Stage 3 expansion remains demand-driven:
+S3.0 已完成。活动登记表中剩余开放项仅为 A30-A32，后续仍按需求驱动：
 
 - [ ] S3.1 bounded agent reads and explicit encoding-detection evidence (A31-A32)
 - [ ] S3.2 additional encodings with consumer fixtures (A30)
-- [ ] MCP/daemon, audit log, cross-file transactions, additional adapters, and AST-aware operations
+- Deferred proposals (not active backlog): MCP/daemon, audit log, cross-file
+  transactions, additional adapters, and AST-aware operations.
 
 Each checked item requires focused tests, relevant full regression, an ADR or ADR amendment, documentation/status updates, and a dedicated commit.
