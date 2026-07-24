@@ -112,7 +112,7 @@ Statuses are `open`, `in_progress`, `done`, or `accepted`. Priorities are P0 (tr
 | A13 | P1 | done | `verify --changed` uses newline-delimited Git text output; quoted/non-ASCII filenames can be skipped. | Git collection uses `-z`, filesystem decoding, and output-safe path rendering. |
 | A14 | P1 | done | Managed-only changed-file scope and `--all-files` diagnostics are implemented; successful JSON still emits full profiles. | `verify --changed --agent` emits a compact summary and failures only; detailed JSON remains available for diagnosis. |
 | A15 | P1 | accepted | Atomic replacement preserves mode only; inode identity, hardlinks, xattrs, ACLs, flags, and ownership semantics are not fully preserved. | ADR-0014 narrows the guarantee: mode, owner/group, and available xattrs are preserved; hardlinks/flags are rejected; inode, timestamps, ACLs, and unavailable xattr APIs remain outside the guarantee. |
-| A16 | P1 | done | Full skill injection costs roughly 3k model tokens at startup/clear/compact and is duplicated by plugin skill discovery. | SessionStart is 586 bytes and points to the detailed skill for on-demand loading. |
+| A16 | P1 | done | Full skill injection costs roughly 3k model tokens at startup/clear/compact and is duplicated by plugin skill discovery. | ADR-0017 reduced SessionStart to a 586-byte literal; ADR-0033 later replaced adapter copies with one 662-byte shared bootstrap while retaining the sub-1KB context budget and on-demand skill. |
 | A17 | P1 | done | Required `inspect -> read -> write -> verify` repeats profile loading and verification already embedded in JSON writes. | Normal local edit is a focused `read --agent` followed by a verified `replace`/`patch`/`apply --agent`; inspect and verify are diagnostic. |
 | A18 | P1 | done | `read --lines --json` duplicates content in `text` and `lines[].text`; write responses echo full profile and matched text. | Agent format returns only revision, risk flags, selected lines, and a compact verified result; detailed JSON remains backward compatible. |
 | A19 | P1 | done | Hook implementation starts multiple Bash/Python/CLI processes per tool call. | Each entry hook invokes one Python decision process; bundled policy and verification APIs run in-process, with CLI fallback only when the bundle cannot be imported. |
@@ -138,7 +138,7 @@ Statuses are `open`, `in_progress`, `done`, or `accepted`. Priorities are P0 (tr
 | A39 | P1 | done | Truncated reads expose a next line but require callers to reconstruct the path, range, revision, and limits manually. | ADR-0030: progressing linear truncations return a versioned shell-safe continuation bound to canonical path, raw revision, remaining actual range, semantic effective policy, config mode, and budgets; malformed, oversized, stale, path-drifted, or policy-drifted tokens fail closed. |
 | A40 | P1 | done | Agent read budgets counted decoded content but omitted JSON objects, escaping, metadata, continuation tokens, and the final newline; actual stdout could exceed the advertised limit. | ADR-0031: agent limits now measure the exact compact UTF-8 stdout plus one LF, select a maximal complete-line prefix, fail explicitly on fixed/mandatory envelopes, preserve JSON content semantics, and bind `uec2` continuations to their compact/content budget scope. |
 | A41 | P2 | done | Cross-file work had no all-preflight operation or conditional rollback after a mid-commit failure. | ADR-0032: explicit version 2 batches preflight every same-config existing target and candidate, stage forward/rollback images before one barrier, commit atomically per path, reverse-roll back only proven candidate versions, preserve detected external changes, and report committed/rolled-back/partial states without claiming cross-path or crash atomicity. |
-| A42 | P1 | open | OpenCode injects the full skill on every session, and adapter doctor checks reuse Claude artifacts for unrelated hosts. | Share a sub-1KB bootstrap, keep detailed guidance on demand, and make adapter diagnostics platform-specific without overstating enforcement. |
+| A42 | P1 | done | OpenCode injects the full skill on every session, and adapter doctor checks reuse Claude artifacts for unrelated hosts. | ADR-0033: a 662-byte shared bootstrap feeds SessionStart/OpenCode/Gemini while the full skill stays on demand; doctor now checks each host's own artifacts/runtime and only complete Claude reports write/post-verify hard guardrails. |
 
 ## Stage 1 - trustworthy write boundary
 
@@ -217,9 +217,11 @@ the compact format is an explicit agent-oriented presentation.
 
 ### S2.2 Minimal always-on context
 
-Status: done on 2026-07-23 under ADR-0017. SessionStart is 586 bytes, the
-detailed skill is on demand, and success paths remain silent. Windows capability
-reporting was completed by S2.3 under ADR-0018.
+Status: done on 2026-07-23 under ADR-0017. Its original SessionStart literal
+was 586 bytes; ADR-0033 now uses one 662-byte shared adapter bootstrap while
+keeping emitted context below 1,000 bytes. The detailed skill is on demand and
+success paths remain silent. Windows capability reporting was completed by
+S2.3 under ADR-0018.
 
 - replace full SessionStart skill injection with a short policy summary;
 - retain the detailed skill for on-demand loading;
@@ -323,14 +325,16 @@ With S3.0 and S3.1 complete, the active ordering is:
     enforcement, maximal complete-line selection, fixed-envelope and
     mandatory-span failures, scope-bound `uec2` continuation, and unchanged
     detailed JSON content budgets;
-- S3.4 bounded workflow expansion is in progress under ADR-0026:
+- S3.4 bounded workflow expansion is complete under ADR-0026:
   - S3.4.1 closed A41 under ADR-0032 with explicit version 2 same-root batches,
     all-target revision/candidate preflight, staged forward/rollback images,
     per-path ordered commit, reverse conditional rollback, live result hashes,
     and explicit `committed`/`rolled_back`/`partial_commit` states without
     cross-path, kernel-CAS, or crash-atomic claims;
-  - S3.4.2 remains approved for compact shared bootstrap and adapter-specific
-    diagnostics;
+  - S3.4.2 closed A42 under ADR-0033 with one sub-1KB shared bootstrap,
+    on-demand detailed guidance, adapter-specific artifact/runtime evidence,
+    and explicit session-hook/write-guard/post-verify capabilities that never
+    infer Claude enforcement for another host;
 - MCP or a persistent daemon (separate proposal, not active backlog);
 - enterprise audit/event log (separate proposal, not active backlog);
 - new adapter transports beyond the existing hosts (separate proposal, not

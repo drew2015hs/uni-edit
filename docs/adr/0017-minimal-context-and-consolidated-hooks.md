@@ -34,7 +34,9 @@ SessionStart injects only a compact policy summary:
   complex anchors, risks, or troubleshooting.
 
 The emitted SessionStart payload has a regression budget below 1,000 bytes.
-The current Claude-shaped payload is 586 bytes.
+At this decision's acceptance, the Claude-shaped payload was 586 bytes.
+ADR-0033 later replaced the literal with a 662-byte shared adapter source while
+retaining the sub-1KB emitted-context budget.
 
 Each Pre/PostToolUse entry script reads standard input with a Bash builtin and
 invokes exactly one embedded Python decision. That process performs parsing,

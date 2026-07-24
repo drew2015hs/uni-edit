@@ -18,7 +18,7 @@ It exists to stop this failure mode:
 
 - `src/uni_edit/`: Python implementation
 - `uni-edit`: local runner so agents can call `./uni-edit ...` without installation
-- `skills/using-uni-edit/`: behavior contract for skill-aware agents
+- `skills/using-uni-edit/`: sub-1KB shared bootstrap plus detailed on-demand skill
 - `hooks/`: session-start hook for Claude-style plugin systems
 - `.opencode/plugins/uni-edit.js`: OpenCode adapter
 - `docs/architecture.md`: design document
@@ -350,8 +350,12 @@ UTF-8 before inserting non-ASCII text; no conversion is automatic.
 
 Checks the runtime, CLI, config, policy scope, Git, and selected adapter. Its
 adapter result is explicit: `hard_guardrail`, `guidance_only`, or
-`unavailable`. For Claude Code, the hard-guardrail result requires the complete
-executable hook bundle.
+`unavailable`, with host-specific artifact issues and separate bootstrap,
+skill, session-hook, native-write-guard, and post-write-verification evidence.
+Only Claude can report `hard_guardrail`, and only when its own complete hook
+bundle and Bash runtime pass. Files from one adapter never prove another
+adapter's capabilities. See
+[ADR-0033](docs/adr/0033-shared-adapter-bootstrap-and-honest-diagnostics.md).
 
 ### `verify`
 
@@ -416,7 +420,9 @@ This repository includes multiple integration layers:
 
 ### Claude Code: after you change this repo
 
-Run this checklist whenever you change CLI, hooks, or `skills/using-uni-edit/SKILL.md` and want agents to pick it up. First-time install is in `.claude/INSTALL.md`.
+Run this checklist whenever you change CLI, hooks, `BOOTSTRAP.md`, or
+`skills/using-uni-edit/SKILL.md` and want agents to pick it up. First-time
+install is in `.claude/INSTALL.md`.
 
 ```bash
 # 1. Refresh the local marketplace (this repo is the source)
@@ -438,7 +444,10 @@ which uni-edit && readlink "$(which uni-edit)"
 uni-edit inspect . --json
 ```
 
-In an **already open** Claude Code session, run `/reload-plugins` so SessionStart picks up the updated minimal policy and plugin skill. New sessions load automatically; the full skill is discovered and loaded only when detailed guidance is needed.
+In an **already open** Claude Code session, run `/reload-plugins` so SessionStart
+picks up the shared bootstrap and skill directory. New sessions load
+automatically; the full skill is discovered and loaded only when detailed
+guidance is needed.
 
 **Consumer repos** (for example `consumer-repo-a`): if the repo root has a `./uni-edit` wrapper that delegates to `PATH`, step 3 is enough; no wrapper edit needed. Re-copy `.uni-edit.toml` or permission templates only when those files change in `docs/`.
 
@@ -487,16 +496,20 @@ tool permissions together with core candidate preflight and post-write/Git
 verification; do not treat hook approval as proof that an untrusted command is
 safe.
 
-SessionStart injects a compact policy summary (regression budget: below 1,000
-bytes) and leaves the full `using-uni-edit` skill on demand. Successful hooks
-emit only `{}`; errors and denials include a concise `next_action`. Each
-Pre/PostToolUse entry script starts one Python decision process and calls the
-bundled core in-process when available.
+`skills/using-uni-edit/BOOTSTRAP.md` is the single routine-policy source for
+Claude/Cursor SessionStart, OpenCode system injection, and Gemini import. The
+source is 662 UTF-8 bytes; emitted SessionStart and OpenCode contexts have a
+regression budget below 1,000 bytes. The full `using-uni-edit` skill stays
+discoverable on demand. Successful hooks emit only `{}`; errors and denials
+include a concise `next_action`. Each Pre/PostToolUse entry script starts one
+Python decision process and calls the bundled core in-process when available.
 
-Claude Code has the hard guardrail only when its hook runner can execute these
-scripts. On Windows, Git Bash is required; `run-hook.cmd` exits nonzero with a
-visible error when Bash is unavailable. Cursor, OpenCode, Gemini, and Codex
-guidance files do not by themselves provide equivalent hard enforcement.
+Claude Code has the hard guardrail only when its hook runner can execute its
+Session/Pre/Post scripts. On Windows, Git Bash is required; `run-hook.cmd`
+exits nonzero with a visible error when Bash is unavailable. Cursor currently
+has only SessionStart; OpenCode, Gemini, Codex, and standalone use guidance
+transports. None of those paths by itself provides equivalent write blocking
+or post-write verification.
 
 ## Current scope
 

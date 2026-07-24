@@ -5,12 +5,7 @@ import { fileURLToPath } from "url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "../..");
 const skillsDir = path.join(repoRoot, "skills");
-const skillPath = path.join(skillsDir, "using-uni-edit", "SKILL.md");
-
-function stripFrontmatter(content) {
-  const match = content.match(/^---\n[\s\S]*?\n---\n([\s\S]*)$/);
-  return match ? match[1] : content;
-}
+const bootstrapPath = path.join(skillsDir, "using-uni-edit", "BOOTSTRAP.md");
 
 export const UniEditPlugin = async () => ({
   config: async (config) => {
@@ -21,17 +16,13 @@ export const UniEditPlugin = async () => ({
     }
   },
   "experimental.chat.system.transform": async (_input, output) => {
-    if (!fs.existsSync(skillPath)) {
-      return;
+    if (!fs.existsSync(bootstrapPath)) {
+      throw new Error(`uni-edit bootstrap is missing: ${bootstrapPath}`);
     }
 
-    const content = stripFrontmatter(fs.readFileSync(skillPath, "utf8"));
+    const content = fs.readFileSync(bootstrapPath, "utf8").trim();
     (output.system ||= []).push(
       `<EXTREMELY_IMPORTANT>
-You are working in a repository that uses uni-edit.
-
-The using-uni-edit skill is already loaded below. Do not load it again.
-
 ${content}
 </EXTREMELY_IMPORTANT>`
     );

@@ -1218,7 +1218,22 @@ def agent_doctor_result(payload: dict[str, object]) -> dict[str, object]:
         adapter_summary = {
             "name": adapter.get("name"),
             "enforcement": adapter.get("enforcement"),
+            "bootstrap_available": adapter.get("bootstrap_available"),
+            "skill_available": adapter.get("skill_available"),
+            "hooks_available": adapter.get("hooks_available"),
+            "write_guard_available": adapter.get("write_guard_available"),
+            "post_write_verify_available": adapter.get(
+                "post_write_verify_available"
+            ),
+            "runtime": adapter.get("runtime"),
+            "runtime_available": adapter.get("runtime_available"),
         }
+        artifact_issues = adapter.get("artifact_issues")
+        if isinstance(artifact_issues, list) and artifact_issues:
+            adapter_summary["artifact_issues"] = artifact_issues
+        action = adapter.get("action")
+        if isinstance(action, str):
+            adapter_summary["action"] = action
     result = {
         "ok": payload["ok"],
         "adapter": adapter_summary,

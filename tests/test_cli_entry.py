@@ -1338,6 +1338,13 @@ class CliEntryTests(unittest.TestCase):
             self.assertTrue(payload["ok"])
             self.assertEqual(payload["adapter"]["name"], "claude")
             self.assertEqual(payload["adapter"]["enforcement"], "hard_guardrail")
+            self.assertTrue(payload["adapter"]["bootstrap_available"])
+            self.assertTrue(payload["adapter"]["skill_available"])
+            self.assertTrue(payload["adapter"]["hooks_available"])
+            self.assertTrue(payload["adapter"]["write_guard_available"])
+            self.assertTrue(payload["adapter"]["post_write_verify_available"])
+            self.assertEqual(payload["adapter"]["runtime"], "bash")
+            self.assertTrue(payload["adapter"]["runtime_available"])
             self.assertNotIn("next_action", payload)
 
             standalone = self.run_cli(
@@ -1355,7 +1362,38 @@ class CliEntryTests(unittest.TestCase):
                 standalone_payload["adapter"]["enforcement"],
                 "guidance_only",
             )
+            self.assertFalse(standalone_payload["adapter"]["bootstrap_available"])
+            self.assertFalse(standalone_payload["adapter"]["hooks_available"])
+            self.assertFalse(standalone_payload["adapter"]["write_guard_available"])
+            self.assertIsNone(standalone_payload["adapter"]["runtime_available"])
             self.assertIn("adapter", standalone_payload["warnings"])
+            self.assertIn("native write tools", standalone_payload["adapter"]["action"])
+
+            opencode = self.run_cli(
+                "doctor",
+                str(root),
+                "--adapter",
+                "opencode",
+                "--agent",
+                cwd=root,
+            )
+
+            self.assertEqual(opencode.returncode, 0, opencode.stderr)
+            opencode_payload = json.loads(opencode.stdout)
+            self.assertEqual(
+                opencode_payload["adapter"]["enforcement"],
+                "guidance_only",
+            )
+            self.assertTrue(opencode_payload["adapter"]["bootstrap_available"])
+            self.assertTrue(opencode_payload["adapter"]["skill_available"])
+            self.assertFalse(opencode_payload["adapter"]["hooks_available"])
+            self.assertFalse(opencode_payload["adapter"]["write_guard_available"])
+            self.assertFalse(
+                opencode_payload["adapter"]["post_write_verify_available"]
+            )
+            self.assertEqual(opencode_payload["adapter"]["runtime"], "host_managed")
+            self.assertIsNone(opencode_payload["adapter"]["runtime_available"])
+            self.assertIn("does not block", opencode_payload["adapter"]["action"])
 
     def test_cli_init_scan_writes_narrow_non_overwriting_proposal(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

@@ -80,19 +80,21 @@ class UniEditTests(unittest.TestCase):
     def test_doctor_requires_the_shared_hook_library(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
-            hooks = root / "hooks"
-            hooks.mkdir()
-            for name in (
-                "hooks.json",
-                "run-hook.cmd",
-                "session-start",
-                "pre-tool-guard",
-                "pre-tool-bash-guard",
-                "post-tool-verify",
+            for relative_path in (
+                ".claude-plugin/plugin.json",
+                "skills/using-uni-edit/BOOTSTRAP.md",
+                "skills/using-uni-edit/SKILL.md",
+                "hooks/hooks.json",
+                "hooks/run-hook.cmd",
+                "hooks/session-start",
+                "hooks/pre-tool-guard",
+                "hooks/pre-tool-bash-guard",
+                "hooks/post-tool-verify",
             ):
-                path = hooks / name
+                path = root / relative_path
+                path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text("{}\n", encoding="utf-8")
-                if name != "hooks.json":
+                if relative_path.startswith("hooks/") and path.suffix != ".json":
                     path.chmod(0o755)
 
             with mock.patch(
@@ -100,14 +102,19 @@ class UniEditTests(unittest.TestCase):
                 return_value="/bin/bash",
             ):
                 missing = diagnose_adapter("claude", root)
-                (hooks / "lib.sh").write_text("#!/bin/bash\n", encoding="utf-8")
-                (hooks / "lib.sh").chmod(0o755)
+                lib_path = root / "hooks" / "lib.sh"
+                lib_path.write_text("#!/bin/bash\n", encoding="utf-8")
                 complete = diagnose_adapter("claude", root)
 
             self.assertEqual(missing["enforcement"], "unavailable")
             self.assertIn("missing:hooks/lib.sh", missing["hook_issues"])
+            self.assertIn("missing:hooks/lib.sh", missing["artifact_issues"])
             self.assertEqual(complete["enforcement"], "hard_guardrail")
             self.assertEqual(complete["hook_issues"], [])
+            self.assertEqual(complete["artifact_issues"], [])
+            self.assertTrue(complete["bootstrap_available"])
+            self.assertTrue(complete["write_guard_available"])
+            self.assertTrue(complete["post_write_verify_available"])
 
     def test_inspect_utf8_bom_file(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

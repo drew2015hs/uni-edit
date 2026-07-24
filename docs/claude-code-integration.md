@@ -679,7 +679,9 @@ consumer-repo-b 实测：编码保护有效，但 agent 效率与 PostToolUse �
 
 | 问题 | 当前决策 |
 |------|----------|
-| SessionStart 全文注入约 13 KB | 改为 586 字节最小策略；完整 skill 按需加载 |
+| SessionStart 全文注入约 13 KB | 读取 662-byte 共享 bootstrap，最终 context 低于 1,000 bytes；完整 skill 按需加载 |
+| OpenCode/Gemini 默认加载完整 skill 或独立摘要 | SessionStart、OpenCode、Gemini 共用 `BOOTSTRAP.md`，避免策略和 token budget 漂移 |
+| doctor 用 Claude hooks 判断所有 adapter | 各宿主独立检查 transport/artifact/runtime，并分别报告 bootstrap、skill、hook、write guard 与 post verify |
 | 每次 hook 串行启动多个 Python/CLI helper | 每个入口只启动一个 Python 决策进程；优先直接调用随插件分发的 core |
 | 成功输出也提示下一步 | 成功只返回 `{}`；仅错误或 deny 返回 `next_action` |
 | Windows 找不到 Bash 时静默放行 | `run-hook.cmd` 明确报错并返回非零；`doctor` 同时检查完整 hook bundle 与可执行能力 |
@@ -699,7 +701,8 @@ uni-edit doctor --adapter claude --agent
 ```
 
 输出会把 adapter 标记为 `hard_guardrail`、`guidance_only` 或
-`unavailable`，避免把仅有说明文件的接入误认为强约束。
+`unavailable`，并给出本宿主实际可用的 bootstrap/skill/hooks/write
+guard/post verify；仅有说明文件或别的宿主 hook 不会被误认为强约束。
 
 ## 安装 plugin
 

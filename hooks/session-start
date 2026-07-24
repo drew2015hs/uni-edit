@@ -4,6 +4,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+BOOTSTRAP_PATH="${REPO_ROOT}/skills/using-uni-edit/BOOTSTRAP.md"
 
 escape_for_json() {
   local s="$1"
@@ -18,7 +19,13 @@ escape_for_json() {
 # shellcheck source=lib.sh
 source "${SCRIPT_DIR}/lib.sh"
 
-session_context=$'<EXTREMELY_IMPORTANT>\nManaged text policy: do not use Edit, Write, apply_patch, sed -i, or direct shell writes.\nNormal edit is two calls: (1) uni-edit read FILE --lines START-END --agent when coordinates are known, or uni-edit read FILE --find LITERAL --agent when only an exact anchor is known; (2) uni-edit replace/patch/apply with that revision as --expect-hash and --agent.\nNew managed file: one exclusive uni-edit create FILE --content-file - --agent call; the target must be absent.\nA successful write verifies automatically. Load the using-uni-edit skill on demand for setup, quoting, complex anchors, risks, or troubleshooting.'
+if [ ! -f "${BOOTSTRAP_PATH}" ]; then
+  printf 'uni-edit SessionStart bootstrap is missing: %s\n' "${BOOTSTRAP_PATH}" >&2
+  exit 1
+fi
+
+bootstrap_context="$(<"${BOOTSTRAP_PATH}")"
+session_context=$'<EXTREMELY_IMPORTANT>\n'"${bootstrap_context}"
 
 resolved_cli=""
 if resolved_cli="$(uni_edit_cmd 2>/dev/null)"; then

@@ -132,6 +132,10 @@ class HookTests(unittest.TestCase):
             self.assertLess(len(output.encode("utf-8")), 500)
 
     def test_session_start_is_minimal_and_points_to_on_demand_skill(self) -> None:
+        bootstrap_path = REPO_ROOT / "skills" / "using-uni-edit" / "BOOTSTRAP.md"
+        bootstrap = bootstrap_path.read_text(encoding="utf-8").strip()
+        self.assertLess(len(bootstrap.encode("utf-8")), 1000)
+
         code, output = run_hook(
             "session-start",
             {},
@@ -142,6 +146,8 @@ class HookTests(unittest.TestCase):
         self.assertLess(len(output.encode("utf-8")), 1000)
         payload = json.loads(output)
         context = payload["hookSpecificOutput"]["additionalContext"]
+        self.assertLess(len(context.encode("utf-8")), 1000)
+        self.assertIn(bootstrap, context)
         self.assertIn("using-uni-edit", context)
         self.assertIn("on demand", context)
         self.assertIn("create FILE", context)

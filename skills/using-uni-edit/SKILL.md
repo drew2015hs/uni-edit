@@ -102,7 +102,12 @@ Short legacy values `lf`, `crlf`, and `cr` mean `require-*`, not migration.
 
 ## SessionStart injection
 
-When the uni-edit plugin is active, SessionStart injects only the minimal managed-file policy and two-call workflow. Load `using-uni-edit` on demand when setup, shell quoting, complex anchors, reported risks, or troubleshooting needs the detailed guidance in this skill. For a routine edit with a known anchor, follow the SessionStart two-call summary without loading the full skill.
+Supported instruction adapters use `BOOTSTRAP.md` as the compact routine-policy
+source: Claude/Cursor read it at SessionStart, OpenCode injects it while
+registering this skill, and Gemini imports it. Load `using-uni-edit` on demand
+when setup, shell quoting, complex anchors, reported risks, or troubleshooting
+needs the detailed guidance in this skill. For a routine edit with a known
+anchor, follow the bootstrap without loading the full skill.
 
 ## Invocation shape
 

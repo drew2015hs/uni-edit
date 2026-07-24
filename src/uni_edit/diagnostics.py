@@ -370,8 +370,11 @@ def doctor(
             (
                 f"{adapter_result['name']}: "
                 f"enforcement={adapter_result['enforcement']}, "
-                f"bash={adapter_result['bash_available']}, "
-                f"hooks={adapter_result['hooks_available']}"
+                f"bootstrap={adapter_result['bootstrap_available']}, "
+                f"skill={adapter_result['skill_available']}, "
+                f"hooks={adapter_result['hooks_available']}, "
+                f"write_guard={adapter_result['write_guard_available']}, "
+                f"post_verify={adapter_result['post_write_verify_available']}"
             ),
             action=adapter_action if isinstance(adapter_action, str) else None,
         )
@@ -430,60 +433,190 @@ def detect_adapter(requested: str) -> str:
 
 
 def diagnose_adapter(name: str, bundle_root: Path) -> dict[str, object]:
-    bash_path = find_bash()
-    required_hooks = (
-        bundle_root / "hooks" / "hooks.json",
-        bundle_root / "hooks" / "run-hook.cmd",
-        bundle_root / "hooks" / "lib.sh",
-        bundle_root / "hooks" / "session-start",
-        bundle_root / "hooks" / "pre-tool-guard",
-        bundle_root / "hooks" / "pre-tool-bash-guard",
-        bundle_root / "hooks" / "post-tool-verify",
+    shared_artifacts = (
+        "skills/using-uni-edit/BOOTSTRAP.md",
+        "skills/using-uni-edit/SKILL.md",
     )
-    hook_issues = [
-        f"missing:{display_path(path.relative_to(bundle_root))}"
-        for path in required_hooks
-        if not path.is_file()
-    ]
-    if os.name != "nt":
-        hook_issues.extend(
-            f"not_executable:{display_path(path.relative_to(bundle_root))}"
-            for path in required_hooks
-            if path.is_file()
-            and path.name != "hooks.json"
-            and not os.access(path, os.X_OK)
+    adapter_artifacts: dict[str, tuple[str, ...]] = {
+        "standalone": (),
+        "claude": (
+            ".claude-plugin/plugin.json",
+            *shared_artifacts,
+            "hooks/hooks.json",
+            "hooks/run-hook.cmd",
+            "hooks/lib.sh",
+            "hooks/session-start",
+            "hooks/pre-tool-guard",
+            "hooks/pre-tool-bash-guard",
+            "hooks/post-tool-verify",
+        ),
+        "cursor": (
+            ".cursor-plugin/plugin.json",
+            *shared_artifacts,
+            "hooks/hooks-cursor.json",
+            "hooks/run-hook.cmd",
+            "hooks/lib.sh",
+            "hooks/session-start",
+        ),
+        "opencode": (
+            ".opencode/plugins/uni-edit.js",
+            *shared_artifacts,
+        ),
+        "gemini": (
+            "GEMINI.md",
+            *shared_artifacts,
+        ),
+        "codex": (
+            "AGENTS.md",
+            *shared_artifacts,
+        ),
+    }
+    adapter_hooks: dict[str, tuple[str, ...]] = {
+        "claude": (
+            "hooks/hooks.json",
+            "hooks/run-hook.cmd",
+            "hooks/lib.sh",
+            "hooks/session-start",
+            "hooks/pre-tool-guard",
+            "hooks/pre-tool-bash-guard",
+            "hooks/post-tool-verify",
+        ),
+        "cursor": (
+            "hooks/hooks-cursor.json",
+            "hooks/run-hook.cmd",
+            "hooks/lib.sh",
+            "hooks/session-start",
+        ),
+    }
+    executable_artifacts: dict[str, frozenset[str]] = {
+        "claude": frozenset(
+            {
+                "hooks/run-hook.cmd",
+                "hooks/session-start",
+                "hooks/pre-tool-guard",
+                "hooks/pre-tool-bash-guard",
+                "hooks/post-tool-verify",
+            }
+        ),
+        "cursor": frozenset(
+            {
+                "hooks/run-hook.cmd",
+                "hooks/session-start",
+            }
+        ),
+    }
+    if name not in adapter_artifacts:
+        supported = ", ".join(sorted(adapter_artifacts))
+        raise UniEditError(
+            f"unsupported adapter {name!r}; expected one of {supported}",
+            code="invalid_arguments",
         )
-    hooks_available = not hook_issues
 
-    if name == "claude":
-        if bash_path and hooks_available:
-            enforcement = "hard_guardrail"
-            action = None
-        else:
-            enforcement = "unavailable"
-            action = (
-                "Install Git Bash and ensure the plugin hook bundle is present; "
-                "do not assume managed writes are blocked until then."
+    required_artifacts = adapter_artifacts[name]
+    hook_artifacts = frozenset(adapter_hooks.get(name, ()))
+    required_executables = executable_artifacts.get(name, frozenset())
+    artifacts: list[dict[str, object]] = []
+    artifact_issues: list[str] = []
+    issues_by_path: dict[str, str] = {}
+    for relative_path in required_artifacts:
+        path = bundle_root / relative_path
+        executable_required = relative_path in required_executables
+        issue = None
+        if not path.is_file():
+            issue = f"missing:{relative_path}"
+        elif executable_required and os.name != "nt" and not os.access(path, os.X_OK):
+            issue = f"not_executable:{relative_path}"
+
+        record: dict[str, object] = {
+            "path": relative_path,
+            "available": issue is None,
+            "executable_required": executable_required,
+        }
+        if executable_required:
+            record["executable"] = path.is_file() and (
+                os.name == "nt" or os.access(path, os.X_OK)
             )
-    elif name == "standalone":
+        artifacts.append(record)
+        if issue is not None:
+            artifact_issues.append(issue)
+            issues_by_path[relative_path] = issue
+
+    def artifact_available(relative_path: str) -> bool:
+        return relative_path in required_artifacts and relative_path not in issues_by_path
+
+    hook_issues = [
+        issues_by_path[relative_path]
+        for relative_path in hook_artifacts
+        if relative_path in issues_by_path
+    ]
+    hooks_available = bool(hook_artifacts) and not hook_issues
+    bash_path = find_bash()
+    runtime_required = name in {"claude", "cursor"}
+    runtime = "bash" if runtime_required else "host_managed" if name != "standalone" else "none"
+    runtime_available: bool | None = bash_path is not None if runtime_required else None
+    artifacts_available = not artifact_issues
+    adapter_available = artifacts_available and runtime_available is not False
+    write_guard_available = name == "claude" and adapter_available and hooks_available
+    post_write_verify_available = write_guard_available
+
+    if name == "standalone":
         enforcement = "guidance_only"
         action = (
             "Use uni-edit directly and add a host adapter if native write tools "
             "must be blocked."
         )
+    elif not adapter_available:
+        enforcement = "unavailable"
+        actions = []
+        if artifact_issues:
+            actions.append("Restore the adapter artifacts listed in artifact_issues.")
+        if runtime_available is False:
+            actions.append("Install Bash so this adapter's hook commands can run.")
+        actions.append("Do not assume managed writes are blocked until these checks pass.")
+        action = " ".join(actions)
+    elif write_guard_available and post_write_verify_available:
+        enforcement = "hard_guardrail"
+        action = None
     else:
         enforcement = "guidance_only"
-        action = (
-            "Use least-privilege host permissions or add an equivalent hook adapter; "
-            "skill guidance alone is not hard enforcement."
-        )
+        guidance_actions = {
+            "cursor": (
+                "Cursor injects the shared policy at SessionStart but does not block "
+                "native writes; use least-privilege host permissions for hard enforcement."
+            ),
+            "opencode": (
+                "OpenCode injects the shared policy and exposes detailed guidance on "
+                "demand, but it does not block native writes."
+            ),
+            "gemini": (
+                "Gemini imports the shared policy and points to detailed guidance on "
+                "demand, but instruction files do not block native writes."
+            ),
+            "codex": (
+                "Codex receives repository policy through AGENTS.md, but that guidance "
+                "does not itself block native writes."
+            ),
+        }
+        action = guidance_actions[name]
+
     return {
         "name": name,
         "enforcement": enforcement,
+        "artifacts_available": artifacts_available,
+        "artifacts": artifacts,
+        "artifact_issues": artifact_issues,
+        "bootstrap_available": artifact_available(
+            "skills/using-uni-edit/BOOTSTRAP.md"
+        ),
+        "skill_available": artifact_available("skills/using-uni-edit/SKILL.md"),
+        "runtime": runtime,
+        "runtime_available": runtime_available,
         "bash_available": bash_path is not None,
         "bash_path": bash_path,
         "hooks_available": hooks_available,
         "hook_issues": hook_issues,
+        "write_guard_available": write_guard_available,
+        "post_write_verify_available": post_write_verify_available,
         "action": action,
     }
 

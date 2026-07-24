@@ -326,7 +326,9 @@ BOM 或编码的纯画像变化单独输出，不靠不可见字符制造噪声�
 - `explain FILE` 汇总配置根、命中规则、managed 决策、文件画像、风险与
   建议，不执行编码迁移；
 - `doctor` 检查 Python/CLI/config/Git/adapter，并明确报告
-  `hard_guardrail`、`guidance_only` 或 `unavailable`。
+  `hard_guardrail`、`guidance_only` 或 `unavailable`；adapter 证据按宿主
+  分离为 bootstrap、skill、hook、native-write guard、post-write verify
+  及精确 artifact issue，不能用 Claude 文件替别的宿主证明能力。
 
 CLI 参数错误、缺失 fragment/spec 与预期内的文件系统错误也进入同一
 结构化错误协议；`--agent`/`--json` 不应退化为 traceback。
@@ -423,43 +425,33 @@ lane 判定仅为 `probable`，evidence 包含样本长度、奇偶 lane NUL 数
 
 ## Agent 适配策略
 
-### Claude Code
+### 共享 bootstrap 与详细 skill
 
-提供：
+`skills/using-uni-edit/BOOTSTRAP.md` 是低于 1,000 UTF-8 bytes 的常规策略
+单一来源，只包含受管写约束、两调用编辑、单调用创建、自动验证和按需
+升级入口。`SKILL.md` 保留配置、shell quoting、复杂锚点、continuation、
+batch recovery、风险编码和排障细节，不再默认注入。
 
-- `CLAUDE.md`
-- `skills/using-uni-edit/SKILL.md`
-- `.claude-plugin/plugin.json`
-- `hooks/session-start`
+| 宿主 | 策略 transport | 当前可证明 hook | enforcement |
+|------|----------------|-----------------|-------------|
+| Claude Code | SessionStart 读取共享 bootstrap，并注册 skill | Session/Pre/Post | 完整 artifact + Bash 时 `hard_guardrail` |
+| Cursor | SessionStart 读取共享 bootstrap，并注册 skill | SessionStart | `guidance_only` |
+| OpenCode | system transform 读取共享 bootstrap，并注册 skill | 无 | `guidance_only` |
+| Gemini | `GEMINI.md` import 共享 bootstrap | 无 | `guidance_only` |
+| Codex | `AGENTS.md` repo policy，skill 可发现 | 无 | `guidance_only` |
+| standalone | CLI | 无 | `guidance_only` |
 
-作用：
+`doctor` 对每行使用独立的 artifact/runtime 清单。缺失本宿主必需文件时
+报告 `unavailable`；存在别的宿主 hooks 不能提升能力。只有 Claude 完整
+Session/Pre/Post 链可报告 write guard 与 post-write verify。
 
-- 会话开始时注入“必须通过 `uni-edit` 修改文件”的上下文
-- 暴露本仓库 skill
+### 宿主文件
 
-### Codex
-
-提供：
-
-- `AGENTS.md`
-- `.codex/INSTALL.md`
-
-作用：
-
-- 明确禁止直接使用原生写工具修改受管文件
-- 指导通过 shell 调用 `uni-edit`
-
-### OpenCode
-
-提供：
-
-- `.opencode/plugins/uni-edit.js`
-- `.opencode/INSTALL.md`
-
-作用：
-
-- 注册 skills 目录
-- 注入 bootstrap context
+- Claude：`CLAUDE.md`、`.claude-plugin/plugin.json`、`hooks/`
+- Cursor：`.cursor-plugin/plugin.json`、`hooks/hooks-cursor.json`
+- Codex：`AGENTS.md`、`.codex/INSTALL.md`
+- OpenCode：`.opencode/plugins/uni-edit.js`、`.opencode/INSTALL.md`
+- Gemini：`GEMINI.md`
 
 ### 其他 agent
 

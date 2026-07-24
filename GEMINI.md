@@ -1,1 +1,1 @@
-@./skills/using-uni-edit/SKILL.md
+@./skills/using-uni-edit/BOOTSTRAP.md
