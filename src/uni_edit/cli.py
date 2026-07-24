@@ -7,6 +7,7 @@ from pathlib import Path
 import sys
 from typing import NoReturn, TextIO, cast
 
+from . import __version__
 from .core import (
     UniEditError,
     apply_spec,
@@ -267,6 +268,7 @@ def main(argv: list[str] | None = None) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = UniEditArgumentParser(prog="uni-edit")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     policy_parser = subparsers.add_parser(

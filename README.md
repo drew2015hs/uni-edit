@@ -49,8 +49,16 @@ risk flag, error, or audit requires them:
 Or install it as a CLI:
 
 ```bash
-python3 -m pip install -e .
+python3 -m pip install .
+uni-edit --version
 uni-edit read path/to/file --lines 1-20 --agent
+```
+
+Python 3.12 or newer is required. Contributors can use an editable install with
+the pinned quality and release tools:
+
+```bash
+python3 -m pip install -e ".[quality,release]"
 ```
 
 For a new repository, generate a review-only narrow proposal, validate it,
@@ -326,3 +334,31 @@ candidates, explicit preserve/require/migrate newline policy, structured
 insertion/span edits, byte-span replacement, bounded decoded diff/preview,
 preflight-validated atomic writes, and `verify --changed`. It does not yet
 implement AST-aware edits or an MCP server.
+
+## Quality and releases
+
+The standard local gates are:
+
+```bash
+python -m ruff check .
+python -m mypy src
+python -m unittest discover -v
+python scripts/release_checks.py
+```
+
+`src/uni_edit/__init__.py` is the authoritative version source. Python package
+metadata reads it dynamically; `package.json` and the Claude/Cursor manifests
+are required mirrors checked by `scripts/release_checks.py`.
+
+The CI workflow installs the package on Linux, macOS, and Windows with Python
+3.12. Its build job creates wheel and sdist artifacts twice with the same
+`SOURCE_DATE_EPOCH`, normalizes sdist owner/time archive metadata, rejects byte
+differences, validates package contents and metadata, then installs and smokes
+both artifact types.
+
+A release is created only for a pushed tag exactly matching
+`v<authoritative-version>` and only after quality, platform smoke, and
+reproducible-build jobs pass. The workflow attaches the wheel and sdist to the
+repository release; it deliberately does not publish to a package registry.
+
+The project is available under the [MIT License](LICENSE).

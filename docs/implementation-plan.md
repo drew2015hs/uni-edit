@@ -93,7 +93,7 @@ ADR-0020 requires S3.0 to make the existing product releasable before feature
 expansion:
 
 - [x] S3.0.1 clean, CI-enforced Ruff and strict Mypy baseline (A34, ADR-0021)
-- [ ] S3.0.2 unified version, package/license hygiene, and multi-platform tag release pipeline (A33)
+- [x] S3.0.2 unified version, package/license hygiene, and multi-platform tag release pipeline (A33, ADR-0022)
 - [ ] S3.0.3 current-document reconciliation and automated consistency checks (A35)
 
 After S3.0, Stage 3 expansion remains demand-driven:

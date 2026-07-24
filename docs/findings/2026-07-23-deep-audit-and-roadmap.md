@@ -64,6 +64,17 @@ S3.0.1 validation on 2026-07-24:
 - the quality workflow runs Ruff, Mypy, and the full unittest discovery suite
   on the supported Python 3.12 floor.
 
+S3.0.2 validation on 2026-07-24:
+
+- Python metadata reads the authoritative `uni_edit.__version__`; four adapter
+  manifests are checked mirrors and `uni-edit --version` exposes the value;
+- wheel and sdist contents, metadata, stable tag contract, and byte-for-byte
+  repeat builds are enforced by a standard-library release checker;
+- CI installs the package on Linux, macOS, and Windows at Python 3.12, then
+  creates release assets only after all gates pass;
+- MIT licensing and ignored build/cache outputs complete the package hygiene
+  baseline; package-registry publication remains deliberately manual.
+
 ## Problem register
 
 Statuses are `open`, `in_progress`, `done`, or `accepted`. Priorities are P0 (trust boundary), P1 (required product quality), and P2 (follow-up).
@@ -102,7 +113,7 @@ Statuses are `open`, `in_progress`, `done`, or `accepted`. Priorities are P0 (tr
 | A30 | P2 | open | Supported encodings omit GB18030, Big5, Shift-JIS, and common legacy Western code pages. | Add only from validated consumer demand with round-trip fixtures. |
 | A31 | P2 | open | UTF-16-without-BOM detection is a narrow NUL heuristic; no confidence/explanation model exists. | Detection evidence is surfaced and fuzzed; uncertain writes require a rule. |
 | A32 | P2 | open | No file-size/token guard prevents accidental full reads of very large files. | Agent reads have configurable limits and actionable truncation metadata. |
-| A33 | P2 | open | No CI, release tags, license, clean packaging path, or unified version source. | Reproducible multi-platform release pipeline and package hygiene. |
+| A33 | P2 | done | The project lacked CI, a tag contract, licensing, clean packaging, and an authoritative version. | ADR-0022: pinned builds, MIT metadata, checked version mirrors, three-platform install smoke, reproducible wheel/sdist validation, and gated tag releases pass. |
 | A34 | P2 | done | Static checks were not clean: Mypy reported source errors and Ruff reported the intentional test bootstrap import order. | ADR-0021: repository-wide Ruff, strict Mypy, focused renderer regression, and the Python 3.12 quality CI job pass. |
 | A35 | P2 | open | Documentation contains stale decisions, including pre-stdin spec-staging terminology and contradictory backlog status. | Current docs and ADR statuses agree. |
 
@@ -242,8 +253,8 @@ Status: in progress from 2026-07-24 under ADR-0020.
 
 - S3.0.1 closed A34 under ADR-0021 with a CI-enforced, repository-wide Ruff
   and strict Mypy baseline;
-- S3.0.2 closes A33 with one authoritative version, complete package metadata,
-  a license, reproducible wheel/sdist checks, and tag-driven multi-platform CI;
+- S3.0.2 closed A33 under ADR-0022 with one authoritative version, MIT package
+  metadata, reproducible wheel/sdist checks, and tag-driven multi-platform CI;
 - S3.0.3 closes A35 by reconciling current documentation and adding automated
   decision/status consistency checks.
 
