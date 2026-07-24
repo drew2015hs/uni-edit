@@ -108,7 +108,8 @@ expansion:
 - [x] S3.0.2 unified version, package/license hygiene, and multi-platform tag release pipeline (A33, ADR-0022)
 - [x] S3.0.3 current-document reconciliation and automated consistency checks (A35, ADR-0023)
 
-S3.0 与 S3.1 已完成。活动登记表中剩余开放项仅为 A30，后续仍按需求驱动：
+S3.0 与 S3.1 已完成。ADR-0026 批准基于实际使用摩擦推进 S3.3-S3.4；
+S3.2/A30 继续等待真实消费者编码需求，不构成阶段阻塞：
 
 - [x] S3.1 bounded agent reads and explicit encoding-detection evidence (A31-A32)
   - S3.1.1 complete: encoding confidence/evidence and uncertain-write gating
@@ -116,7 +117,14 @@ S3.0 与 S3.1 已完成。活动登记表中剩余开放项仅为 A30，后续�
   - S3.1.2 complete: default and configurable agent read budgets, line-aligned
     truncation, and actionable continuation metadata (A32, ADR-0025).
 - [ ] S3.2 additional encodings with consumer fixtures (A30)
-- Deferred proposals (not active backlog): MCP/daemon, audit log, cross-file
-  transactions, additional adapters, and AST-aware operations.
+- [ ] S3.3.1 exclusive verified managed-file creation (A36)
+- [ ] S3.3.2 revision-bound zero-fuzz unified patch (A37)
+- [ ] S3.3.3 bounded literal anchor search reads (A38)
+- [ ] S3.3.4 revision- and policy-bound read continuation (A39)
+- [ ] S3.3.5 final compact-envelope output budgets (A40)
+- [ ] S3.4.1 all-preflight batch apply with conditional rollback (A41)
+- [ ] S3.4.2 compact shared bootstrap and adapter-specific doctor checks (A42)
+- Deferred proposals (not active backlog): MCP/daemon, audit log, new adapter
+  transports, durable crash recovery, and AST-aware operations.
 
 Each checked item requires focused tests, relevant full regression, an ADR or ADR amendment, documentation/status updates, and a dedicated commit.

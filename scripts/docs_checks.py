@@ -19,7 +19,16 @@ ALLOWED_ADR_STATUSES = {
     "Superseded",
 }
 ALLOWED_ISSUE_STATUSES = {"accepted", "done", "in_progress", "open"}
-EXPECTED_OPEN_ISSUES = {"A30"}
+EXPECTED_OPEN_ISSUES = {
+    "A30",
+    "A36",
+    "A37",
+    "A38",
+    "A39",
+    "A40",
+    "A41",
+    "A42",
+}
 CURRENT_DOCS = (
     Path("README.md"),
     Path("CONTEXT.md"),
@@ -202,7 +211,7 @@ def check_active_register(root: Path) -> list[str]:
     register_text = (root / ACTIVE_REGISTER).read_text(encoding="utf-8")
     rows = list(ISSUE_ROW.finditer(register_text))
     statuses = {match.group("issue"): match.group("status") for match in rows}
-    expected_issues = {f"A{number:02d}" for number in range(1, 36)}
+    expected_issues = {f"A{number:02d}" for number in range(1, 43)}
     if set(statuses) != expected_issues:
         missing = sorted(expected_issues - set(statuses))
         extra = sorted(set(statuses) - expected_issues)
@@ -233,10 +242,17 @@ def check_active_register(root: Path) -> list[str]:
     unchecked = re.findall(r"^- \[ ] (?P<item>.+)$", plan_text, re.MULTILINE)
     expected_unchecked = {
         "S3.2 additional encodings with consumer fixtures (A30)",
+        "S3.3.1 exclusive verified managed-file creation (A36)",
+        "S3.3.2 revision-bound zero-fuzz unified patch (A37)",
+        "S3.3.3 bounded literal anchor search reads (A38)",
+        "S3.3.4 revision- and policy-bound read continuation (A39)",
+        "S3.3.5 final compact-envelope output budgets (A40)",
+        "S3.4.1 all-preflight batch apply with conditional rollback (A41)",
+        "S3.4.2 compact shared bootstrap and adapter-specific doctor checks (A42)",
     }
     if set(unchecked) != expected_unchecked:
         errors.append(
-            "implementation-plan unchecked items must mirror A30 only; "
+            "implementation-plan unchecked items must mirror the active A30/A36-A42 backlog; "
             f"got {unchecked}"
         )
     return errors

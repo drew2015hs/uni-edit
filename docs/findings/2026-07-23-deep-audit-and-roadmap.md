@@ -132,6 +132,13 @@ Statuses are `open`, `in_progress`, `done`, or `accepted`. Priorities are P0 (tr
 | A33 | P2 | done | The project lacked CI, a tag contract, licensing, clean packaging, and an authoritative version. | ADR-0022: pinned builds, MIT metadata, checked version mirrors, three-platform install smoke, reproducible wheel/sdist validation, and gated tag releases pass. |
 | A34 | P2 | done | Static checks were not clean: Mypy reported source errors and Ruff reported the intentional test bootstrap import order. | ADR-0021: repository-wide Ruff, strict Mypy, focused renderer regression, and the Python 3.12 quality CI job pass. |
 | A35 | P2 | done | Documentation contained stale decisions, including pre-stdin spec-staging terminology and contradictory backlog status. | ADR-0023: one canonical register, explicit archive/supersession markers, resolved local links, and CI-enforced documentation checks agree. |
+| A36 | P1 | open | Creating a managed file requires an unsafe native placeholder before `uni-edit` can obtain a revision. | Add rule-driven, exclusive, verified creation that requires the target to be absent and never overwrites an existing path. |
+| A37 | P1 | open | Existing-file edits still require literal fragments, temporary old/new files, or a tool-specific JSON spec. | Accept one-file unified diffs through a revision-bound, zero-fuzz patch path that preserves byte semantics and never trusts patch header paths. |
+| A38 | P1 | open | When only an anchor is known, agents must run `rg`, translate line numbers, and then issue a focused read. | Add bounded literal anchor search with deterministic zero/unique/multiple-match behavior, context windows, and the full-file revision. |
+| A39 | P1 | open | Truncated reads expose a next line but require callers to reconstruct the path, range, revision, and limits manually. | Return a versioned continuation token bound to the resolved path, revision, selected range, policy evidence, and budgets; stale or malformed tokens fail closed. |
+| A40 | P1 | open | Agent read budgets count decoded content but omit JSON objects, escaping, metadata, and the final newline; actual stdout can exceed the advertised limit. | Measure the exact compact serialization and choose the largest complete-line prefix whose final stdout satisfies byte and deterministic token budgets. |
+| A41 | P2 | open | Cross-file work has no all-preflight operation or conditional rollback after a mid-commit failure. | Add an existing-file batch apply with full preflight, per-file atomic replacement, reverse conditional rollback, and honest committed/rolled-back/partial states; do not claim cross-path atomic visibility. |
+| A42 | P1 | open | OpenCode injects the full skill on every session, and adapter doctor checks reuse Claude artifacts for unrelated hosts. | Share a sub-1KB bootstrap, keep detailed guidance on demand, and make adapter diagnostics platform-specific without overstating enforcement. |
 
 ## Stage 1 - trustworthy write boundary
 
@@ -287,7 +294,7 @@ S3.0 exit criteria:
 
 ### Demand-driven Stage 3 expansion
 
-With S3.0 complete, the current ordering is:
+With S3.0 and S3.1 complete, the active ordering is:
 
 - S3.1 read-size/token limits and encoding-detection evidence (A31-A32) is
   complete:
@@ -296,15 +303,34 @@ With S3.0 complete, the current ordering is:
   - S3.1.2 closed A32 under ADR-0025 with configurable agent read budgets,
     complete-line truncation, stable small-response shape, and actionable
     continuation metadata;
-- S3.2 additional encodings backed by validated consumer demand (A30);
+- S3.2 additional encodings (A30) remains open only for validated consumer
+  demand; its demand gate does not block later approved stages;
+- S3.3 agent ergonomics (A36-A40) is approved under ADR-0026:
+  - S3.3.1 rule-driven exclusive `create`;
+  - S3.3.2 revision-bound, zero-fuzz single-file `patch`;
+  - S3.3.3 bounded literal `read --find` context;
+  - S3.3.4 stale-safe direct read continuation;
+  - S3.3.5 final compact-envelope byte/token enforcement;
+- S3.4 bounded workflow expansion (A41-A42) is approved under ADR-0026:
+  - S3.4.1 all-preflight batch apply with conditional rollback, explicitly not
+    cross-path or crash atomic;
+  - S3.4.2 compact shared bootstrap and adapter-specific diagnostics;
 - MCP or a persistent daemon (separate proposal, not active backlog);
 - enterprise audit/event log (separate proposal, not active backlog);
-- cross-file transactions (separate proposal, not active backlog);
-- additional agent adapters (separate proposal, not active backlog);
+- new adapter transports beyond the existing hosts (separate proposal, not
+  active backlog);
 - AST-aware operations (separate proposal, not active backlog).
 
 These features must build on the stable policy, revision, quality, and release
 model rather than create parallel semantics.
+
+S3.3 exits only when a known-position edit remains two calls with no temporary
+fragment/spec files, a managed create is one exclusive verified call, a unique
+unknown anchor needs one search-read before the write, truncated reads continue
+without rebuilding state, and the final compact stdout stays within its stated
+budgets. S3.4 exits only when every target is preflighted before the first
+write, rollback never overwrites an external change, partial state is explicit,
+and existing adapters share a compact honest policy bootstrap.
 
 ## Product metrics
 
@@ -313,8 +339,10 @@ Track:
 - byte-profile escapes per 1,000 edits;
 - false-block and false-pass rate;
 - median tool calls per edit;
+- temporary staging files per edit;
 - median/p95 added latency;
 - SessionStart and per-edit token/byte overhead;
+- final compact stdout bytes and estimated tokens;
 - percentage of writes with current revision proof;
 - onboarding time from clone to first verified edit;
 - E2E completion rate by agent and platform.
