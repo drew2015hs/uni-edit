@@ -99,6 +99,20 @@
 
 适合 agent 先读取再生成 edit spec。
 
+`read_file` 的 byte/token 参数默认为 `None`，保持库调用、普通输出和详细
+JSON 的兼容行为。CLI 的 `read --agent` 默认施加 64 KiB 与 8192 估算 token
+预算；`--max-bytes` / `--max-tokens` 可在结构化输出中显式调整。
+
+token 数是确定性启发式值
+`max(字符数, ceil(UTF-8 字节数 / 4))`，用于控制上下文规模，不等同于任何
+特定模型的 tokenizer。预算仅作用于返回的 UTF-8 内容，不改变完整文件的
+revision。
+
+截断只发生在完整行边界，绝不返回可能被误作 anchor 的半行。结构化元数据
+给出实际返回量、所选范围总量、命中的限制、下一行和继续读取动作；若第一行
+本身超限，则返回空内容并要求调用方显式提高命中的限制。未截断的 compact
+agent 输出不增加字段。
+
 ### replace
 
 职责：执行单文件、单替换动作。

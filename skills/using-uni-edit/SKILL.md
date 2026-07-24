@@ -22,6 +22,11 @@ Choose the narrowest path that gives a unique anchor and enough context.
 
 Escalate to full `read FILE --agent` when anchor text may not be unique, the edit depends on wider structure, focused output reports a material risk, a prior edit shifted line numbers, or the task is a broad refactor. Do not full-read a large file only to fetch a revision.
 
+Agent reads are bounded. When `truncated` is true, preserve the returned
+`revision` and follow `next_line` / `next_action`. Prefer `rg -n` or focused
+line windows. Raise `--max-bytes` or `--max-tokens` only when the reported
+complete line cannot fit; never assemble a replace anchor from partial output.
+
 ## CLI command
 
 Run `uni-edit` as a normal shell command. Claude Code Bash does **not** inherit `$CLAUDE_PLUGIN_ROOT`.
@@ -207,6 +212,11 @@ Do **not** pipe `uni-edit` into `python3` to slice lines or extract `sha256`.
 | `--agent` | `revision`, `risks`, `lines[]` | Normal agent read proof; selected text appears once |
 | `--json` | Full profile plus both `text` and `lines[]` | Detailed diagnostics/backward compatibility |
 | Plain stdout | `N:content` like `rg -n` | Human scanning only |
+
+When a structured read is limited, it also returns `truncated`, `returned`,
+`total`, `limited_by`, `limits`, `next_line`, and `next_action`. Content stops
+before the first line that would exceed the budget, so every returned
+`lines[n].text` remains a complete anchor candidate.
 
 Example plain stdout:
 

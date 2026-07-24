@@ -9,6 +9,8 @@ from typing import NoReturn, TextIO, cast
 
 from . import __version__
 from .core import (
+    DEFAULT_AGENT_MAX_READ_BYTES,
+    DEFAULT_AGENT_MAX_READ_TOKENS,
     UniEditError,
     apply_spec,
     apply_spec_text,
@@ -78,11 +80,27 @@ def main(argv: list[str] | None = None) -> int:
             line_start = line_end = None
             if args.lines:
                 line_start, line_end = parse_line_range(args.lines)
+            if not (args.agent or args.json) and (
+                args.max_bytes is not None or args.max_tokens is not None
+            ):
+                raise UniEditError(
+                    "--max-bytes and --max-tokens require --agent or --json",
+                    code="invalid_arguments",
+                )
+            max_bytes = args.max_bytes
+            max_tokens = args.max_tokens
+            if args.agent:
+                if max_bytes is None:
+                    max_bytes = DEFAULT_AGENT_MAX_READ_BYTES
+                if max_tokens is None:
+                    max_tokens = DEFAULT_AGENT_MAX_READ_TOKENS
             result = read_file(
                 Path(args.file),
                 config_path=_path_or_none(args.config),
                 line_start=line_start,
                 line_end=line_end,
+                max_bytes=max_bytes,
+                max_tokens=max_tokens,
             )
             if args.agent:
                 print_json(agent_read_result(result), compact=True)
@@ -289,6 +307,22 @@ def build_parser() -> argparse.ArgumentParser:
     read_parser.add_argument("file")
     read_parser.add_argument("--config")
     read_parser.add_argument("--lines", help="1-based line range, e.g. 10-20 or 10")
+    read_parser.add_argument(
+        "--max-bytes",
+        type=int,
+        help=(
+            "Maximum UTF-8 content bytes "
+            f"(agent default: {DEFAULT_AGENT_MAX_READ_BYTES}; structured output only)"
+        ),
+    )
+    read_parser.add_argument(
+        "--max-tokens",
+        type=int,
+        help=(
+            "Maximum deterministic estimated content tokens "
+            f"(agent default: {DEFAULT_AGENT_MAX_READ_TOKENS}; structured output only)"
+        ),
+    )
     add_output_arguments(read_parser)
 
     replace_parser = subparsers.add_parser("replace", help="Replace one text fragment safely")
@@ -562,6 +596,35 @@ def agent_read_result(payload: dict[str, object]) -> dict[str, object]:
     encoding = agent_encoding_evidence(payload)
     if encoding is not None:
         result["encoding"] = encoding
+    if payload.get("truncated") is True:
+        read_limit = cast(dict[str, object], payload["read_limit"])
+        result["truncated"] = True
+        result["returned"] = read_limit["returned"]
+        result["total"] = read_limit["total"]
+        result["limited_by"] = read_limit["limited_by"]
+        result["limits"] = read_limit["limits"]
+        result["next_line"] = read_limit["next_line"]
+        returned = cast(dict[str, object], read_limit["returned"])
+        total = cast(dict[str, object], read_limit["total"])
+        limited_by = cast(list[str], read_limit["limited_by"])
+        next_line = int(cast(int, read_limit["next_line"]))
+        returned_lines = int(cast(int, returned["lines"]))
+        total_lines = int(cast(int, total["lines"]))
+        if returned_lines == 0:
+            limit_flags = " and ".join(
+                f"--{limit_name.replace('_', '-')}" for limit_name in limited_by
+            )
+            result["next_action"] = (
+                f"Line {next_line} alone exceeds the read budget; re-run "
+                f"--lines {next_line}-{next_line} --agent with a deliberately "
+                f"higher {limit_flags}."
+            )
+        else:
+            last_line = next_line + total_lines - returned_lines - 1
+            result["next_action"] = (
+                f"Continue with read --lines {next_line}-{last_line} --agent; "
+                "use rg -n first when the target can be narrowed."
+            )
     return result
 
 

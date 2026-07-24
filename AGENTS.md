@@ -10,6 +10,9 @@ Use two calls for a normal edit:
    - use `./uni-edit read FILE --lines START-END --agent` when the target line or range is known;
    - use `rg -n` to find candidate anchors, then `read --lines` to copy exact anchor text;
    - use full `./uni-edit read FILE --agent` only when file-level context is required.
+   - if a response has `truncated: true`, follow `next_line` / `next_action`;
+     narrow with `rg -n` or focused windows, and raise a reported limit only
+     when one complete line must be read.
 2. Run `replace` or `apply` with `--expect-hash` / `expect_hash` set to the
    `revision` from that read and add `--agent`. A result with `ok: true` has
    already passed candidate validation and post-write verification.

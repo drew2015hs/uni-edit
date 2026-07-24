@@ -1104,6 +1104,59 @@ class UniEditTests(unittest.TestCase):
             self.assertEqual(payload["text"], "中文内容\n")
             self.assertEqual(payload["encoding"], "gbk")
 
+    def test_read_limits_are_line_aligned_and_actionable(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            path = root / "sample.txt"
+            path.write_text("one\nlonger\nthree\n", encoding="utf-8")
+
+            payload = read_file(path, max_bytes=8, max_tokens=100)
+
+            self.assertEqual(payload["text"], "one\n")
+            self.assertTrue(payload["truncated"])
+            read_limit = payload["read_limit"]
+            self.assertEqual(read_limit["limited_by"], ["max_bytes"])
+            self.assertEqual(
+                read_limit["returned"],
+                {"bytes": 4, "estimated_tokens": 4, "lines": 1},
+            )
+            self.assertEqual(
+                read_limit["total"],
+                {"bytes": 17, "estimated_tokens": 17, "lines": 3},
+            )
+            self.assertEqual(read_limit["next_line"], 2)
+
+            focused = read_file(
+                path,
+                line_start=2,
+                line_end=3,
+                max_bytes=7,
+                max_tokens=100,
+            )
+            self.assertEqual(focused["text"], "longer\n")
+            self.assertEqual(focused["lines"], [{"number": 2, "text": "longer\n"}])
+            self.assertEqual(focused["read_limit"]["next_line"], 3)
+            self.assertEqual(focused["sha256"], payload["sha256"])
+
+    def test_read_limit_never_returns_a_partial_oversized_line(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            path = root / "sample.txt"
+            path.write_text("oversized\nnext\n", encoding="utf-8")
+
+            payload = read_file(
+                path,
+                line_start=1,
+                line_end=2,
+                max_bytes=5,
+                max_tokens=100,
+            )
+
+            self.assertEqual(payload["text"], "")
+            self.assertEqual(payload["lines"], [])
+            self.assertEqual(payload["read_limit"]["returned"]["lines"], 0)
+            self.assertEqual(payload["read_limit"]["next_line"], 1)
+
     def test_replace_no_change_when_text_identical(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)

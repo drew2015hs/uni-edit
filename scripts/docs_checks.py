@@ -19,7 +19,7 @@ ALLOWED_ADR_STATUSES = {
     "Superseded",
 }
 ALLOWED_ISSUE_STATUSES = {"accepted", "done", "in_progress", "open"}
-EXPECTED_OPEN_ISSUES = {"A30", "A32"}
+EXPECTED_OPEN_ISSUES = {"A30"}
 CURRENT_DOCS = (
     Path("README.md"),
     Path("CONTEXT.md"),
@@ -226,18 +226,17 @@ def check_active_register(root: Path) -> list[str]:
             errors.append(f"{issue} must be done at S3.0 exit")
 
     plan_text = (root / IMPLEMENTATION_PLAN).read_text(encoding="utf-8")
-    for step in ("S3.0.1", "S3.0.2", "S3.0.3"):
+    for step in ("S3.0.1", "S3.0.2", "S3.0.3", "S3.1"):
         if re.search(rf"^- \[x] {re.escape(step)}\b", plan_text, re.MULTILINE) is None:
             errors.append(f"{IMPLEMENTATION_PLAN}: {step} must be checked")
 
     unchecked = re.findall(r"^- \[ ] (?P<item>.+)$", plan_text, re.MULTILINE)
     expected_unchecked = {
-        "S3.1 bounded agent reads and explicit encoding-detection evidence (A31-A32)",
         "S3.2 additional encodings with consumer fixtures (A30)",
     }
     if set(unchecked) != expected_unchecked:
         errors.append(
-            "implementation-plan unchecked items must mirror A30-A32 only; "
+            "implementation-plan unchecked items must mirror A30 only; "
             f"got {unchecked}"
         )
     return errors

@@ -23,6 +23,10 @@ recent read as `--expect-hash` or `expect_hash`. `ok: true` means built-in
 verification passed; use explicit `inspect --json` or `verify --json` only for
 diagnostics and audits.
 
+If a read reports `truncated: true`, follow its `next_line` and `next_action`.
+Prefer `rg -n` or focused line windows; raise a reported read limit only when a
+single complete line must be returned.
+
 Do not directly edit managed text files with native write tools or editor saves.
 
 The original agent guidance files for the 2026-06-25 workflow simplification are backed up in `docs/backups/agent-guidance-2026-06-25/`.

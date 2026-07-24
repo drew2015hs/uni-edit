@@ -171,6 +171,107 @@ class CliEntryTests(unittest.TestCase):
             self.assertEqual(payload["text"], "alpha\n")
             self.assertEqual(payload["encoding"], "ascii")
 
+    def test_cli_small_agent_read_keeps_the_compact_shape(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            path = root / "sample.txt"
+            path.write_text("alpha\n", encoding="utf-8")
+
+            result = self.run_cli("read", str(path), "--agent")
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            payload = json.loads(result.stdout)
+            self.assertEqual(set(payload), {"revision", "risks", "text"})
+            self.assertEqual(payload["text"], "alpha\n")
+
+    def test_cli_agent_read_defaults_are_bounded_and_resumable(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            path = root / "large.txt"
+            path.write_text("line\n" * 3000, encoding="utf-8")
+
+            result = self.run_cli("read", str(path), "--agent")
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            payload = json.loads(result.stdout)
+            self.assertTrue(payload["truncated"])
+            self.assertEqual(payload["limited_by"], ["max_tokens"])
+            self.assertEqual(payload["limits"]["max_bytes"], 64 * 1024)
+            self.assertEqual(payload["limits"]["max_tokens"], 8192)
+            self.assertLessEqual(payload["returned"]["estimated_tokens"], 8192)
+            self.assertEqual(payload["total"]["lines"], 3000)
+            self.assertEqual(payload["next_line"], payload["returned"]["lines"] + 1)
+            self.assertTrue(payload["text"].endswith("\n"))
+            self.assertIn(f"--lines {payload['next_line']}-", payload["next_action"])
+
+            detailed = self.run_cli("read", str(path), "--json")
+            detailed_payload = json.loads(detailed.stdout)
+            self.assertEqual(detailed.returncode, 0, detailed.stderr)
+            self.assertEqual(detailed_payload["text"], "line\n" * 3000)
+            self.assertNotIn("truncated", detailed_payload)
+
+            follow_up = self.run_cli(
+                "read",
+                str(path),
+                "--lines",
+                f"{payload['next_line']}-{payload['next_line']}",
+                "--agent",
+            )
+            follow_up_payload = json.loads(follow_up.stdout)
+            self.assertEqual(follow_up.returncode, 0, follow_up.stderr)
+            self.assertEqual(
+                follow_up_payload["lines"],
+                [{"number": payload["next_line"], "text": "line\n"}],
+            )
+            self.assertNotIn("truncated", follow_up_payload)
+
+    def test_cli_read_limits_are_configurable_in_structured_output(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            path = root / "sample.txt"
+            path.write_text("one\ntwo\nthree\n", encoding="utf-8")
+
+            result = self.run_cli(
+                "read",
+                str(path),
+                "--json",
+                "--max-bytes",
+                "8",
+                "--max-tokens",
+                "100",
+            )
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            payload = json.loads(result.stdout)
+            self.assertEqual(payload["text"], "one\ntwo\n")
+            self.assertTrue(payload["truncated"])
+            self.assertEqual(payload["read_limit"]["next_line"], 3)
+
+            oversized = self.run_cli(
+                "read",
+                str(path),
+                "--agent",
+                "--max-bytes",
+                "3",
+                "--max-tokens",
+                "100",
+            )
+            oversized_payload = json.loads(oversized.stdout)
+            self.assertEqual(oversized.returncode, 0, oversized.stderr)
+            self.assertEqual(oversized_payload["text"], "")
+            self.assertEqual(oversized_payload["next_line"], 1)
+            self.assertIn("higher --max-bytes", oversized_payload["next_action"])
+
+            plain = self.run_cli("read", str(path), "--max-bytes", "8")
+            self.assertEqual(plain.returncode, 1)
+            self.assertIn("require --agent or --json", plain.stderr)
+
+            invalid = self.run_cli("read", str(path), "--max-tokens", "0", "--agent")
+            self.assertEqual(invalid.returncode, 1)
+            error = json.loads(invalid.stderr)
+            self.assertEqual(error["error"], "invalid_arguments")
+            self.assertIn("positive", error["message"])
+
     def test_cli_agent_read_is_compact_and_does_not_duplicate_selected_text(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)

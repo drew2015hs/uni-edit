@@ -95,6 +95,14 @@ Returns a UTF-8 text view of the file. `--agent` returns only `revision`,
 material `risks`, and either selected `lines` or full `text`; unlike detailed
 `--json`, a focused read does not duplicate selected content.
 
+Agent reads default to at most 64 KiB and 8192 deterministic estimated content
+tokens. Limits are applied at complete-line boundaries. A limited response adds
+`truncated`, `returned`, `total`, `limited_by`, `limits`, `next_line`, and an
+actionable `next_action`; the revision still represents the complete file.
+Continue with the reported focused `--lines` range, or deliberately override
+the defaults with positive `--max-bytes` / `--max-tokens` values. Explicit
+limits require `--agent` or `--json`, so plain output is never silently cut.
+
 ### `replace`
 
 Safely replaces one text fragment. By default it fails if the target matches

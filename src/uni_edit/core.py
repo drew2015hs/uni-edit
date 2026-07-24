@@ -45,6 +45,8 @@ NEWLINE_CHARS = {
 }
 
 DEFAULT_MAX_DIFF_LINES = 120
+DEFAULT_AGENT_MAX_READ_BYTES = 64 * 1024
+DEFAULT_AGENT_MAX_READ_TOKENS = 8192
 
 
 class UniEditError(RuntimeError):
@@ -140,20 +142,41 @@ def read_file(
     *,
     line_start: int | None = None,
     line_end: int | None = None,
+    max_bytes: int | None = None,
+    max_tokens: int | None = None,
 ) -> dict[str, object]:
     loaded = load_file(file_path, config_path=config_path)
     text = loaded.text
     data = loaded.profile.to_dict()
+    selected_text = text
+    line_entries: list[dict[str, object]] | None = None
+    first_selected_line = 1
     if line_start is not None or line_end is not None:
         if line_start is None or line_end is None:
             raise UniEditError("line range requires both start and end", code="invalid_arguments")
-        raw_text, line_entries = slice_line_range_entries(text, line_start, line_end)
-        data["text"] = raw_text
-        data["lines"] = line_entries
+        selected_text, line_entries = slice_line_range_entries(text, line_start, line_end)
+        first_selected_line = line_start
         data["line_start"] = line_start
         data["line_end"] = line_end
-    else:
-        data["text"] = text
+
+    if max_bytes is None and max_tokens is None:
+        data["text"] = selected_text
+        if line_entries is not None:
+            data["lines"] = line_entries
+        return data
+
+    bounded_text, returned_lines, read_limit = limit_read_text(
+        selected_text,
+        first_line=first_selected_line,
+        max_bytes=max_bytes,
+        max_tokens=max_tokens,
+    )
+    data["text"] = bounded_text
+    if line_entries is not None:
+        data["lines"] = line_entries[:returned_lines]
+    if read_limit is not None:
+        data["truncated"] = True
+        data["read_limit"] = read_limit
     return data
 
 
@@ -1347,6 +1370,82 @@ def slice_line_range_entries(
     for line_no, line in enumerate(sliced, start=line_start):
         entries.append({"number": line_no, "text": line})
     return "".join(sliced), entries
+
+
+def estimate_read_tokens(text: str) -> int:
+    utf8_bytes = len(text.encode("utf-8"))
+    return max(len(text), (utf8_bytes + 3) // 4)
+
+
+def limit_read_text(
+    text: str,
+    *,
+    first_line: int,
+    max_bytes: int | None,
+    max_tokens: int | None,
+) -> tuple[str, int, dict[str, object] | None]:
+    if max_bytes is not None and max_bytes < 1:
+        raise UniEditError("--max-bytes must be positive", code="invalid_arguments")
+    if max_tokens is not None and max_tokens < 1:
+        raise UniEditError("--max-tokens must be positive", code="invalid_arguments")
+
+    lines = text.splitlines(keepends=True)
+    if not lines and text:
+        lines = [text]
+    if max_bytes is None and max_tokens is None:
+        return text, len(lines), None
+
+    selected_bytes = len(text.encode("utf-8"))
+    selected_tokens = estimate_read_tokens(text)
+    limited_by: list[str] = []
+    if max_bytes is not None and selected_bytes > max_bytes:
+        limited_by.append("max_bytes")
+    if max_tokens is not None and selected_tokens > max_tokens:
+        limited_by.append("max_tokens")
+    if not limited_by:
+        return text, len(lines), None
+
+    returned: list[str] = []
+    returned_bytes = 0
+    returned_chars = 0
+    for line in lines:
+        line_bytes = len(line.encode("utf-8"))
+        candidate_bytes = returned_bytes + line_bytes
+        candidate_chars = returned_chars + len(line)
+        candidate_tokens = max(candidate_chars, (candidate_bytes + 3) // 4)
+        if max_bytes is not None and candidate_bytes > max_bytes:
+            break
+        if max_tokens is not None and candidate_tokens > max_tokens:
+            break
+        returned.append(line)
+        returned_bytes = candidate_bytes
+        returned_chars = candidate_chars
+
+    returned_text = "".join(returned)
+    returned_tokens = max(returned_chars, (returned_bytes + 3) // 4)
+    returned_line_count = len(returned)
+    return (
+        returned_text,
+        returned_line_count,
+        {
+            "limits": {
+                "max_bytes": max_bytes,
+                "max_tokens": max_tokens,
+            },
+            "limited_by": limited_by,
+            "returned": {
+                "bytes": returned_bytes,
+                "estimated_tokens": returned_tokens,
+                "lines": returned_line_count,
+            },
+            "total": {
+                "bytes": selected_bytes,
+                "estimated_tokens": selected_tokens,
+                "lines": len(lines),
+            },
+            "next_line": first_line + returned_line_count,
+        },
+    )
 
 
 def format_numbered_lines(line_entries: list[dict[str, object]]) -> str:
