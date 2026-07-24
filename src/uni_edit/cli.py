@@ -14,6 +14,7 @@ from .core import (
     UniEditError,
     apply_spec,
     apply_spec_text,
+    create_file,
     format_numbered_lines,
     inspect_file,
     parse_line_range,
@@ -112,6 +113,24 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 sys.stdout.write(cast(str, result["text"]))
             return 0
+
+        if args.command == "create":
+            result = create_file(
+                Path(args.file),
+                load_create_content(args.content, args.content_file),
+                config_path=_path_or_none(args.config),
+                encoding=args.encoding,
+                newline=args.newline,
+                auto_verify=True,
+            )
+            emit(
+                result,
+                args.json,
+                render_create_result,
+                as_agent=args.agent,
+                agent_payload=agent_create_result(result),
+            )
+            return write_result_exit_code(result)
 
         if args.command == "replace":
             result = replace_in_file(
@@ -325,6 +344,32 @@ def build_parser() -> argparse.ArgumentParser:
     )
     add_output_arguments(read_parser)
 
+    create_parser = subparsers.add_parser(
+        "create",
+        help="Create and verify a text file without overwriting an existing path",
+    )
+    create_parser.add_argument("file")
+    create_input = create_parser.add_mutually_exclusive_group(required=True)
+    create_input.add_argument("--content")
+    create_input.add_argument(
+        "--content-file",
+        help="Read UTF-8 content from FILE, or use - for stdin",
+    )
+    create_parser.add_argument(
+        "--encoding",
+        help=(
+            "Candidate encoding when policy is auto (default: utf-8); "
+            "ambiguous output still requires an explicit config rule"
+        ),
+    )
+    create_parser.add_argument(
+        "--newline",
+        choices=("lf", "crlf", "cr"),
+        help="Normalize creation content when policy preserves input newlines",
+    )
+    create_parser.add_argument("--config")
+    add_output_arguments(create_parser)
+
     replace_parser = subparsers.add_parser("replace", help="Replace one text fragment safely")
     replace_parser.add_argument("file")
     replace_parser.add_argument("--old")
@@ -454,7 +499,10 @@ def add_apply_arguments(
     add_output_arguments(parser)
 
 
-def load_text_arg(direct_value: str | None, file_value: str | None) -> str:
+def load_text_arg(
+    direct_value: str | None,
+    file_value: str | None,
+) -> str:
     if direct_value is not None and file_value is not None:
         raise UniEditError("use either the literal value or --*-file, not both", code="invalid_arguments")
     if file_value is not None:
@@ -468,6 +516,30 @@ def load_text_arg(direct_value: str | None, file_value: str | None) -> str:
     if direct_value is None:
         raise UniEditError("missing required text argument", code="invalid_arguments")
     return direct_value
+
+
+def load_create_content(direct_value: str | None, file_value: str | None) -> str:
+    if direct_value is not None and file_value is not None:
+        raise UniEditError(
+            "use either --content or --content-file, not both",
+            code="invalid_arguments",
+        )
+    if direct_value is not None:
+        return direct_value
+    if file_value is None:
+        raise UniEditError(
+            "create requires --content or --content-file",
+            code="invalid_arguments",
+        )
+    try:
+        raw = sys.stdin.buffer.read() if file_value == "-" else Path(file_value).read_bytes()
+        return raw.decode("utf-8")
+    except (OSError, UnicodeError) as error:
+        source = "stdin" if file_value == "-" else file_value
+        raise UniEditError(
+            f"cannot read UTF-8 create content from {source}: {error}",
+            code="content_read_failed",
+        ) from error
 
 
 def add_output_arguments(parser: argparse.ArgumentParser) -> None:
@@ -499,8 +571,23 @@ def error_next_action(code: str) -> str:
         return "Run uni-edit config check --json and correct the reported configuration issue."
     if code == "path_outside_root":
         return "Use a path inside the configured repository root or select the intended config."
+    if code == "path_exists":
+        return "Choose an absent path for create, or read the existing file and use a verified write command."
+    if code == "parent_not_found":
+        return "Create or select the intended parent directory, then retry create."
+    if code == "policy_conflict":
+        return "Use the configured encoding/newline, or update the explicit path rule before retrying."
+    if code == "content_read_failed":
+        return "Provide readable UTF-8 content with --content or --content-file, then retry."
+    if code == "input_bom_not_allowed":
+        return "Remove the input BOM and select the output BOM through the encoding policy."
+    if code == "create_recovery_required":
+        return "Inspect the retained target before deciding whether to keep, move, or remove it."
     if code in {"ambiguous_encoding", "uncertain_encoding"}:
-        return "Review encoding_evidence, set an explicit encoding rule, then re-read and retry."
+        return (
+            "Set an explicit encoding rule; for existing files review the prior "
+            "read's encoding_evidence, then retry."
+        )
     if code == "proposal_exists":
         return "Review the existing proposal or choose a different --output path."
     if code in {"filesystem_error", "input_file_error", "read_failed", "write_failed"}:
@@ -653,6 +740,20 @@ def agent_write_result(payload: dict[str, object]) -> dict[str, object]:
     if isinstance(verified, dict) and verified.get("issues"):
         result["issues"] = verified["issues"]
     return result
+
+
+def agent_create_result(payload: dict[str, object]) -> dict[str, object]:
+    verified = payload.get("verified")
+    ok = isinstance(verified, dict) and verified.get("ok") is True
+    profile = cast(dict[str, object], payload["profile"])
+    return {
+        "ok": ok,
+        "created": payload["created"],
+        "revision": payload["after_sha256"],
+        "encoding": profile["encoding"],
+        "bom": profile["bom"],
+        "newline": profile["newline"],
+    }
 
 
 def agent_preview_result(payload: dict[str, object]) -> dict[str, object]:
@@ -875,6 +976,23 @@ def render_preview_result(payload: dict[str, object]) -> str:
     ]
     lines.extend(render_diff_body(payload))
     return "\n".join(lines)
+
+
+def render_create_result(payload: dict[str, object]) -> str:
+    profile = cast(dict[str, object], payload["profile"])
+    verified = payload.get("verified")
+    verified_ok = isinstance(verified, dict) and verified.get("ok") is True
+    return "\n".join(
+        [
+            f"created: {payload['created']}",
+            f"path: {profile['path']}",
+            f"revision: {payload['after_sha256']}",
+            f"encoding: {profile['encoding']}",
+            f"bom: {profile['bom']}",
+            f"newline: {profile['newline']}",
+            f"verified.ok: {verified_ok}",
+        ]
+    )
 
 
 def render_diff_result(payload: dict[str, object]) -> str:

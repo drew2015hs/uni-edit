@@ -7,10 +7,10 @@ Copy-paste templates for layered uni-edit allowlists. See [ADR-0006](adr/0006-la
 | Scope | File | uni-edit subcommands | Other tools |
 |-------|------|---------------------|-------------|
 | Global | `~/.claude/settings.json` | `inspect`, `read`, `verify` | — |
-| Project | `.claude/settings.local.json` | `replace`, `apply` | project-specific (see below) |
+| Project | `.claude/settings.local.json` | `create`, `replace`, `apply` | project-specific (see below) |
 
 - Do **not** use `bypassPermissions`.
-- Do **not** globally allow `replace` / `apply`.
+- Do **not** globally allow `create` / `replace` / `apply`; all are write capabilities.
 - Patterns use `Bash(uni-edit *)` and `Bash(./uni-edit *)` on PATH — never hardcode `uni_edit_tool` paths.
 
 ## Global template
@@ -38,8 +38,10 @@ Create `.claude/settings.local.json` in the consumer repo root:
 {
   "permissions": {
     "allow": [
+      "Bash(uni-edit create *)",
       "Bash(uni-edit replace *)",
       "Bash(uni-edit apply *)",
+      "Bash(./uni-edit create *)",
       "Bash(./uni-edit replace *)",
       "Bash(./uni-edit apply *)",
       "Bash(node --check *)",
@@ -59,8 +61,8 @@ Create `.claude/settings.local.json` in the consumer repo root:
 
 | Pattern | Purpose |
 |---------|---------|
-| `uni-edit replace/apply` | Constrained writes via uni-edit CLI |
-| `./uni-edit replace/apply` | Thin wrapper in consumer repo (see F6) |
+| `uni-edit create/replace/apply` | Constrained writes via uni-edit CLI |
+| `./uni-edit create/replace/apply` | Thin wrapper in consumer repo (see F6) |
 | `node --check *` | Syntax check before commit; read-only |
 | `git *` | Version control for agent-driven commits |
 | `rg *` | Search without python pipes |
@@ -79,6 +81,8 @@ Ship in the consumer repo (repo root):
 4. Copy project template into `.claude/settings.local.json`.
 5. Add `./uni-edit` wrapper in consumer repo.
 6. Prefer `uni-edit apply -` (ADR-0007) over `cat > /tmp` + `apply` to avoid compound Bash permission prompts.
+   For a new file, use `uni-edit create FILE --content-file -` directly instead
+   of granting native Write permission for a placeholder.
 7. Split validation and git steps into separate Bash calls (see below).
 
 ## Chained commands (F15)

@@ -33,7 +33,8 @@ Claude Code 与 uni-edit 各自有写前约束，目的不同，**不能互相�
 |------|--------|---------------|
 | CC `read-before-write` | 会话里未用 Read 读过、或磁盘已变，仍用 Edit/Write | `readFileState` LRU，仅在 **Edit/Write** 工具内 |
 | Edit 的 `old_string` | 替换片段是否与磁盘内容精确匹配 | Edit 工具内，在 read 检查之后 |
-| uni-edit 工作流 | 编码/BOM/换行被整文件保存破坏 | `read --agent` → `replace`/`apply --agent` + `expect_hash`；写入内置 verify |
+| uni-edit 既有文件工作流 | 编码/BOM/换行被整文件保存破坏 | `read --agent` → `replace`/`apply --agent` + `expect_hash`；写入内置 verify |
+| uni-edit 新文件工作流 | 为获得 revision 而先建不安全占位文件 | `create --content-file - --agent`；OS 独占判定 absent，写入内置 verify |
 
 ### Claude Code 源码要点
 
@@ -96,8 +97,11 @@ flowchart TB
 得 revision + 文本] --> P[replace / apply --agent
 带 expect_hash]
         P --> V[写前预检 + 写后 verify]
+        C[create --agent
+目标必须 absent] --> V
         V --> D2[(磁盘文件)]
-        Note2[检查: revision + anchor
+        Note2[检查: 既有文件 revision + anchor
+新文件 exclusive absence
 写回: 保留原字节画像]
     end
 
@@ -117,7 +121,7 @@ flowchart LR
 
     subgraph bypass [不经过 readFileState 检查]
         BashWrite[Bash: sed / echo / python]
-        UniEdit[Bash: ./uni-edit replace]
+        UniEdit[Bash: ./uni-edit create / replace / apply]
         MCPWrite[MCP uni-edit 工具]
     end
 
@@ -143,7 +147,8 @@ flowchart LR
 要点：
 
 - `./uni-edit read` **不**写入 `readFileState`；不能让后续 Edit/Write 直接可用。
-- `./uni-edit replace` **绕过** Edit/Write 的 read 门闩，改走字节保真写路径（**intentional**）。
+- `./uni-edit create` / `replace` / `apply` **绕过** Edit/Write 的 read
+  门闩，改走 exclusive absence 或 revision-bound 字节保真路径（**intentional**）。
 
 
 ## 集成原则
@@ -403,7 +408,7 @@ emit_pre_tool_deny "Use ./uni-edit instead of Edit/Write for this path."
 `post-tool-verify`：
 
 - **Edit/Write**：对 `tool_input.file_path` 执行 `./uni-edit verify FILE --json`。
-- **Bash**：仅在写操作后执行 `uni-edit verify --changed --json`（`replace`/`apply` 或 shell 写模式）；只读 Bash（`inspect`/`read`/`ls` 等）跳过。
+- **Bash**：仅在写操作后执行 `uni-edit verify --changed --json`（`create`/`replace`/`apply` 或 shell 写模式）；只读 Bash（`inspect`/`read`/`ls` 等）跳过。
 - 失败时通过 `additionalContext` 将 issues 反馈给模型。
 
 ---
@@ -424,7 +429,8 @@ Claude Code plugin 支持 `mcpServers`（见 CC 源码 `types/plugin.ts`）。�
 }
 ```
 
-暴露工具建议：`inspect`、`read`、`replace`、`apply`、`verify`。
+若未来提案获批，暴露工具建议：`inspect`、`read`、`create`、`replace`、
+`apply`、`verify`；transport 不得重新实现 creation/revision 语义。
 
 注意：
 
@@ -477,6 +483,7 @@ flowchart TD
     subgraph cli [uni-edit CLI]
         inspect[inspect]
         read[read]
+        create[create]
         replace[replace]
         verify[verify]
     end
@@ -499,7 +506,7 @@ flowchart TD
 ```mermaid
 flowchart TB
     subgraph L1 [第 1 层 — uni-edit CLI]
-        CLI[inspect / read / replace / apply / verify]
+        CLI[inspect / read / create / replace / apply / verify]
     end
 
     subgraph L2 [第 2 层 — agent adapter · 本文档]
@@ -537,8 +544,8 @@ flowchart TB
 | 6 | plugin.json | **skills** 声明；Claude Code **自动加载** `hooks/hooks.json`，manifest 中勿重复声明 `hooks` |
 | 13 | MCP 时机 | ADR-0002 的验证门槛已满足；MCP 仅获得独立提案资格，并未自动进入路线图（ADR-0020） |
 | 7 | 平台范围 | **仅 Claude Code**（Cursor 暂不纳入） |
-| 8 | readFileState | **故意绕过**；Read proof = anchor text + `expect_hash` |
-| 9 | deny 消息 | **两步工作流**：聚焦 read + 内置验证的 write；诊断时才 inspect/verify |
+| 8 | readFileState | **故意绕过**；既有文件 Read proof = anchor + `expect_hash`；新文件 = exclusive absence proof |
+| 9 | deny 消息 | 既有文件给出聚焦 read + verified write；absent path 给出一条可执行 `create --content-file - --agent`；诊断时才 inspect/verify |
 | 10 | Bash 黑名单 | **标准集**（重定向、复制/移动/截断、脚本写入、嵌套 shell 与替换表达式等） |
 | 11 | 多重匹配消歧 | **上下文优先** + `occurrence` 退路，不新增行号 |
 | 12 | 消歧文档落点 | **skill + deny 双写** |
@@ -554,7 +561,10 @@ flowchart TB
 
 守卫按引号感知方式拆分 `;`、`&&`、`||`、管道、`&`、换行和分组符号，并识别输出重定向、`cp` / `mv` / `install` / `truncate` / `touch` / `rm` / `ln`、`dd of=`、`sed -i`、Perl inplace、`curl` / `wget` 输出、Python/Node/Ruby 常见写 API、嵌套 `shell -c`，以及命令、进程和反引号替换。目标路径判定只检查写入效果，所以从受管源复制到非受管目标仍可放行。
 
-`uni-edit` 只在每个命令段的可执行位置被识别；若命令中出现任何 `uni-edit` 调用，则所有可执行段都必须是允许的 `uni-edit` 操作。混入其他命令、输出重定向或替换表达式都会拒绝。安全的 `uni-edit apply` heredoc 输入仍可使用。
+`uni-edit` 只在每个命令段的可执行位置被识别；若命令中出现任何 `uni-edit`
+调用，则所有可执行段都必须是允许的 `uni-edit` 操作。混入其他命令、输出
+重定向或替换表达式都会拒绝。安全的 `uni-edit apply -` 和
+`uni-edit create --content-file -` heredoc 输入仍可使用。
 
 #### 安全边界
 
@@ -688,7 +698,10 @@ Plugin 已在真实任务中跑通，ADR-0002 的条件已满足并由 ADR-0020
 
 ### Q: PreToolUse deny Edit 后，是否绕过了 CC 的 read-before-write？
 
-是，agent 改走 Bash/uni-edit 时不经过 `readFileState`。这是**刻意的**：受管文件不应走 Edit/Write。uni-edit 用聚焦 `read --agent` 返回的 revision 作为 `expect_hash`，并在写入命令中完成验证。
+是，agent 改走 Bash/uni-edit 时不经过 `readFileState`。这是**刻意的**：
+受管路径不应走 Edit/Write。既有文件用聚焦 `read --agent` 返回的 revision
+作为 `expect_hash`；新文件由 `create` 在 OS 层独占确认 absence。两条路径
+都在核心中完成 candidate 预检和写后验证。
 
 ### Q: 只提供 old_string 够不够？
 

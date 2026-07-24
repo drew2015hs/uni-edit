@@ -12,12 +12,18 @@ UNI_EDIT = ROOT / "uni-edit"
 
 
 class CliEntryTests(unittest.TestCase):
-    def run_cli(self, *args: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
+    def run_cli(
+        self,
+        *args: str,
+        cwd: Path | None = None,
+        input_text: str | None = None,
+    ) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             [str(UNI_EDIT), *args],
             cwd=cwd or ROOT,
             capture_output=True,
             text=True,
+            input=input_text,
         )
 
     def init_git_repository(self, root: Path) -> None:
@@ -1063,6 +1069,175 @@ class CliEntryTests(unittest.TestCase):
             self.assertEqual(payload["error"], "hash_required")
             self.assertIn("cannot be disabled", payload["message"])
             self.assertEqual(path.read_text(encoding="utf-8"), "before\n")
+
+    def test_cli_create_from_stdin_is_one_verified_compact_call(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / ".uni-edit.toml").write_text(
+                '[defaults]\nencoding = "utf-8"\nnewline = "lf"\nmanaged = true\n',
+                encoding="utf-8",
+            )
+            target = root / "created.txt"
+
+            result = self.run_cli(
+                "create",
+                str(target),
+                "--content-file",
+                "-",
+                "--agent",
+                cwd=root,
+                input_text="first\r\nsecond\r\n",
+            )
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stderr, "")
+            self.assertEqual(result.stdout.count("\n"), 1)
+            payload = json.loads(result.stdout)
+            self.assertEqual(
+                set(payload),
+                {"ok", "created", "revision", "encoding", "bom", "newline"},
+            )
+            self.assertTrue(payload["ok"])
+            self.assertTrue(payload["created"])
+            self.assertEqual(payload["encoding"], "utf-8")
+            self.assertEqual(payload["bom"], "none")
+            self.assertEqual(payload["newline"], "lf")
+            self.assertEqual(target.read_bytes(), b"first\nsecond\n")
+
+            collision = self.run_cli(
+                "create",
+                str(target),
+                "--content",
+                "replacement",
+                "--agent",
+                cwd=root,
+            )
+
+            self.assertEqual(collision.returncode, 1)
+            self.assertEqual(collision.stdout, "")
+            self.assertEqual(collision.stderr.count("\n"), 1)
+            error = json.loads(collision.stderr)
+            self.assertEqual(error["error"], "path_exists")
+            self.assertIn("absent path", error["next_action"])
+            self.assertEqual(target.read_bytes(), b"first\nsecond\n")
+
+            inline_target = root / "inline.txt"
+            inline = self.run_cli(
+                "create",
+                str(inline_target),
+                "--content",
+                "inline content",
+                "--agent",
+                cwd=root,
+            )
+            self.assertEqual(inline.returncode, 0, inline.stderr)
+            self.assertTrue(json.loads(inline.stdout)["ok"])
+            self.assertEqual(inline_target.read_bytes(), b"inline content")
+
+            missing_content = self.run_cli(
+                "create",
+                str(root / "missing-content.txt"),
+                "--agent",
+                cwd=root,
+            )
+            self.assertEqual(missing_content.returncode, 1)
+            self.assertNotIn("Traceback", missing_content.stderr)
+            self.assertEqual(
+                json.loads(missing_content.stderr)["error"],
+                "invalid_arguments",
+            )
+
+    def test_cli_create_stdin_preserves_mixed_newlines(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / ".uni-edit.toml").write_text(
+                '[defaults]\nencoding = "utf-8"\nnewline = "preserve"\nmanaged = true\n',
+                encoding="utf-8",
+            )
+            target = root / "created.txt"
+            content = "first\r\nsecond\rthird\nno-trailing"
+
+            result = self.run_cli(
+                "create",
+                str(target),
+                "--content-file",
+                "-",
+                "--agent",
+                cwd=root,
+                input_text=content,
+            )
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(json.loads(result.stdout)["ok"])
+            self.assertEqual(target.read_bytes(), content.encode("utf-8"))
+
+    def test_cli_create_content_file_preserves_mixed_newlines(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / ".uni-edit.toml").write_text(
+                '[defaults]\nencoding = "utf-8"\nnewline = "preserve"\nmanaged = true\n',
+                encoding="utf-8",
+            )
+            source = root / "content.txt"
+            content = b"first\r\nsecond\rthird\nno-trailing"
+            source.write_bytes(content)
+            target = root / "created.txt"
+
+            result = self.run_cli(
+                "create",
+                str(target),
+                "--content-file",
+                str(source),
+                "--agent",
+                cwd=root,
+            )
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(json.loads(result.stdout)["ok"])
+            self.assertEqual(target.read_bytes(), content)
+
+    def test_cli_create_rejects_invalid_utf8_and_input_bom(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / ".uni-edit.toml").write_text(
+                '[defaults]\nencoding = "utf-8-sig"\nnewline = "lf"\nmanaged = true\n',
+                encoding="utf-8",
+            )
+            invalid_source = root / "invalid.bin"
+            invalid_source.write_bytes(b"\xff")
+            invalid_target = root / "invalid.txt"
+
+            invalid = self.run_cli(
+                "create",
+                str(invalid_target),
+                "--content-file",
+                str(invalid_source),
+                "--agent",
+                cwd=root,
+            )
+
+            self.assertEqual(invalid.returncode, 1)
+            self.assertEqual(json.loads(invalid.stderr)["error"], "content_read_failed")
+            self.assertFalse(invalid_target.exists())
+
+            bom_source = root / "bom-content.txt"
+            bom_source.write_bytes(b"\xef\xbb\xbfhello\n")
+            bom_target = root / "bom-target.txt"
+            duplicate = self.run_cli(
+                "create",
+                str(bom_target),
+                "--content-file",
+                str(bom_source),
+                "--agent",
+                cwd=root,
+            )
+
+            self.assertEqual(duplicate.returncode, 1)
+            self.assertEqual(
+                json.loads(duplicate.stderr)["error"],
+                "input_bom_not_allowed",
+            )
+            self.assertFalse(bom_target.exists())
 
 
 

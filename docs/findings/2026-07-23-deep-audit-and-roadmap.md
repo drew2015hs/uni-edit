@@ -132,7 +132,7 @@ Statuses are `open`, `in_progress`, `done`, or `accepted`. Priorities are P0 (tr
 | A33 | P2 | done | The project lacked CI, a tag contract, licensing, clean packaging, and an authoritative version. | ADR-0022: pinned builds, MIT metadata, checked version mirrors, three-platform install smoke, reproducible wheel/sdist validation, and gated tag releases pass. |
 | A34 | P2 | done | Static checks were not clean: Mypy reported source errors and Ruff reported the intentional test bootstrap import order. | ADR-0021: repository-wide Ruff, strict Mypy, focused renderer regression, and the Python 3.12 quality CI job pass. |
 | A35 | P2 | done | Documentation contained stale decisions, including pre-stdin spec-staging terminology and contradictory backlog status. | ADR-0023: one canonical register, explicit archive/supersession markers, resolved local links, and CI-enforced documentation checks agree. |
-| A36 | P1 | open | Creating a managed file requires an unsafe native placeholder before `uni-edit` can obtain a revision. | Add rule-driven, exclusive, verified creation that requires the target to be absent and never overwrites an existing path. |
+| A36 | P1 | done | Creating a managed file requires an unsafe native placeholder before `uni-edit` can obtain a revision. | ADR-0027: `create` preflights the complete rule-driven candidate, wins absence with exclusive OS creation, reloads and verifies the result, and refuses collisions, races, ambiguous auto encoding, and policy conflicts without overwriting an existing directory entry. |
 | A37 | P1 | open | Existing-file edits still require literal fragments, temporary old/new files, or a tool-specific JSON spec. | Accept one-file unified diffs through a revision-bound, zero-fuzz patch path that preserves byte semantics and never trusts patch header paths. |
 | A38 | P1 | open | When only an anchor is known, agents must run `rg`, translate line numbers, and then issue a focused read. | Add bounded literal anchor search with deterministic zero/unique/multiple-match behavior, context windows, and the full-file revision. |
 | A39 | P1 | open | Truncated reads expose a next line but require callers to reconstruct the path, range, revision, and limits manually. | Return a versioned continuation token bound to the resolved path, revision, selected range, policy evidence, and budgets; stale or malformed tokens fail closed. |
@@ -305,8 +305,9 @@ With S3.0 and S3.1 complete, the active ordering is:
     continuation metadata;
 - S3.2 additional encodings (A30) remains open only for validated consumer
   demand; its demand gate does not block later approved stages;
-- S3.3 agent ergonomics (A36-A40) is approved under ADR-0026:
-  - S3.3.1 rule-driven exclusive `create`;
+- S3.3 agent ergonomics (A36-A40) is in progress under ADR-0026:
+  - S3.3.1 closed A36 under ADR-0027 with rule-driven exclusive, preflighted,
+    and post-verified `create`;
   - S3.3.2 revision-bound, zero-fuzz single-file `patch`;
   - S3.3.3 bounded literal `read --find` context;
   - S3.3.4 stale-safe direct read continuation;

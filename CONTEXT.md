@@ -5,7 +5,7 @@ A byte-preserving editing layer for AI agents working in repositories that mix e
 ## Language
 
 **Managed file**:
-A text file inside a uni-edit-enabled project that must be read and written only through the uni-edit CLI, never through an agent's native edit or direct shell write tools.
+A current or prospective text-file path inside a uni-edit-enabled project that must be created, read, and written only through the uni-edit CLI, never through an agent's native edit or direct shell write tools.
 _Avoid_: Protected file, guarded file, controlled file
 
 **uni-edit-enabled project**:
@@ -37,8 +37,12 @@ The uni-edit executable shipped inside an agent plugin installation, resolved be
 _Avoid_: Local runner, global install
 
 **Read proof**:
-Evidence that an agent read the current file version before writing. In uni-edit, established by anchor text (`old`) matching disk content together with `expect_hash` from a prior `read`.
+Evidence that an agent read the current existing-file version before writing. In uni-edit, established by anchor text (`old`) matching disk content together with `expect_hash` from a prior `read`.
 _Avoid_: Read-before-write, readFileState, session read
+
+**Absence proof**:
+The creation-time concurrency precondition established when the operating system exclusively creates a path that has no directory entry. It is not a cached observation, an empty-file hash, or permission to overwrite.
+_Avoid_: Empty-file revision, placeholder proof, force create
 
 **Hard constraint**:
 A tool-level gate that blocks the wrong write path before it executes, such as a PreToolUse deny on Edit, Write, or direct shell writes.
@@ -77,5 +81,5 @@ A single Bash tool call that chains multiple shell steps, such as spec staging a
 _Avoid_: Shell script chain, one-liner pipeline
 
 **Constrained write allowance**:
-A host permission rule that auto-approves uni-edit Bash subcommands; it skips per-call prompts but still grants file-write capability subject to uni-edit anchor and hash checks.
+A host permission rule that auto-approves uni-edit Bash subcommands; it skips per-call prompts but still grants file-write capability. Existing paths use revision checks, while creation uses exclusive absence and complete-candidate verification.
 _Avoid_: Read-only whitelist, safe list

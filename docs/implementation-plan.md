@@ -108,7 +108,7 @@ expansion:
 - [x] S3.0.2 unified version, package/license hygiene, and multi-platform tag release pipeline (A33, ADR-0022)
 - [x] S3.0.3 current-document reconciliation and automated consistency checks (A35, ADR-0023)
 
-S3.0 与 S3.1 已完成。ADR-0026 批准基于实际使用摩擦推进 S3.3-S3.4；
+S3.0、S3.1 与 S3.3.1 已完成。ADR-0026 批准基于实际使用摩擦推进 S3.3-S3.4；
 S3.2/A30 继续等待真实消费者编码需求，不构成阶段阻塞：
 
 - [x] S3.1 bounded agent reads and explicit encoding-detection evidence (A31-A32)
@@ -117,7 +117,7 @@ S3.2/A30 继续等待真实消费者编码需求，不构成阶段阻塞：
   - S3.1.2 complete: default and configurable agent read budgets, line-aligned
     truncation, and actionable continuation metadata (A32, ADR-0025).
 - [ ] S3.2 additional encodings with consumer fixtures (A30)
-- [ ] S3.3.1 exclusive verified managed-file creation (A36)
+- [x] S3.3.1 exclusive verified managed-file creation (A36, ADR-0027)
 - [ ] S3.3.2 revision-bound zero-fuzz unified patch (A37)
 - [ ] S3.3.3 bounded literal anchor search reads (A38)
 - [ ] S3.3.4 revision- and policy-bound read continuation (A39)

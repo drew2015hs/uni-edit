@@ -4,7 +4,7 @@ This repository uses `uni-edit` to preserve encoding, BOM, and line endings.
 
 ## Editing workflow
 
-Use one focused read:
+For an existing file, use one focused read:
 
 ```bash
 ./uni-edit read FILE --lines START-END --agent
@@ -17,11 +17,19 @@ Then make one verified write with the returned `revision`:
 ./uni-edit apply - --agent
 ```
 
+For a new path, never use Write to make a placeholder. Create and verify it in
+one call:
+
+```bash
+./uni-edit create FILE --content-file - --agent
+```
+
 Use full `read FILE --agent` only when file-level context is needed or the
-anchor may not be unique. Every write must include the `revision` from the most
-recent read as `--expect-hash` or `expect_hash`. `ok: true` means built-in
-verification passed; use explicit `inspect --json` or `verify --json` only for
-diagnostics and audits.
+anchor may not be unique. Every existing-file `replace`/`apply` write must
+include the `revision` from the most recent read as `--expect-hash` or
+`expect_hash`. `create` instead requires an absent target and existing parent.
+`ok: true` means built-in verification passed; use explicit `inspect --json`
+or `verify --json` only for diagnostics and audits.
 
 If a read reports `truncated: true`, follow its `next_line` and `next_action`.
 Prefer `rg -n` or focused line windows; raise a reported read limit only when a

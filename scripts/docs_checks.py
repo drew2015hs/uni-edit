@@ -21,7 +21,6 @@ ALLOWED_ADR_STATUSES = {
 ALLOWED_ISSUE_STATUSES = {"accepted", "done", "in_progress", "open"}
 EXPECTED_OPEN_ISSUES = {
     "A30",
-    "A36",
     "A37",
     "A38",
     "A39",
@@ -235,14 +234,13 @@ def check_active_register(root: Path) -> list[str]:
             errors.append(f"{issue} must be done at S3.0 exit")
 
     plan_text = (root / IMPLEMENTATION_PLAN).read_text(encoding="utf-8")
-    for step in ("S3.0.1", "S3.0.2", "S3.0.3", "S3.1"):
+    for step in ("S3.0.1", "S3.0.2", "S3.0.3", "S3.1", "S3.3.1"):
         if re.search(rf"^- \[x] {re.escape(step)}\b", plan_text, re.MULTILINE) is None:
             errors.append(f"{IMPLEMENTATION_PLAN}: {step} must be checked")
 
     unchecked = re.findall(r"^- \[ ] (?P<item>.+)$", plan_text, re.MULTILINE)
     expected_unchecked = {
         "S3.2 additional encodings with consumer fixtures (A30)",
-        "S3.3.1 exclusive verified managed-file creation (A36)",
         "S3.3.2 revision-bound zero-fuzz unified patch (A37)",
         "S3.3.3 bounded literal anchor search reads (A38)",
         "S3.3.4 revision- and policy-bound read continuation (A39)",
@@ -252,7 +250,7 @@ def check_active_register(root: Path) -> list[str]:
     }
     if set(unchecked) != expected_unchecked:
         errors.append(
-            "implementation-plan unchecked items must mirror the active A30/A36-A42 backlog; "
+            "implementation-plan unchecked items must mirror the active issue backlog; "
             f"got {unchecked}"
         )
     return errors

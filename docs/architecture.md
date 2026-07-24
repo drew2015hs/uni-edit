@@ -47,6 +47,10 @@
 
 如果 agent 新插入的文本包含 `\n`，工具会将其规范化为目标文件的换行风格，而不是让调用方自己处理。
 
+新文件没有可继承画像。`create` 从生效规则以及不冲突的显式
+`--encoding` / `--newline` 选择建立画像；`auto` 下仍然模糊的 candidate
+必须先增加持久配置规则。
+
 ### 4. 失败优于猜测
 
 以下情况默认拒绝写入：
@@ -56,15 +60,18 @@
 - 目标文本命中多次但调用方没有明确指定 occurrence
 - `expect_hash` 不匹配
 - 文件无法按锁定编码重新编码
+- `create` 的父目录不存在或目标已有任意目录项
+- `create` 的命令行编码/换行选择与生效规则冲突
 
 ## CLI 协议
 
-写入闭环提供四个核心命令：
+写入闭环提供五个核心命令：
 
 1. `inspect FILE`
 2. `read FILE`
-3. `replace FILE`
-4. `apply SPEC.json`
+3. `create FILE`
+4. `replace FILE`
+5. `apply SPEC.json`
 
 验证与诊断命令：
 
@@ -112,6 +119,25 @@ revision。
 给出实际返回量、所选范围总量、命中的限制、下一行和继续读取动作；若第一行
 本身超限，则返回空内容并要求调用方显式提高命中的限制。未截断的 compact
 agent 输出不增加字段。
+
+### create
+
+职责：在没有既有 revision 的情况下安全创建受管文本文件。
+
+```text
+path/config resolution
+→ parent and directory-entry checks
+→ complete candidate preflight
+→ O_EXCL creation
+→ reload/version/byte comparison
+→ built-in verify
+```
+
+既有文件写入使用 read proof 与 `expect_hash`；创建使用 exclusive absence
+proof。`lexists` 只改善早期错误，最终竞争由 `O_CREAT | O_EXCL` 裁决。
+任何已有文件、目录或符号链接都不会覆盖，父目录也不会自动创建。捕获的
+写入/验证失败只在目录项仍是本次创建的普通文件版本时清理；外部替换必须
+保留并报告人工恢复。此边界不承诺崩溃恢复或对其他进程不可见的发布。
 
 ### replace
 

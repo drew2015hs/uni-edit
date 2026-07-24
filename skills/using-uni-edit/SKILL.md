@@ -15,6 +15,7 @@ Choose the narrowest path that gives a unique anchor and enough context.
 
 | Situation | Workflow |
 |-----------|----------|
+| New absent path | one verified `create FILE --content-file - --agent`; no placeholder or prior read |
 | Known line or small range | `read --lines START-END --agent` -> verified `replace` or `apply --agent` |
 | Only a keyword is known | `rg -n` to locate candidates -> focused `read --agent` -> verified write |
 | Several related edits in one file | collect focused anchors, then run one verified `apply - --agent` |
@@ -57,7 +58,7 @@ When the uni-edit plugin is active in a consumer repository, ship these at the *
    [`docs/consumer-uni-edit.toml`](../../docs/consumer-uni-edit.toml) template;
    wide `defaults.managed = true` is an explicit repository choice.
 2. **`./uni-edit`** - thin wrapper to PATH `uni-edit` (see CLI command above).
-3. **`.claude/settings.local.json`** - project allowlist for `replace`/`apply` (see permissions template in plugin `docs/`).
+3. **`.claude/settings.local.json`** - project allowlist for `create`/`replace`/`apply` (see permissions template in plugin `docs/`).
 
 Without `.uni-edit.toml`, the skill is soft guidance only; hooks do not intercept native saves.
 
@@ -104,8 +105,8 @@ Agents only have generic tools (`Bash`, `Write`, `Edit`). Run **one**
 
 Do not combine file-staging redirects (`>`, `>>`, `cat > /tmp/...`) with a
 later `uni-edit` command in the same Bash call. The exception is a heredoc used
-as stdin for `uni-edit apply -`. A future typed tool surface may remove this
-shell-specific constraint.
+as stdin for `uni-edit apply -` or `uni-edit create --content-file -`. A future
+typed tool surface may remove this shell-specific constraint.
 
 ## Git and validation chains
 
@@ -131,17 +132,18 @@ For userscripts and plain JS, use **`node --check path/to/file.js`** after edits
 
 When choosing how to pass edit content to uni-edit:
 
-1. **Single short edit**: `replace` with safely quoted inline values, or `apply -` with a heredoc.
-2. **Multi-edit `apply`**: `uni-edit apply - --agent` with one heredoc.
-3. **Fragment/spec fallback**: stage UTF-8 files under `/tmp`, then run a separate `replace --old-file/--new-file --agent` or `apply SPEC --agent`.
-4. **Forbidden**: `cat`/`printf` redirects and `uni-edit` in the **same** Bash command.
+1. **New file**: `uni-edit create FILE --content-file - --agent` with one heredoc.
+2. **Single short edit**: `replace` with safely quoted inline values, or `apply -` with a heredoc.
+3. **Multi-edit `apply`**: `uni-edit apply - --agent` with one heredoc.
+4. **Fragment/spec fallback**: stage UTF-8 files under `/tmp`, then run a separate `replace --old-file/--new-file --agent` or `apply SPEC --agent`.
+5. **Forbidden**: `cat`/`printf` redirects and `uni-edit` in the **same** Bash command.
 
 Native Write to `/tmp` is acceptable for fragments or specs when split across tool calls (hooks skip verify on non-managed paths).
 
 ## Low-noise rules
 
 - Do not full-read a large file only to fetch a revision; focused `read --lines ... --agent` returns it.
-- Do not use `inspect --field sha256` as write proof; writes need a prior `read`.
+- Do not use `inspect --field sha256` as write proof; existing-file writes need a prior `read`.
 - Do not run routine `inspect` before a successful focused read.
 - Do not repeat `read` for the same unchanged file.
 - Do not pipe `uni-edit` output into `python3` for slicing or hash extraction.
@@ -153,7 +155,7 @@ Native Write to `/tmp` is acceptable for fragments or specs when split across to
 
 ## Required workflow
 
-For any file that may be encoding-sensitive or newline-sensitive:
+For an existing file that may be encoding-sensitive or newline-sensitive:
 
 1. Read the smallest UTF-8 view that proves the edit and returns `revision`:
    `uni-edit read FILE --lines START-END --agent` for local edits, or full
@@ -161,6 +163,11 @@ For any file that may be encoding-sensitive or newline-sensitive:
 2. Write with that revision as `expect_hash`:
    `uni-edit replace ... --expect-hash REVISION --agent` or
    `uni-edit apply - --agent` / `apply SPEC --agent`.
+
+For a new path, never make a native placeholder. Run one
+`uni-edit create FILE --content-file - --agent` call. The reviewed policy and
+parent directory must already exist; creation succeeds only when the target has
+no directory entry.
 
 Treat `ok: true` as the completion signal: the write has already passed
 candidate preflight, optimistic revision comparison, and post-write
@@ -179,7 +186,7 @@ Do not use these on managed files:
 - `perl -pi`
 - `python` scripts that reopen the file in text write mode
 
-## Read proof and expect_hash
+## Existing-file read proof and expect_hash
 
 Every `replace` and `apply` **must** include `expect_hash` from the most recent
 `uni-edit read FILE ... --agent` for that file. The `revision` is the current
@@ -245,6 +252,12 @@ For search by pattern (not line range), use `rg -n 'pattern' FILE`.
 ### Writes
 
 `replace`/`apply` require `expect_hash` by default. Managed paths reject `--no-require-hash`; the flag is only for deliberate unmanaged writes.
+
+`create` has no `expect_hash`: it uses OS-exclusive absence proof, complete
+candidate preflight, reload, and built-in verify. It rejects every existing
+directory entry and never creates parent directories. Under `encoding = auto`,
+`--encoding` selects candidate bytes but does not authorize an ambiguous
+profile; add an explicit config rule before retrying.
 
 Never add fragmented `python3 -c "..."` entries to permission allowlists.
 
@@ -321,8 +334,8 @@ needs.
 
 ## After editing
 
-Every `replace` and `apply` verifies regardless of plain, `--json`, or
-`--agent` presentation. If the compact result says `ok: false`, stop and
+Every `create`, `replace`, and `apply` verifies regardless of plain, `--json`,
+or `--agent` presentation. If the compact result says `ok: false`, stop and
 report the issues. Use explicit `verify FILE --json` only for diagnosis or
 independent audit evidence.
 

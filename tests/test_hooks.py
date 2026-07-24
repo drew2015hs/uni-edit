@@ -96,8 +96,38 @@ class HookTests(unittest.TestCase):
             )
             reason = payload["hookSpecificOutput"]["permissionDecisionReason"]
             self.assertIn("next_action:", reason)
+            self.assertIn("create FILE", reason)
             self.assertIn("read FILE", reason)
             self.assertIn("--agent", reason)
+            self.assertLess(len(output.encode("utf-8")), 500)
+
+    def test_pre_tool_guard_points_absent_managed_write_to_create(self) -> None:
+        with self.isolated_temp_dir() as temp_dir:
+            root = Path(temp_dir)
+            (root / ".uni-edit.toml").write_text(
+                '[defaults]\nencoding = "utf-8"\nnewline = "lf"\nmanaged = true\n',
+                encoding="utf-8",
+            )
+            target = root / "new.txt"
+
+            code, output = run_hook(
+                "pre-tool-guard",
+                {
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "Write",
+                    "tool_input": {"file_path": str(target)},
+                },
+                cwd=root,
+            )
+
+            self.assertEqual(code, 0)
+            payload = json.loads(output)
+            self.assertEqual(
+                payload["hookSpecificOutput"]["permissionDecision"],
+                "deny",
+            )
+            reason = payload["hookSpecificOutput"]["permissionDecisionReason"]
+            self.assertIn("create FILE --content-file - --agent", reason)
             self.assertLess(len(output.encode("utf-8")), 500)
 
     def test_session_start_is_minimal_and_points_to_on_demand_skill(self) -> None:
@@ -113,6 +143,7 @@ class HookTests(unittest.TestCase):
         context = payload["hookSpecificOutput"]["additionalContext"]
         self.assertIn("using-uni-edit", context)
         self.assertIn("on demand", context)
+        self.assertIn("create FILE", context)
         self.assertIn("read FILE", context)
         self.assertIn("--agent", context)
         self.assertNotIn("# Using uni-edit", context)
@@ -208,6 +239,25 @@ class HookTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(output, "{}")
 
+    def test_pre_tool_bash_guard_allows_create_stdin_heredoc(self) -> None:
+        command = (
+            "uni-edit create new.txt --content-file - --agent <<'EOF'\n"
+            "new content\n"
+            "EOF"
+        )
+
+        code, output = run_hook(
+            "pre-tool-bash-guard",
+            {
+                "hook_event_name": "PreToolUse",
+                "tool_name": "Bash",
+                "tool_input": {"command": command},
+            },
+        )
+
+        self.assertEqual(code, 0)
+        self.assertEqual(output, "{}")
+
     def test_bash_should_verify_changed(self) -> None:
         cases = [
             ("uni-edit read file.txt --json", 1),
@@ -226,6 +276,8 @@ class HookTests(unittest.TestCase):
             ("uni-edit config check --agent", 1),
             ("uni-edit explain file.txt --agent", 1),
             ("uni-edit doctor --agent", 1),
+            ("uni-edit create new.txt --content hello --agent", 0),
+            ("uni-edit create --help", 1),
             ("uni-edit replace file.txt --old-file /tmp/o --new-file /tmp/n", 0),
             ("uni-edit replace --help", 1),
             ("uni-edit apply --help", 1),

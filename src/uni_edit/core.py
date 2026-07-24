@@ -180,6 +180,91 @@ def read_file(
     return data
 
 
+def create_file(
+    file_path: Path,
+    text: str,
+    config_path: Path | None = None,
+    *,
+    encoding: str | None = None,
+    newline: str | None = None,
+    auto_verify: bool = False,
+) -> dict[str, object]:
+    expanded_path = file_path.expanduser()
+    if not expanded_path.is_absolute():
+        expanded_path = Path.cwd() / expanded_path
+    path = expanded_path.parent.resolve() / expanded_path.name
+    config, rule = resolve_config_rule(path, config_path)
+    if os.path.lexists(path):
+        raise UniEditError(f"refusing to overwrite existing path: {path}", code="path_exists")
+    if not path.parent.is_dir():
+        raise UniEditError(
+            f"parent directory does not exist: {path.parent}",
+            code="parent_not_found",
+        )
+    if text.startswith("\ufeff"):
+        raise UniEditError(
+            "create content must not start with a BOM; output BOM is controlled by encoding policy",
+            code="input_bom_not_allowed",
+        )
+
+    selected_encoding = resolve_create_encoding(rule.encoding, encoding)
+    selected_newline = resolve_create_newline(rule.newline, newline)
+    output_text = normalize_newlines(text, selected_newline) if selected_newline else text
+    output_encoding, output_bom = create_encoding_parts(selected_encoding)
+    output_bytes = encode_text(output_text, output_encoding, output_bom)
+    candidate = load_raw_file(path, output_bytes, config, rule)
+    ensure_semantic_text_safe(candidate)
+    issues = verification_issues(candidate)
+    if candidate.text != output_text:
+        issues.insert(0, "candidate encode/decode changed text")
+    if issues:
+        raise UniEditError(
+            "candidate verification failed: " + "; ".join(issues),
+            code="candidate_verification_failed",
+        )
+
+    created_stat = write_exclusive(path, output_bytes)
+    try:
+        refreshed = load_file(path, config_path=config.config_path)
+        if (
+            refreshed.raw != output_bytes
+            or refreshed.stat_result is None
+            or file_version(refreshed.stat_result) != file_version(created_stat)
+        ):
+            raise UniEditError(
+                f"file changed while completing create: {path}",
+                code="concurrent_modification",
+            )
+        result: dict[str, object] = {
+            "created": True,
+            "changed": True,
+            "before_sha256": None,
+            "after_sha256": refreshed.profile.sha256,
+            "match_count": 0,
+            "matched_text": "",
+            "requested_encoding": selected_encoding,
+            "profile": refreshed.profile.to_dict(),
+        }
+        if auto_verify:
+            enrich_write_result(result, path, config.config_path)
+            verified = result["verified"]
+            if not isinstance(verified, dict) or verified.get("ok") is not True:
+                raise UniEditError(
+                    f"post-create verification failed for {path}",
+                    code="post_write_verification_failed",
+                )
+        return result
+    except Exception as error:
+        removed = remove_created_file_if_unchanged(path, output_bytes, created_stat)
+        if not removed and os.path.lexists(path):
+            raise UniEditError(
+                f"create failed and the target was retained or changed: {path}; "
+                f"inspect it before recovery ({error})",
+                code="create_recovery_required",
+            ) from error
+        raise
+
+
 def path_policy(file_path: Path, config_path: Path | None = None) -> dict[str, object]:
     path = file_path.expanduser().resolve()
     try:
@@ -1256,6 +1341,48 @@ def resolve_write_bom(rule_encoding: str, current_bom: str) -> str:
     return current_bom
 
 
+def resolve_create_encoding(rule_encoding: str, requested_encoding: str | None) -> str:
+    effective_rule = normalize_encoding_name(rule_encoding)
+    requested = (
+        normalize_encoding_name(requested_encoding)
+        if requested_encoding is not None
+        else None
+    )
+    if requested == "auto":
+        raise UniEditError("create --encoding cannot be auto", code="invalid_arguments")
+    if effective_rule != "auto":
+        if requested is not None and requested != effective_rule:
+            raise UniEditError(
+                f"create encoding {requested} conflicts with configured {effective_rule}",
+                code="policy_conflict",
+            )
+        return effective_rule
+    return requested or "utf-8"
+
+
+def resolve_create_newline(rule_newline: str, requested_newline: str | None) -> str | None:
+    requested = (
+        validate_newline(requested_newline)
+        if requested_newline is not None
+        else None
+    )
+    if rule_newline == "preserve":
+        return requested
+    _, configured = parse_newline_policy(rule_newline, "none")
+    if requested is not None and requested != configured:
+        raise UniEditError(
+            f"create newline {requested} conflicts with configured {configured}",
+            code="policy_conflict",
+        )
+    return configured
+
+
+def create_encoding_parts(encoding: str) -> tuple[str, str]:
+    if encoding == "utf-8-sig":
+        return "utf-8", "utf-8"
+    return encoding, "none"
+
+
 def validate_newline(newline_style: str) -> str:
     if newline_style not in {"lf", "crlf", "cr"}:
         raise UniEditError(f"unsupported newline style: {newline_style}", code="invalid_config")
@@ -1714,6 +1841,97 @@ def write_atomic(
     finally:
         if temp_path.exists():
             temp_path.unlink()
+
+
+def write_exclusive(path: Path, data: bytes) -> os.stat_result:
+    try:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+        fd = os.open(path, flags, 0o666)
+    except FileExistsError as error:
+        raise UniEditError(f"refusing to overwrite existing path: {path}", code="path_exists") from error
+    except FileNotFoundError as error:
+        raise UniEditError(
+            f"parent directory does not exist: {path.parent}",
+            code="parent_not_found",
+        ) from error
+    except OSError as error:
+        raise UniEditError(f"cannot create {path}: {error}", code="write_failed") from error
+
+    created_stat: os.stat_result | None = None
+    failure: OSError | None = None
+    bytes_written = 0
+    try:
+        remaining = memoryview(data)
+        while remaining:
+            written = os.write(fd, remaining)
+            if written < 1:
+                raise OSError(errno.EIO, "zero-byte write")
+            bytes_written += written
+            remaining = remaining[written:]
+        os.fsync(fd)
+        created_stat = os.fstat(fd)
+    except OSError as error:
+        failure = error
+        try:
+            created_stat = os.fstat(fd)
+        except OSError:
+            created_stat = None
+    try:
+        os.close(fd)
+    except OSError as error:
+        if failure is None:
+            failure = error
+    if failure is not None:
+        removed = (
+            remove_created_file_if_unchanged(
+                path,
+                data[:bytes_written],
+                created_stat,
+            )
+            if created_stat is not None
+            else False
+        )
+        retained = not removed and os.path.lexists(path)
+        suffix = "; created path was retained; inspect before recovery" if retained else ""
+        raise UniEditError(
+            f"cannot create {path}: {failure}{suffix}",
+            code="create_recovery_required" if retained else "write_failed",
+        ) from failure
+    if created_stat is None:
+        raise UniEditError(f"cannot stat created path: {path}", code="write_failed")
+    return created_stat
+
+
+def remove_created_file_if_unchanged(
+    path: Path,
+    expected_raw: bytes,
+    expected_stat: os.stat_result,
+) -> bool:
+    try:
+        entry_stat = path.lstat()
+        if (
+            not stat.S_ISREG(entry_stat.st_mode)
+            or file_version(entry_stat) != file_version(expected_stat)
+        ):
+            return False
+        with path.open("rb") as handle:
+            current_raw = handle.read()
+            current_stat = os.fstat(handle.fileno())
+    except OSError:
+        return False
+    if current_raw != expected_raw or file_version(current_stat) != file_version(expected_stat):
+        return False
+    try:
+        final_stat = path.lstat()
+        if (
+            not stat.S_ISREG(final_stat.st_mode)
+            or file_version(final_stat) != file_version(expected_stat)
+        ):
+            return False
+        path.unlink()
+    except OSError:
+        return False
+    return True
 
 
 def read_path_snapshot(path: Path, *, initial: bool = False) -> tuple[bytes, os.stat_result]:

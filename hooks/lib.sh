@@ -3,9 +3,9 @@
 _LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 _REPO_ROOT="$(cd "${_LIB_DIR}/.." && pwd)"
 
-DENY_WORKFLOW_MESSAGE='Managed file: native Edit/Write is disabled. next_action: run uni-edit read FILE --lines START-END --agent, then replace/apply --agent with revision as expect_hash.'
+DENY_WORKFLOW_MESSAGE='Managed file: native Edit/Write is disabled. next_action: for an absent path use uni-edit create FILE --content-file - --agent; otherwise use uni-edit read FILE --agent, then replace/apply --agent with revision as expect_hash.'
 
-BASH_DENY_MESSAGE='Managed file: direct shell writes are disabled. next_action: use uni-edit read --agent, then replace/apply --agent with revision as expect_hash.'
+BASH_DENY_MESSAGE='Managed file: direct shell writes are disabled. next_action: use uni-edit create FILE --content-file - --agent for an absent path; otherwise read FILE --agent, then replace/apply --agent with revision as expect_hash.'
 
 uni_edit_cmd() {
   if [ -n "${CLAUDE_PLUGIN_ROOT:-}" ] && [ -x "${CLAUDE_PLUGIN_ROOT%/}/uni-edit" ]; then
@@ -180,6 +180,7 @@ UNI_EDIT_SUBCOMMANDS = {
     "policy",
     "inspect",
     "read",
+    "create",
     "replace",
     "apply",
     "preview",
@@ -466,7 +467,7 @@ def is_uni_edit_write_command(command: str) -> bool:
             token in {"-h", "--help"} for token in tokens
         )
         is_dry_run = subcommand == "apply" and "--dry-run" in tokens
-        if subcommand in {"replace", "apply"} and not is_help and not is_dry_run:
+        if subcommand in {"create", "replace", "apply"} and not is_help and not is_dry_run:
             return True
     return False
 

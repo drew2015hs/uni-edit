@@ -4,7 +4,7 @@ This repository exists to prevent AI tools from corrupting file bytes while edit
 
 ## Required workflow
 
-Use two calls for a normal edit:
+Use two calls for a normal existing-file edit:
 
 1. Read the smallest UTF-8 view that proves the edit:
    - use `./uni-edit read FILE --lines START-END --agent` when the target line or range is known;
@@ -16,6 +16,11 @@ Use two calls for a normal edit:
 2. Run `replace` or `apply` with `--expect-hash` / `expect_hash` set to the
    `revision` from that read and add `--agent`. A result with `ok: true` has
    already passed candidate validation and post-write verification.
+
+For a new path, do not create a native placeholder. Use one verified
+`./uni-edit create FILE --content-file - --agent` call. The parent directory
+and reviewed policy must already exist. Creation has no revision and succeeds
+only when the target has no directory entry; it never overwrites.
 
 Use explicit `inspect --json` and `verify --json` for diagnostics, audits, or a
 reported risk/error, not as routine calls. Re-read after a write before editing
@@ -45,6 +50,14 @@ Avoid:
 - editor saves that rewrite the whole file
 
 ## Preferred commands
+
+New file:
+
+```bash
+./uni-edit create path/to/new.txt --content-file - --agent <<'EOF'
+new content
+EOF
+```
 
 Single replacement:
 

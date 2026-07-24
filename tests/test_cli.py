@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import json
 import os
 from pathlib import Path
@@ -20,6 +21,7 @@ from uni_edit.core import (
     UniEditError,
     apply_spec,
     apply_spec_text,
+    create_file,
     detect_encoding,
     inspect_file,
     path_policy,
@@ -1418,6 +1420,310 @@ class UniEditTests(unittest.TestCase):
                 require_hash=False,
             )
             self.assertEqual(unmanaged.read_text(encoding="utf-8"), "beta\n")
+
+    def test_create_file_uses_explicit_gbk_crlf_rule_and_verifies(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / ".uni-edit.toml").write_text(
+                "\n".join(
+                    [
+                        "[defaults]",
+                        'encoding = "utf-8"',
+                        'newline = "lf"',
+                        "managed = true",
+                        "",
+                        "[[rules]]",
+                        'glob = "legacy/**"',
+                        'encoding = "gbk"',
+                        'newline = "crlf"',
+                        "",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            legacy = root / "legacy"
+            legacy.mkdir()
+            target = legacy / "created.txt"
+
+            result = create_file(target, "第一行\n第二行\n", auto_verify=True)
+
+            self.assertTrue(result["created"])
+            self.assertEqual(target.read_bytes(), "第一行\r\n第二行\r\n".encode("gbk"))
+            self.assertEqual(result["profile"]["encoding"], "gbk")
+            self.assertEqual(result["profile"]["newline"], "crlf")
+            self.assertEqual(result["verified"], {"ok": True, "issues": []})
+
+    def test_create_file_writes_configured_utf8_bom(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / ".uni-edit.toml").write_text(
+                '[defaults]\nencoding = "utf-8-sig"\nnewline = "lf"\nmanaged = true\n',
+                encoding="utf-8",
+            )
+            target = root / "created.txt"
+
+            result = create_file(target, "héllo\n", auto_verify=True)
+
+            self.assertEqual(target.read_bytes(), b"\xef\xbb\xbfh\xc3\xa9llo\n")
+            self.assertEqual(result["profile"]["encoding"], "utf-8")
+            self.assertEqual(result["profile"]["bom"], "utf-8")
+            self.assertEqual(result["verified"], {"ok": True, "issues": []})
+
+            duplicate = root / "duplicate-bom.txt"
+            with self.assertRaises(UniEditError) as context:
+                create_file(duplicate, "\ufeffhéllo\n", auto_verify=True)
+            self.assertEqual(context.exception.code, "input_bom_not_allowed")
+            self.assertFalse(duplicate.exists())
+
+    def test_create_file_preserves_mixed_newlines_and_trailing_state(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir) / "created.txt"
+            content = "first\r\nsecond\rthird\nno-trailing-newline"
+
+            result = create_file(target, content, auto_verify=True)
+
+            self.assertEqual(target.read_bytes(), content.encode("utf-8"))
+            self.assertEqual(result["profile"]["newline"], "mixed")
+            self.assertEqual(result["profile"]["trailing_newline"], "none")
+            self.assertEqual(result["verified"], {"ok": True, "issues": []})
+
+    def test_create_file_rejects_existing_path_and_dangling_symlink(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            existing = root / "existing.txt"
+            existing.write_bytes(b"keep\n")
+
+            with self.assertRaises(UniEditError) as context:
+                create_file(existing, "replace\n")
+            self.assertEqual(context.exception.code, "path_exists")
+            self.assertEqual(existing.read_bytes(), b"keep\n")
+
+            directory = root / "existing-directory"
+            directory.mkdir()
+            with self.assertRaises(UniEditError) as context:
+                create_file(directory, "replace\n")
+            self.assertEqual(context.exception.code, "path_exists")
+            self.assertTrue(directory.is_dir())
+
+            dangling = root / "dangling.txt"
+            try:
+                dangling.symlink_to(root / "missing-target.txt")
+            except OSError:
+                self.skipTest("symlinks are unavailable")
+            with self.assertRaises(UniEditError) as context:
+                create_file(dangling, "replace\n")
+            self.assertEqual(context.exception.code, "path_exists")
+            self.assertTrue(dangling.is_symlink())
+            self.assertFalse((root / "missing-target.txt").exists())
+
+    def test_create_file_loses_race_without_overwriting_competitor(self) -> None:
+        import uni_edit.core as core_module
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir) / "created.txt"
+            real_open = core_module.os.open
+
+            def race_open(
+                path: str | bytes | os.PathLike[str] | os.PathLike[bytes],
+                flags: int,
+                mode: int = 0o777,
+            ) -> int:
+                target.write_bytes(b"competitor\n")
+                return real_open(path, flags, mode)
+
+            with mock.patch.object(core_module.os, "open", side_effect=race_open):
+                with self.assertRaises(UniEditError) as context:
+                    create_file(target, "ours\n")
+
+            self.assertEqual(context.exception.code, "path_exists")
+            self.assertEqual(target.read_bytes(), b"competitor\n")
+
+    def test_create_file_rejects_invalid_candidate_without_artifact(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            ambiguous = root / "ambiguous.txt"
+            unsafe = root / "unsafe.txt"
+
+            with self.assertRaises(UniEditError) as context:
+                create_file(ambiguous, "héllo\n", encoding="utf-8")
+            self.assertEqual(context.exception.code, "ambiguous_encoding")
+            self.assertFalse(ambiguous.exists())
+
+            with self.assertRaises(UniEditError) as context:
+                create_file(unsafe, "before\x00after\n")
+            self.assertEqual(context.exception.code, "unsafe_content")
+            self.assertFalse(unsafe.exists())
+
+            invalid_encoding = root / "invalid-encoding.txt"
+            with self.assertRaises(UniEditError) as context:
+                create_file(invalid_encoding, "hello\n", encoding="")
+            self.assertEqual(context.exception.code, "unsupported_encoding")
+            self.assertFalse(invalid_encoding.exists())
+
+    def test_create_file_rejects_policy_conflict_and_missing_parent(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / ".uni-edit.toml").write_text(
+                '[defaults]\nencoding = "gbk"\nnewline = "crlf"\nmanaged = true\n',
+                encoding="utf-8",
+            )
+            conflict = root / "conflict.txt"
+
+            with self.assertRaises(UniEditError) as context:
+                create_file(conflict, "hello\n", encoding="utf-8")
+            self.assertEqual(context.exception.code, "policy_conflict")
+            self.assertFalse(conflict.exists())
+
+            with self.assertRaises(UniEditError) as context:
+                create_file(
+                    root / "missing" / "created.txt",
+                    "hello\n",
+                    config_path=root / ".uni-edit.toml",
+                )
+            self.assertEqual(context.exception.code, "parent_not_found")
+
+    def test_create_file_removes_unchanged_file_after_post_verify_failure(self) -> None:
+        import uni_edit.core as core_module
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir) / "created.txt"
+
+            def fail_verification(
+                result: dict[str, object],
+                file_path: Path,
+                config_path: Path | None = None,
+            ) -> dict[str, object]:
+                result["verified"] = {"ok": False, "issues": ["injected failure"]}
+                return result
+
+            with mock.patch.object(
+                core_module,
+                "enrich_write_result",
+                side_effect=fail_verification,
+            ):
+                with self.assertRaises(UniEditError) as context:
+                    create_file(target, "hello\n", auto_verify=True)
+
+            self.assertEqual(context.exception.code, "post_write_verification_failed")
+            self.assertFalse(target.exists())
+
+    def test_create_file_preserves_external_change_after_post_verify_failure(self) -> None:
+        import uni_edit.core as core_module
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir) / "created.txt"
+
+            def replace_before_failure(
+                result: dict[str, object],
+                file_path: Path,
+                config_path: Path | None = None,
+            ) -> dict[str, object]:
+                file_path.write_bytes(b"external\n")
+                result["verified"] = {"ok": False, "issues": ["injected failure"]}
+                return result
+
+            with mock.patch.object(
+                core_module,
+                "enrich_write_result",
+                side_effect=replace_before_failure,
+            ):
+                with self.assertRaises(UniEditError) as context:
+                    create_file(target, "ours\n", auto_verify=True)
+
+            self.assertEqual(context.exception.code, "create_recovery_required")
+            self.assertEqual(target.read_bytes(), b"external\n")
+
+    def test_create_file_preserves_symlink_replacement_after_verify_failure(self) -> None:
+        import uni_edit.core as core_module
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            target = root / "created.txt"
+            moved = root / "moved.txt"
+
+            def replace_with_symlink(
+                result: dict[str, object],
+                file_path: Path,
+                config_path: Path | None = None,
+            ) -> dict[str, object]:
+                file_path.rename(moved)
+                try:
+                    file_path.symlink_to(moved)
+                except OSError:
+                    self.skipTest("symlinks are unavailable")
+                result["verified"] = {"ok": False, "issues": ["injected failure"]}
+                return result
+
+            with mock.patch.object(
+                core_module,
+                "enrich_write_result",
+                side_effect=replace_with_symlink,
+            ):
+                with self.assertRaises(UniEditError) as context:
+                    create_file(target, "ours\n", auto_verify=True)
+
+            self.assertEqual(context.exception.code, "create_recovery_required")
+            self.assertTrue(target.is_symlink())
+            self.assertEqual(moved.read_bytes(), b"ours\n")
+
+    def test_create_file_handles_close_failure_with_conditional_cleanup(self) -> None:
+        import uni_edit.core as core_module
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir) / "created.txt"
+            real_close = core_module.os.close
+
+            def close_then_fail(fd: int) -> None:
+                real_close(fd)
+                raise OSError(errno.EIO, "injected close failure")
+
+            with mock.patch.object(core_module.os, "close", side_effect=close_then_fail):
+                with self.assertRaises(UniEditError) as context:
+                    create_file(target, "ours\n")
+
+            self.assertEqual(context.exception.code, "write_failed")
+            self.assertFalse(target.exists())
+
+    def test_create_file_handles_fsync_failure_with_conditional_cleanup(self) -> None:
+        import uni_edit.core as core_module
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir) / "created.txt"
+
+            with mock.patch.object(
+                core_module.os,
+                "fsync",
+                side_effect=OSError(errno.EIO, "injected fsync failure"),
+            ):
+                with self.assertRaises(UniEditError) as context:
+                    create_file(target, "ours\n")
+
+            self.assertEqual(context.exception.code, "write_failed")
+            self.assertFalse(target.exists())
+
+    def test_create_file_reports_recovery_when_write_cleanup_is_refused(self) -> None:
+        import uni_edit.core as core_module
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir) / "created.txt"
+
+            with (
+                mock.patch.object(
+                    core_module.os,
+                    "fsync",
+                    side_effect=OSError(errno.EIO, "injected fsync failure"),
+                ),
+                mock.patch.object(
+                    core_module,
+                    "remove_created_file_if_unchanged",
+                    return_value=False,
+                ),
+            ):
+                with self.assertRaises(UniEditError) as context:
+                    create_file(target, "ours\n")
+
+            self.assertEqual(context.exception.code, "create_recovery_required")
+            self.assertEqual(target.read_bytes(), b"ours\n")
 
 
 if __name__ == "__main__":

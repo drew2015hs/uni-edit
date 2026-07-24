@@ -37,6 +37,15 @@ Use the `revision` returned by the read as `expect_hash`:
 EOF
 ```
 
+For a new path, do not create a native placeholder. Create and verify it in one
+exclusive call:
+
+```bash
+./uni-edit create path/to/new.txt --content-file - --agent <<'EOF'
+new content
+EOF
+```
+
 `--agent` emits compact one-line JSON. Use detailed diagnostics only when a
 risk flag, error, or audit requires them:
 
@@ -102,6 +111,21 @@ actionable `next_action`; the revision still represents the complete file.
 Continue with the reported focused `--lines` range, or deliberately override
 the defaults with positive `--max-bytes` / `--max-tokens` values. Explicit
 limits require `--agent` or `--json`, so plain output is never silently cut.
+
+### `create`
+
+Creates one text file only when the target has no directory entry. The parent
+directory and reviewed project policy must already exist; files, directories,
+and valid or dangling symlinks all cause `path_exists`. Content comes from
+exactly one of `--content` or UTF-8 `--content-file` (`-` means stdin).
+
+The complete candidate is encoded and verified before exclusive creation, then
+reloaded and verified again. Effective config controls encoding, BOM, and
+newline policy. When policy is `auto`, `--encoding` selects candidate bytes but
+does not waive ambiguity checks: ambiguous output still requires an explicit
+config rule. Input must not contain a leading BOM because output BOM is owned by
+the encoding policy. Under `newline = "preserve"`, input line endings and
+trailing newline state remain exact unless `--newline lf|crlf|cr` is supplied.
 
 ### `replace`
 
@@ -283,13 +307,20 @@ In an **already open** Claude Code session, run `/reload-plugins` so SessionStar
 
 ## Write safety boundary
 
-Every `replace` and `apply` operation encodes and profiles the complete candidate
-in memory before touching the destination. The candidate must round-trip and
-satisfy text-safety, encoding, BOM, and newline policy. Binary-like content,
-including any unsafe C0/DEL control character, is rejected. A failed candidate
-returns a structured nonzero error and leaves the original bytes unchanged.
+Every `create`, `replace`, and `apply` operation encodes and profiles the
+complete candidate in memory before touching the destination. The candidate
+must round-trip and satisfy text-safety, encoding, BOM, and newline policy.
+Binary-like content, including any unsafe C0/DEL control character, is
+rejected. A failed candidate returns a structured nonzero error without
+overwriting an existing directory entry.
 
-The writer snapshots bytes plus file identity/version data when loading. After
+`create` uses OS-exclusive creation as its concurrency decision and never
+overwrites an entry. A caught write or post-verify failure removes the entry
+only while it still matches the version created by this operation; an external
+replacement is retained. This is overwrite safety, not crash recovery or
+cross-process invisible publication.
+
+Existing-file writes snapshot bytes plus file identity/version data when loading. After
 the temporary file is flushed, it compares that snapshot again immediately
 before atomic replacement. An observed concurrent change fails with
 `concurrent_modification` instead of being overwritten.
@@ -342,8 +373,8 @@ The current implementation supports:
 It also supports `utf-8-sig` configuration, ambiguity reporting for UTF-8/GBK
 candidates, explicit preserve/require/migrate newline policy, structured
 insertion/span edits, byte-span replacement, bounded decoded diff/preview,
-preflight-validated atomic writes, and `verify --changed`. It does not yet
-implement AST-aware edits or an MCP server.
+exclusive verified creation, preflight-validated atomic replacement, and
+`verify --changed`. It does not yet implement AST-aware edits or an MCP server.
 
 ## Quality and releases
 
