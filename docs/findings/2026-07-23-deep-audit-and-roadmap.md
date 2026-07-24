@@ -134,7 +134,7 @@ Statuses are `open`, `in_progress`, `done`, or `accepted`. Priorities are P0 (tr
 | A35 | P2 | done | Documentation contained stale decisions, including pre-stdin spec-staging terminology and contradictory backlog status. | ADR-0023: one canonical register, explicit archive/supersession markers, resolved local links, and CI-enforced documentation checks agree. |
 | A36 | P1 | done | Creating a managed file requires an unsafe native placeholder before `uni-edit` can obtain a revision. | ADR-0027: `create` preflights the complete rule-driven candidate, wins absence with exclusive OS creation, reloads and verifies the result, and refuses collisions, races, ambiguous auto encoding, and policy conflicts without overwriting an existing directory entry. |
 | A37 | P1 | done | Existing-file edits still require literal fragments, temporary old/new files, or a tool-specific JSON spec. | ADR-0028: `patch FILE PATCH_SOURCE` accepts UTF-8 single-file or hunk-only diffs, binds every write to the read revision and CLI target, applies with zero fuzz, preserves target encoding/newline/EOF semantics, and offers the same preflight as a non-writing dry-run. |
-| A38 | P1 | open | When only an anchor is known, agents must run `rg`, translate line numbers, and then issue a focused read. | Add bounded literal anchor search with deterministic zero/unique/multiple-match behavior, context windows, and the full-file revision. |
+| A38 | P1 | done | When only an anchor is known, agents must run `rg`, translate line numbers, and then issue a focused read. | ADR-0029: `read --find` performs exact decoded-view literal search, returns bounded context plus the raw full-file revision, fails closed on zero/repeated matches, preserves the complete match span under byte/token budgets, and scans only bounded selected-window line spans with shared CR/LF semantics. |
 | A39 | P1 | open | Truncated reads expose a next line but require callers to reconstruct the path, range, revision, and limits manually. | Return a versioned continuation token bound to the resolved path, revision, selected range, policy evidence, and budgets; stale or malformed tokens fail closed. |
 | A40 | P1 | open | Agent read budgets count decoded content but omit JSON objects, escaping, metadata, and the final newline; actual stdout can exceed the advertised limit. | Measure the exact compact serialization and choose the largest complete-line prefix whose final stdout satisfies byte and deterministic token budgets. |
 | A41 | P2 | open | Cross-file work has no all-preflight operation or conditional rollback after a mid-commit failure. | Add an existing-file batch apply with full preflight, per-file atomic replacement, reverse conditional rollback, and honest committed/rolled-back/partial states; do not claim cross-path atomic visibility. |
@@ -311,7 +311,10 @@ With S3.0 and S3.1 complete, the active ordering is:
   - S3.3.2 closed A37 under ADR-0028 with target-authoritative,
     revision-bound, zero-fuzz unified `patch`, including hunk-only stdin,
     exact newline/EOF handling, and non-writing candidate preview;
-  - S3.3.3 bounded literal `read --find` context;
+  - S3.3.3 closed A38 under ADR-0029 with exact, revision-bearing
+    `read --find`, bounded match diagnostics and selected-window memory,
+    explicit occurrence selection, mandatory complete match spans, and
+    quote-aware hook classification;
   - S3.3.4 stale-safe direct read continuation;
   - S3.3.5 final compact-envelope byte/token enforcement;
 - S3.4 bounded workflow expansion (A41-A42) is approved under ADR-0026:

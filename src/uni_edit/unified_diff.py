@@ -4,6 +4,8 @@ from dataclasses import dataclass, replace
 import re
 from typing import Literal
 
+from .text_lines import split_text_line_parts
+
 
 MAX_PATCH_BYTES = 4 * 1024 * 1024
 MAX_PATCH_LINES = 100_000
@@ -380,26 +382,10 @@ def _split_patch_lines(text: str) -> list[str]:
 
 
 def _split_source_lines(text: str) -> list[_SourceLine]:
-    lines: list[_SourceLine] = []
-    start = 0
-    index = 0
-    while index < len(text):
-        char = text[index]
-        if char not in {"\r", "\n"}:
-            index += 1
-            continue
-        if char == "\r" and index + 1 < len(text) and text[index + 1] == "\n":
-            newline = "\r\n"
-            end = index + 2
-        else:
-            newline = char
-            end = index + 1
-        lines.append(_SourceLine(text=text[start:index], newline=newline))
-        start = end
-        index = end
-    if start < len(text):
-        lines.append(_SourceLine(text=text[start:], newline=""))
-    return lines
+    return [
+        _SourceLine(text=content, newline=newline)
+        for content, newline in split_text_line_parts(text)
+    ]
 
 
 def _match_source_line(

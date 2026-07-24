@@ -11,6 +11,8 @@ from . import __version__
 from .core import (
     DEFAULT_AGENT_MAX_READ_BYTES,
     DEFAULT_AGENT_MAX_READ_TOKENS,
+    DEFAULT_FIND_CONTEXT_LINES,
+    MAX_FIND_CONTEXT_LINES,
     UniEditError,
     apply_spec,
     apply_spec_text,
@@ -83,6 +85,13 @@ def main(argv: list[str] | None = None) -> int:
             line_start = line_end = None
             if args.lines:
                 line_start, line_end = parse_line_range(args.lines)
+            if args.find is None and (
+                args.context is not None or args.occurrence is not None
+            ):
+                raise UniEditError(
+                    "--context and --occurrence require --find",
+                    code="invalid_arguments",
+                )
             if not (args.agent or args.json) and (
                 args.max_bytes is not None or args.max_tokens is not None
             ):
@@ -104,12 +113,15 @@ def main(argv: list[str] | None = None) -> int:
                 line_end=line_end,
                 max_bytes=max_bytes,
                 max_tokens=max_tokens,
+                find_literal=args.find,
+                context_lines=args.context,
+                occurrence=args.occurrence,
             )
             if args.agent:
                 print_json(agent_read_result(result), compact=True)
             elif args.json:
                 print_json(result)
-            elif line_start is not None and line_end is not None:
+            elif "lines" in result:
                 line_entries = cast(list[dict[str, object]], result["lines"])
                 sys.stdout.write(format_numbered_lines(line_entries))
             else:
@@ -351,7 +363,31 @@ def build_parser() -> argparse.ArgumentParser:
     read_parser = subparsers.add_parser("read", help="Read a file as UTF-8 text")
     read_parser.add_argument("file")
     read_parser.add_argument("--config")
-    read_parser.add_argument("--lines", help="1-based line range, e.g. 10-20 or 10")
+    read_selection = read_parser.add_mutually_exclusive_group()
+    read_selection.add_argument("--lines", help="1-based line range, e.g. 10-20 or 10")
+    read_selection.add_argument(
+        "--find",
+        metavar="LITERAL",
+        help=(
+            "Find exact case-sensitive literal text and return its complete line context; "
+            "use --find=-literal when the value starts with '-'"
+        ),
+    )
+    read_parser.add_argument(
+        "--context",
+        type=int,
+        metavar="N",
+        help=(
+            "Complete lines before and after a --find match "
+            f"(default: {DEFAULT_FIND_CONTEXT_LINES}; max: {MAX_FIND_CONTEXT_LINES})"
+        ),
+    )
+    read_parser.add_argument(
+        "--occurrence",
+        type=int,
+        metavar="N",
+        help="Select the 1-based non-overlapping --find match when the literal repeats",
+    )
     read_parser.add_argument(
         "--max-bytes",
         type=int,
@@ -631,9 +667,13 @@ def add_output_arguments(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def error_next_action(code: str) -> str:
+def error_next_action(code: str, *, find_read: bool = False) -> str:
     if code in {"hash_required", "hash_mismatch", "concurrent_modification"}:
         return "Re-read the target with read --agent, then retry with its new revision."
+    if find_read and code in {"ambiguous_match", "occurrence_out_of_range"}:
+        return "Refine read --find or select a reported --occurrence N, then retry."
+    if find_read and code == "target_not_found":
+        return "Check the exact case-sensitive literal and retry read --find with a broader anchor."
     if code in {
         "ambiguous_match",
         "occurrence_out_of_range",
@@ -642,6 +682,11 @@ def error_next_action(code: str) -> str:
         "target_not_found",
     }:
         return "Read a wider focused range with --agent, make the anchor unique, and retry."
+    if code == "read_budget_exceeded":
+        return (
+            "Re-run read --find with deliberately higher reported --max-bytes or "
+            "--max-tokens so the complete matched line span fits."
+        )
     if code in {"invalid_arguments", "invalid_edit", "invalid_spec", "unsupported_edit"}:
         return "Check the command or spec with uni-edit <command> --help, then retry."
     if code == "config_not_found":
@@ -697,8 +742,17 @@ def emit_cli_error(
         "ok": False,
         "error": error.code,
         "message": str(error),
-        "next_action": error_next_action(error.code),
+        "next_action": error_next_action(
+            error.code,
+            find_read=(
+                getattr(args, "command", None) == "read"
+                and getattr(args, "find", None) is not None
+            ),
+        ),
     }
+    for key, value in error.details.items():
+        if key not in payload:
+            payload[key] = value
     if getattr(args, "agent", False) or "--agent" in raw_args:
         print_json(payload, compact=True, file=sys.stderr)
     elif getattr(args, "json", False) or "--json" in raw_args:
@@ -768,6 +822,10 @@ def agent_read_result(payload: dict[str, object]) -> dict[str, object]:
         "revision": payload["sha256"],
         "risks": profile_risk_flags(payload),
     }
+    if "selected" in payload:
+        result["matches"] = payload["matches"]
+        result["selected"] = payload["selected"]
+        result["context"] = payload["context"]
     if "lines" in payload:
         result["lines"] = payload["lines"]
     else:
@@ -782,6 +840,13 @@ def agent_read_result(payload: dict[str, object]) -> dict[str, object]:
         result["total"] = read_limit["total"]
         result["limited_by"] = read_limit["limited_by"]
         result["limits"] = read_limit["limits"]
+        if "selected" in payload:
+            result["window"] = read_limit["window"]
+            result["next_action"] = (
+                "The complete match is present; raise the reported read limit "
+                "only if the omitted optional context is required."
+            )
+            return result
         result["next_line"] = read_limit["next_line"]
         returned = cast(dict[str, object], read_limit["returned"])
         total = cast(dict[str, object], read_limit["total"])
@@ -802,7 +867,7 @@ def agent_read_result(payload: dict[str, object]) -> dict[str, object]:
             last_line = next_line + total_lines - returned_lines - 1
             result["next_action"] = (
                 f"Continue with read --lines {next_line}-{last_line} --agent; "
-                "use rg -n first when the target can be narrowed."
+                "use read --find when the exact target literal is known."
             )
     return result
 

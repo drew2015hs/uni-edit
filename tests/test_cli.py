@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import errno
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -1159,6 +1160,353 @@ class UniEditTests(unittest.TestCase):
             self.assertEqual(payload["lines"], [])
             self.assertEqual(payload["read_limit"]["returned"]["lines"], 0)
             self.assertEqual(payload["read_limit"]["next_line"], 1)
+
+    def test_read_find_returns_exact_multiline_context_and_raw_revision(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "sample.txt"
+            raw = "zero\r\none\u2028needle\rthree\nlast".encode()
+            path.write_bytes(raw)
+
+            payload = read_file(
+                path,
+                find_literal="needle\rthree\n",
+                context_lines=1,
+            )
+
+            self.assertEqual(payload["sha256"], hashlib.sha256(raw).hexdigest())
+            self.assertEqual(payload["matches"], 1)
+            self.assertEqual(
+                payload["selected"],
+                {
+                    "occurrence": 1,
+                    "line": 2,
+                    "column": 5,
+                    "end_line": 3,
+                    "end_column": 6,
+                },
+            )
+            self.assertEqual(
+                payload["lines"],
+                [
+                    {"number": 1, "text": "zero\r\n"},
+                    {"number": 2, "text": "one\u2028needle\r"},
+                    {"number": 3, "text": "three\n"},
+                    {"number": 4, "text": "last"},
+                ],
+            )
+            self.assertEqual(
+                payload["context"],
+                {"requested": 1, "before": 1, "after": 1},
+            )
+
+    def test_read_find_reports_bounded_matches_and_selects_nonoverlapping_occurrence(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "sample.txt"
+            path.write_text("dup dup\nthird dup\n", encoding="utf-8")
+            revision = str(read_file(path)["sha256"])
+
+            with mock.patch(
+                "uni_edit.core.split_text_lines",
+                side_effect=AssertionError("ambiguous search must not split all lines"),
+            ):
+                with self.assertRaises(UniEditError) as ambiguous:
+                    read_file(path, find_literal="dup")
+            self.assertEqual(ambiguous.exception.code, "ambiguous_match")
+            self.assertEqual(ambiguous.exception.details["revision"], revision)
+            self.assertEqual(ambiguous.exception.details["matches"], 3)
+            self.assertEqual(len(ambiguous.exception.details["locations"]), 3)
+
+            with mock.patch(
+                "uni_edit.core.split_text_lines",
+                side_effect=AssertionError("selected search must not split all lines"),
+            ):
+                selected = read_file(
+                    path,
+                    find_literal="dup",
+                    occurrence=3,
+                    context_lines=0,
+                )
+            self.assertEqual(selected["matches"], 3)
+            self.assertEqual(selected["selected"]["line"], 2)
+            self.assertEqual(selected["selected"]["column"], 7)
+            self.assertEqual(
+                selected["lines"],
+                [{"number": 2, "text": "third dup\n"}],
+            )
+
+            nonoverlapping = read_file(
+                path,
+                find_literal="dup dup",
+                context_lines=0,
+            )
+            self.assertEqual(nonoverlapping["matches"], 1)
+
+            overlap_policy_path = Path(temp_dir) / "overlap.txt"
+            overlap_policy_path.write_text("aaa\n", encoding="utf-8")
+            overlap_policy = read_file(
+                overlap_policy_path,
+                find_literal="aa",
+                context_lines=0,
+            )
+            self.assertEqual(overlap_policy["matches"], 1)
+
+            many_path = Path(temp_dir) / "many.txt"
+            many_path.write_text("dup\r\n" * 12, encoding="utf-8")
+            with self.assertRaises(UniEditError) as many:
+                read_file(many_path, find_literal="dup")
+            self.assertEqual(many.exception.details["matches"], 12)
+            self.assertEqual(len(many.exception.details["locations"]), 8)
+            self.assertTrue(many.exception.details["locations_truncated"])
+            self.assertEqual(
+                many.exception.details["locations"][-1],
+                {"occurrence": 8, "line": 8, "column": 1},
+            )
+
+    def test_read_find_materializes_only_bounded_selected_window(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "many-lines.txt"
+            path.write_text(
+                ("x\n" * 20_000) + "anchor\n" + ("y\n" * 20_000),
+                encoding="utf-8",
+            )
+
+            with (
+                mock.patch(
+                    "uni_edit.core.split_text_lines",
+                    side_effect=AssertionError("search must not split the full file"),
+                ),
+                mock.patch(
+                    "uni_edit.core.utf8_span_counts",
+                    side_effect=(
+                        lambda text, *, start, end: (
+                            len(text[start:end].encode("utf-8")),
+                            end - start,
+                        )
+                    ),
+                ) as span_counts,
+            ):
+                payload = read_file(
+                    path,
+                    find_literal="anchor",
+                    context_lines=50,
+                )
+
+            self.assertEqual(payload["selected"]["line"], 20_001)
+            self.assertEqual(len(payload["lines"]), 101)
+            self.assertEqual(payload["lines"][0]["number"], 19_951)
+            self.assertEqual(payload["lines"][-1]["number"], 20_051)
+            self.assertEqual(span_counts.call_count, 101)
+
+    def test_read_find_zero_and_occurrence_errors_keep_revision(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "sample.txt"
+            path.write_text("one\ntwo\n", encoding="utf-8")
+            revision = str(read_file(path)["sha256"])
+
+            with self.assertRaises(UniEditError) as missing:
+                read_file(path, find_literal="absent")
+            self.assertEqual(missing.exception.code, "target_not_found")
+            self.assertEqual(
+                missing.exception.details,
+                {"revision": revision, "matches": 0},
+            )
+
+            with self.assertRaises(UniEditError) as out_of_range:
+                read_file(path, find_literal="one", occurrence=2)
+            self.assertEqual(out_of_range.exception.code, "occurrence_out_of_range")
+            self.assertEqual(out_of_range.exception.details["revision"], revision)
+            self.assertEqual(out_of_range.exception.details["matches"], 1)
+
+    def test_read_find_budget_preserves_complete_match_or_fails_explicitly(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "sample.txt"
+            path.write_text(
+                "very long before\nanchor\nvery long after\n",
+                encoding="utf-8",
+            )
+
+            clipped = read_file(
+                path,
+                find_literal="anchor",
+                context_lines=1,
+                max_bytes=7,
+                max_tokens=100,
+            )
+            self.assertEqual(
+                clipped["lines"],
+                [{"number": 2, "text": "anchor\n"}],
+            )
+            self.assertTrue(clipped["truncated"])
+            self.assertEqual(
+                clipped["context"],
+                {"requested": 1, "before": 0, "after": 0},
+            )
+            self.assertEqual(clipped["read_limit"]["limited_by"], ["max_bytes"])
+
+            with self.assertRaises(UniEditError) as oversized:
+                read_file(
+                    path,
+                    find_literal="anchor",
+                    context_lines=1,
+                    max_bytes=6,
+                    max_tokens=100,
+                )
+            self.assertEqual(oversized.exception.code, "read_budget_exceeded")
+            self.assertEqual(
+                oversized.exception.details["required"],
+                {"bytes": 7, "estimated_tokens": 7, "lines": 1},
+            )
+            self.assertEqual(oversized.exception.details["limited_by"], ["max_bytes"])
+
+            token_clipped = read_file(
+                path,
+                find_literal="anchor",
+                context_lines=1,
+                max_bytes=100,
+                max_tokens=7,
+            )
+            self.assertEqual(
+                token_clipped["lines"],
+                [{"number": 2, "text": "anchor\n"}],
+            )
+            self.assertEqual(
+                token_clipped["context"],
+                {"requested": 1, "before": 0, "after": 0},
+            )
+            self.assertTrue(token_clipped["truncated"])
+            self.assertEqual(
+                token_clipped["read_limit"]["limited_by"],
+                ["max_tokens"],
+            )
+
+            with self.assertRaises(UniEditError) as token_oversized:
+                read_file(
+                    path,
+                    find_literal="anchor",
+                    context_lines=1,
+                    max_bytes=100,
+                    max_tokens=6,
+                )
+            self.assertEqual(token_oversized.exception.code, "read_budget_exceeded")
+            self.assertEqual(
+                token_oversized.exception.details["required"],
+                {"bytes": 7, "estimated_tokens": 7, "lines": 1},
+            )
+            self.assertEqual(
+                token_oversized.exception.details["limited_by"],
+                ["max_tokens"],
+            )
+
+    def test_read_find_validates_selection_arguments_before_reading(self) -> None:
+        path = Path("/path/that/does/not/exist")
+        cases = [
+            {"context_lines": 1},
+            {"occurrence": 1},
+            {"find_literal": "", "context_lines": 0},
+            {"find_literal": "x\x00y"},
+            {"find_literal": ("é" * 8192) + "x"},
+            {"find_literal": "x", "context_lines": -1},
+            {"find_literal": "x", "context_lines": 51},
+            {"find_literal": "x", "occurrence": 0},
+            {"find_literal": "\ud800"},
+            {
+                "find_literal": "x",
+                "line_start": 1,
+                "line_end": 1,
+            },
+        ]
+        for arguments in cases:
+            with self.subTest(arguments=arguments):
+                with self.assertRaises(UniEditError) as invalid:
+                    read_file(path, **arguments)
+                self.assertEqual(invalid.exception.code, "invalid_arguments")
+
+    def test_read_find_accepts_exact_16k_utf8_literal(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "boundary.txt"
+            literal = "é" * 8192
+            path.write_text(literal, encoding="utf-8")
+
+            payload = read_file(
+                path,
+                find_literal=literal,
+                context_lines=0,
+            )
+
+            self.assertEqual(payload["matches"], 1)
+            self.assertEqual(
+                payload["selected"],
+                {
+                    "occurrence": 1,
+                    "line": 1,
+                    "column": 1,
+                    "end_line": 1,
+                    "end_column": 8192,
+                },
+            )
+            self.assertEqual(payload["lines"], [{"number": 1, "text": literal}])
+
+    def test_read_find_uses_utf16_bom_decoded_view_with_raw_revision(self) -> None:
+        cases = (
+            ("utf-16-le", b"\xff\xfe"),
+            ("utf-16-be", b"\xfe\xff"),
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            for encoding, bom in cases:
+                with self.subTest(encoding=encoding):
+                    path = Path(temp_dir) / f"{encoding}.txt"
+                    raw = bom + "head\r\n锚点\r\ntail".encode(encoding)
+                    path.write_bytes(raw)
+
+                    payload = read_file(
+                        path,
+                        find_literal="锚点",
+                        context_lines=0,
+                    )
+
+                    self.assertEqual(payload["encoding"], encoding)
+                    self.assertEqual(payload["bom"], encoding)
+                    self.assertEqual(
+                        payload["sha256"],
+                        hashlib.sha256(raw).hexdigest(),
+                    )
+                    self.assertEqual(
+                        payload["selected"],
+                        {
+                            "occurrence": 1,
+                            "line": 2,
+                            "column": 1,
+                            "end_line": 2,
+                            "end_column": 2,
+                        },
+                    )
+                    self.assertEqual(
+                        payload["lines"],
+                        [{"number": 2, "text": "锚点\r\n"}],
+                    )
+
+    def test_read_find_uses_decoded_gbk_view_with_raw_byte_revision(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "legacy.txt"
+            raw = "前\r\n锚点\r后".encode("gbk")
+            path.write_bytes(raw)
+
+            payload = read_file(
+                path,
+                find_literal="锚点",
+                context_lines=0,
+            )
+
+            self.assertEqual(payload["encoding"], "gbk")
+            self.assertEqual(payload["sha256"], hashlib.sha256(raw).hexdigest())
+            self.assertEqual(
+                payload["lines"],
+                [{"number": 2, "text": "锚点\r"}],
+            )
 
     def test_replace_no_change_when_text_identical(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

@@ -8,7 +8,12 @@ For an existing file, use one focused read:
 
 ```bash
 ./uni-edit read FILE --lines START-END --agent
+./uni-edit read FILE --find 'LITERAL' --context 2 --agent
 ```
+
+Use `--lines` for known coordinates and exact, case-sensitive `--find` when
+only an anchor is known. Repeated literals fail closed until you refine the
+anchor or choose a reported `--occurrence N`.
 
 Then make one verified write with the returned `revision`:
 
@@ -25,8 +30,9 @@ one call:
 ./uni-edit create FILE --content-file - --agent
 ```
 
-Use full `read FILE --agent` only when file-level context is needed or the
-anchor may not be unique. Every existing-file `replace`/`patch`/`apply` write
+Use full `read FILE --agent` only when file-level context is needed or a
+repeated search needs structural disambiguation. Every existing-file
+`replace`/`patch`/`apply` write
 must include the `revision` from the most recent read as `--expect-hash` or
 `expect_hash`. For a known-position edit, prefer `patch FILE -` with a
 single-file, zero-fuzz hunk-only diff: it avoids temporary fragments and JSON
@@ -36,8 +42,8 @@ an absent target and existing parent.
 or `verify --json` only for diagnostics and audits.
 
 If a read reports `truncated: true`, follow its `next_line` and `next_action`.
-Prefer `rg -n` or focused line windows; raise a reported read limit only when a
-single complete line must be returned.
+Prefer `read --find` or focused line windows; raise a reported read limit only
+when a required complete line or matched line span must be returned.
 
 Do not directly edit managed text files with native write tools or editor saves.
 

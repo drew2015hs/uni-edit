@@ -18,7 +18,7 @@ escape_for_json() {
 # shellcheck source=lib.sh
 source "${SCRIPT_DIR}/lib.sh"
 
-session_context=$'<EXTREMELY_IMPORTANT>\nManaged text policy: do not use Edit, Write, apply_patch, sed -i, or direct shell writes.\nNormal edit is two calls: (1) uni-edit read FILE --lines START-END --agent; (2) uni-edit replace/patch/apply with that revision as --expect-hash and --agent.\nNew managed file: one exclusive uni-edit create FILE --content-file - --agent call; the target must be absent.\nA successful write verifies automatically. Load the using-uni-edit skill on demand for setup, quoting, complex anchors, risks, or troubleshooting.'
+session_context=$'<EXTREMELY_IMPORTANT>\nManaged text policy: do not use Edit, Write, apply_patch, sed -i, or direct shell writes.\nNormal edit is two calls: (1) uni-edit read FILE --lines START-END --agent when coordinates are known, or uni-edit read FILE --find LITERAL --agent when only an exact anchor is known; (2) uni-edit replace/patch/apply with that revision as --expect-hash and --agent.\nNew managed file: one exclusive uni-edit create FILE --content-file - --agent call; the target must be absent.\nA successful write verifies automatically. Load the using-uni-edit skill on demand for setup, quoting, complex anchors, risks, or troubleshooting.'
 
 resolved_cli=""
 if resolved_cli="$(uni_edit_cmd 2>/dev/null)"; then

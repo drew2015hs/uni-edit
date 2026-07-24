@@ -17,16 +17,17 @@ Choose the narrowest path that gives a unique anchor and enough context.
 |-----------|----------|
 | New absent path | one verified `create FILE --content-file - --agent`; no placeholder or prior read |
 | Known line or small range | `read --lines START-END --agent` -> verified hunk-only `patch FILE - --agent`; use `replace` for a short literal |
-| Only a keyword is known | `rg -n` to locate candidates -> focused `read --agent` -> verified write |
+| Only an exact anchor is known | `read --find LITERAL --agent` -> verified write; refine or select `--occurrence N` if repeated |
 | Several related edits in one file | collect focused anchors, then run one verified `apply - --agent` |
 | Context or anchor uniqueness is uncertain | full `read FILE --agent` or multiple line windows -> verified `patch`/`replace`/`apply` |
 
-Escalate to full `read FILE --agent` when anchor text may not be unique, the edit depends on wider structure, focused output reports a material risk, a prior edit shifted line numbers, or the task is a broad refactor. Do not full-read a large file only to fetch a revision.
+Escalate to full `read FILE --agent` when a repeated `read --find` result needs wider structural disambiguation, the edit depends on wider structure, focused output reports a material risk, a prior edit shifted line numbers, or the task is a broad refactor. Do not full-read a large file only to fetch a revision.
 
 Agent reads are bounded. When `truncated` is true, preserve the returned
-`revision` and follow `next_line` / `next_action`. Prefer `rg -n` or focused
-line windows. Raise `--max-bytes` or `--max-tokens` only when the reported
-complete line cannot fit; never assemble a replace anchor from partial output.
+`revision` and follow `next_line` / `next_action`. Prefer `read --find` or
+focused line windows. Raise `--max-bytes` or `--max-tokens` only when the
+reported complete line or mandatory match span cannot fit; never assemble a
+replace anchor from partial output.
 
 ## CLI command
 
@@ -215,12 +216,13 @@ Do **not** pipe `uni-edit` into `python3` to slice lines or extract `sha256`.
 
 - **Do**: `uni-edit inspect FILE --field sha256` for diagnostics and quick comparisons.
 - **Do**: `revision` from `uni-edit read FILE --lines START-END --agent` when a focused read is enough.
+- **Do**: `revision` from `uni-edit read FILE --find LITERAL --agent` when only an exact anchor is known.
 - **Do**: `revision` from full `uni-edit read FILE --agent` when file-level context is required.
 - **Do not**: use an inspect-only hash as `expect_hash` for writes.
 - **Do not**: `uni-edit read FILE --field sha256` (`--field` is **inspect-only**)
 - **Do not**: `inspect | python3` or any python pipe
 
-### `read --lines` output shape
+### Focused read output shapes
 
 `uni-edit read FILE --lines START-END` is 1-based and inclusive:
 
@@ -247,17 +249,43 @@ Example compact output (`read FILE --lines 4-4 --agent`):
 {"revision":"...","risks":[],"lines":[{"number":4,"text":"// @version      1.15\n"}]}
 ```
 
+`read FILE --find LITERAL --agent` searches the same decoded snapshot and
+returns the full-file revision plus exact complete line context:
+
+```json
+{"revision":"...","risks":[],"matches":1,"selected":{"occurrence":1,"line":4,"column":1,"end_line":4,"end_column":8},"context":{"requested":2,"before":2,"after":2},"lines":[...]}
+```
+
+`--find` is exact and case-sensitive: no regex, glob, case folding, Unicode
+normalization, or newline normalization. Matches use the same left-to-right,
+1-based, non-overlapping occurrence rule as `replace`. Zero matches fail with
+`target_not_found`; repeated matches fail with bounded locations and
+`ambiguous_match` until the literal is refined or `--occurrence N` is supplied.
+The literal must be non-empty, NUL-free, and at most 16 KiB when UTF-8 encoded.
+When it begins with `-`, use the attached option form, such as
+`--find=--dry-run`. Do not write `--find '--dry-run'`: after shell quote
+removal, the CLI parses that separated value as another option.
+`--context N` defaults to two lines per side and accepts 0-50.
+
+The complete line span touched by the match is mandatory. Optional context may
+be reduced by byte/token limits, but a successful result never omits or
+partially returns the match span. If that span alone is oversized,
+`read_budget_exceeded` reports the required metrics and limits. These remain
+decoded-content limits until the final-envelope work in A40.
+
 ### Anchor source rules (read before replace or patch)
 
 When building `--old` / `--new` or `--old-file` / `--new-file`:
 
-1. **Do** use `lines[n].text` from `read --lines ... --agent` (exact text, including trailing newline).
+1. **Do** use `lines[n].text` from `read --lines` or `read --find` `--agent` output (exact text, including trailing newline).
 2. **Do** write those bytes to `/tmp/old.txt` via native Write, then `replace --old-file`.
 3. **Do not** copy plain stdout `4:// @version...` into an anchor (`4:` is display-only).
 4. **Do not** invent line numbers inside JSON `text` - it has no `N:` prefix.
 5. **Do not** pass `--old '// line\n'` with `'\n'` in single quotes - Bash keeps backslash-n as two characters; `replace` returns `target_not_found`.
 
-For search by pattern (not line range), use `rg -n 'pattern' FILE`.
+For an exact literal whose line is unknown, use
+`read FILE --find 'literal' --agent`. Use `rg -n` only for exploratory regex
+search that is not itself the authoritative read proof.
 
 ### Writes
 
@@ -326,9 +354,10 @@ For a single `// @version` or similar one-line bump, use **`replace` only**. Do 
 
 Workflow:
 
-1. Use `rg -n` only if needed to find the version line number `N`.
-2. Run `uni-edit read FILE --lines N-N --agent`; save `revision` and copy
-   `lines[0].text` exactly.
+1. Run `uni-edit read FILE --find '// @version' --context 0 --agent`; save
+   `revision` and copy `lines[0].text` exactly.
+2. If the marker repeats, refine the literal or select the reported
+   `--occurrence N`.
 3. Use one Bash call:
 
 ```bash

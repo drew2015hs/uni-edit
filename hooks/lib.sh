@@ -360,6 +360,28 @@ def contains_command_substitution(command: str) -> bool:
     return False
 
 
+def contains_unquoted_output_redirect(command: str) -> bool:
+    quote = ""
+    i = 0
+    while i < len(command):
+        ch = command[i]
+        if ch == "\\" and quote != "'" and i + 1 < len(command):
+            i += 2
+            continue
+        if ch == "'" and quote != '"':
+            quote = "" if quote == "'" else "'"
+            i += 1
+            continue
+        if ch == '"' and quote != "'":
+            quote = "" if quote == '"' else '"'
+            i += 1
+            continue
+        if ch == ">" and not quote:
+            return True
+        i += 1
+    return False
+
+
 def command_substitution_bodies(command: str) -> list[str]:
     bodies: list[str] = []
     quote = ""
@@ -430,7 +452,11 @@ def command_substitution_bodies(command: str) -> list[str]:
 
 
 def is_output_redirect_token(token: str) -> bool:
-    return ">" in token and not token.startswith("<<")
+    return (
+        ">" in token
+        and not token.startswith("<<")
+        and all(character in "0123456789&>|" for character in token)
+    )
 
 
 def uni_edit_segment_subcommand(
@@ -458,7 +484,7 @@ def uni_edit_segment_subcommand(
     if require_safe:
         if contains_command_substitution(segment):
             return None
-        if any(is_output_redirect_token(token) for token in tokens[index + 2 :]):
+        if contains_unquoted_output_redirect(segment):
             return None
     return subcommand
 

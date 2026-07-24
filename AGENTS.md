@@ -8,11 +8,12 @@ Use two calls for a normal existing-file edit:
 
 1. Read the smallest UTF-8 view that proves the edit:
    - use `./uni-edit read FILE --lines START-END --agent` when the target line or range is known;
-   - use `rg -n` to find candidate anchors, then `read --lines` to copy exact anchor text;
+   - use `./uni-edit read FILE --find 'LITERAL' --agent` when only exact anchor
+     text is known; repeated matches require `--occurrence N`;
    - use full `./uni-edit read FILE --agent` only when file-level context is required.
    - if a response has `truncated: true`, follow `next_line` / `next_action`;
-     narrow with `rg -n` or focused windows, and raise a reported limit only
-     when one complete line must be read.
+     narrow with `read --find` or focused windows, and raise a reported limit
+     only when the required complete line or match span cannot fit.
 2. Run `replace`, `patch`, or `apply` with `--expect-hash` / `expect_hash` set
    to the `revision` from that read and add `--agent`. Use `patch FILE -` for a
    known-position multi-line edit without temporary fragments or JSON escaping.
@@ -30,9 +31,10 @@ the same file again.
 
 ## When to full-read
 
-Use full `read FILE --agent` or several `read --lines` windows when:
+Use full `read FILE --agent` or several focused windows when:
 
-- anchor text may not be unique;
+- `read --find` reports multiple candidates and wider structure is needed to
+  choose safely;
 - the edit depends on function, class, tag, or section boundaries;
 - a focused read reports encoding, BOM, newline, ambiguity, or another risk;
 - a previous edit changed line numbers before the target area;
@@ -52,6 +54,16 @@ Avoid:
 - editor saves that rewrite the whole file
 
 ## Preferred commands
+
+Unknown exact anchor:
+
+```bash
+./uni-edit read path/to/file --find 'literal anchor' --context 2 --agent
+```
+
+Search is exact, case-sensitive, and non-overlapping. It returns the complete
+matched line span plus the full-file revision. It never guesses among repeated
+matches; refine the literal or select a reported `--occurrence N`.
 
 New file:
 
@@ -96,4 +108,4 @@ The pre-change agent guidance files for the 2026-06-25 workflow simplification a
 
 ## Rule of thumb
 
-If a file might be legacy, mixed-encoding, BOM-sensitive, or line-ending-sensitive, route it through `uni-edit`. Default to focused reads; escalate to full reads only when correctness needs broader context.
+If a file might be legacy, mixed-encoding, BOM-sensitive, or line-ending-sensitive, route it through `uni-edit`. Default to `read --find` or focused line reads; escalate to full reads only when correctness needs broader context.

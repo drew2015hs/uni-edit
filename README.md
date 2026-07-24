@@ -37,6 +37,17 @@ Use the `revision` returned by the read as `expect_hash`:
 EOF
 ```
 
+When the line is unknown, search the managed decoded view and receive exact
+context plus the same full-file revision in one call:
+
+```bash
+./uni-edit read path/to/file --find 'literal anchor' --context 2 --agent
+```
+
+Search is exact and case-sensitive. Zero matches fail; repeated matches report
+bounded locations and require `--occurrence N` rather than silently choosing
+the first.
+
 For a known-position edit, `patch` avoids JSON escaping and temporary old/new
 fragments. The patch source is a UTF-8 file or `-` for stdin; hunk-only input
 keeps the second call compact:
@@ -116,6 +127,24 @@ Returns a UTF-8 text view of the file. `--agent` returns only `revision`,
 material `risks`, and either selected `lines` or full `text`; unlike detailed
 `--json`, a focused read does not duplicate selected content.
 
+Use `--lines START-END` when coordinates are known. Use
+`--find LITERAL [--context N] [--occurrence N]` when only exact anchor text is
+known. Literal search is case-sensitive, performs no regex, Unicode, or newline
+normalization, and counts non-overlapping occurrences like `replace`.
+The literal must be non-empty, contain no NUL, and encode to at most 16 KiB of
+UTF-8. For a literal whose first character is `-`, attach the value to the
+option, for example `--find=--dry-run`; the separated form
+`--find '--dry-run'` is parsed as another option by the CLI.
+`--context` defaults to two complete lines on each side and is limited to 50.
+The compact result adds the total `matches`, selected 1-based line/column span,
+actual context, exact complete `lines`, and the raw full-file `revision`.
+
+Zero matches return `target_not_found`. Multiple matches without an occurrence
+return `ambiguous_match` with at most eight candidate locations. A selected
+match whose complete logical-line span cannot fit the content budget returns
+`read_budget_exceeded`; optional context may be clipped, but a successful
+search-read always contains the complete match span.
+
 Agent reads default to at most 64 KiB and 8192 deterministic estimated content
 tokens. Limits are applied at complete-line boundaries. A limited response adds
 `truncated`, `returned`, `total`, `limited_by`, `limits`, `next_line`, and an
@@ -123,6 +152,8 @@ actionable `next_action`; the revision still represents the complete file.
 Continue with the reported focused `--lines` range, or deliberately override
 the defaults with positive `--max-bytes` / `--max-tokens` values. Explicit
 limits require `--agent` or `--json`, so plain output is never silently cut.
+For `--find`, truncation metadata instead reports requested/returned windows;
+the match remains mandatory and only optional context is reduced.
 
 ### `create`
 

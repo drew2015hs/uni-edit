@@ -296,6 +296,213 @@ class CliEntryTests(unittest.TestCase):
             self.assertNotIn("text", payload)
             self.assertEqual(result.stdout.count("\n"), 1)
 
+    def test_cli_read_find_is_deterministic_compact_and_actionable(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "sample.txt"
+            original = b"head\ndup\ndup\ntail"
+            path.write_bytes(original)
+            revision = hashlib.sha256(original).hexdigest()
+
+            ambiguous = self.run_cli("read", str(path), "--find", "dup", "--agent")
+            self.assertEqual(ambiguous.returncode, 1)
+            self.assertEqual(ambiguous.stdout, "")
+            self.assertEqual(len(ambiguous.stderr.splitlines()), 1)
+            ambiguous_payload = json.loads(ambiguous.stderr)
+            self.assertEqual(ambiguous_payload["error"], "ambiguous_match")
+            self.assertEqual(ambiguous_payload["revision"], revision)
+            self.assertEqual(ambiguous_payload["matches"], 2)
+            self.assertEqual(len(ambiguous_payload["locations"]), 2)
+            self.assertIn("--occurrence", ambiguous_payload["next_action"])
+            self.assertEqual(path.read_bytes(), original)
+
+            selected = self.run_cli(
+                "read",
+                str(path),
+                "--find",
+                "dup",
+                "--occurrence",
+                "2",
+                "--context",
+                "1",
+                "--agent",
+            )
+            self.assertEqual(selected.returncode, 0, selected.stderr)
+            self.assertEqual(len(selected.stdout.splitlines()), 1)
+            selected_payload = json.loads(selected.stdout)
+            self.assertEqual(
+                set(selected_payload),
+                {"revision", "risks", "matches", "selected", "context", "lines"},
+            )
+            self.assertEqual(selected_payload["revision"], revision)
+            self.assertEqual(selected_payload["matches"], 2)
+            self.assertEqual(selected_payload["selected"]["occurrence"], 2)
+            self.assertEqual(selected_payload["selected"]["line"], 3)
+            self.assertEqual(
+                selected_payload["lines"],
+                [
+                    {"number": 2, "text": "dup\n"},
+                    {"number": 3, "text": "dup\n"},
+                    {"number": 4, "text": "tail"},
+                ],
+            )
+            self.assertNotIn("text", selected_payload)
+
+            plain = self.run_cli(
+                "read",
+                str(path),
+                "--find",
+                "tail",
+                "--context",
+                "0",
+            )
+            self.assertEqual(plain.returncode, 0, plain.stderr)
+            self.assertEqual(plain.stdout, "4:tail\n")
+
+            detailed = self.run_cli(
+                "read",
+                str(path),
+                "--find",
+                "tail",
+                "--context",
+                "0",
+                "--json",
+            )
+            detailed_payload = json.loads(detailed.stdout)
+            self.assertEqual(detailed.returncode, 0, detailed.stderr)
+            self.assertEqual(detailed_payload["text"], "tail")
+            self.assertEqual(
+                detailed_payload["lines"],
+                [{"number": 4, "text": "tail"}],
+            )
+
+            oversized = self.run_cli(
+                "read",
+                str(path),
+                "--find",
+                "tail",
+                "--context",
+                "0",
+                "--max-bytes",
+                "3",
+                "--agent",
+            )
+            self.assertEqual(oversized.returncode, 1)
+            oversized_payload = json.loads(oversized.stderr)
+            self.assertEqual(oversized_payload["error"], "read_budget_exceeded")
+            self.assertEqual(oversized_payload["revision"], revision)
+            self.assertEqual(oversized_payload["required"]["bytes"], 4)
+            self.assertEqual(path.read_bytes(), original)
+
+            invalid_commands = (
+                ("--context", "1", "--agent"),
+                ("--occurrence", "1", "--agent"),
+                ("--find", "dup", "--lines", "1", "--agent"),
+                ("--find", "", "--agent"),
+                ("--find", "dup", "--context", "-1", "--agent"),
+                ("--find", "dup", "--occurrence", "0", "--agent"),
+            )
+            for arguments in invalid_commands:
+                with self.subTest(arguments=arguments):
+                    invalid = self.run_cli("read", str(path), *arguments)
+                    self.assertEqual(invalid.returncode, 1)
+                    self.assertEqual(json.loads(invalid.stderr)["error"], "invalid_arguments")
+                    self.assertNotIn("Traceback", invalid.stderr)
+                    self.assertEqual(path.read_bytes(), original)
+
+    def test_cli_read_find_accepts_multiline_and_option_like_literals(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "sample.txt"
+            original = b"head\nalpha\nbeta\n-literal\n"
+            path.write_bytes(original)
+
+            multiline = self.run_cli(
+                "read",
+                str(path),
+                "--find",
+                "alpha\nbeta",
+                "--context",
+                "0",
+                "--agent",
+            )
+            self.assertEqual(multiline.returncode, 0, multiline.stderr)
+            multiline_payload = json.loads(multiline.stdout)
+            self.assertEqual(
+                multiline_payload["selected"],
+                {
+                    "occurrence": 1,
+                    "line": 2,
+                    "column": 1,
+                    "end_line": 3,
+                    "end_column": 4,
+                },
+            )
+            self.assertEqual(
+                multiline_payload["lines"],
+                [
+                    {"number": 2, "text": "alpha\n"},
+                    {"number": 3, "text": "beta\n"},
+                ],
+            )
+
+            option_like = self.run_cli(
+                "read",
+                str(path),
+                "--find=-literal",
+                "--context",
+                "0",
+                "--agent",
+            )
+            self.assertEqual(option_like.returncode, 0, option_like.stderr)
+            option_payload = json.loads(option_like.stdout)
+            self.assertEqual(option_payload["selected"]["line"], 4)
+            self.assertEqual(
+                option_payload["lines"],
+                [{"number": 4, "text": "-literal\n"}],
+            )
+            self.assertEqual(path.read_bytes(), original)
+
+    def test_cli_agent_two_call_find_patch_is_verified_and_under_budget(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "large.txt"
+            path.write_text(
+                ("filler\n" * 1_000) + "before\n" + ("tail\n" * 1_000),
+                encoding="utf-8",
+            )
+
+            read_result = self.run_cli(
+                "read",
+                str(path),
+                "--find",
+                "before",
+                "--context",
+                "0",
+                "--agent",
+            )
+            self.assertEqual(read_result.returncode, 0, read_result.stderr)
+            read_payload = json.loads(read_result.stdout)
+            line_number = read_payload["selected"]["line"]
+            patch_result = self.run_cli(
+                "patch",
+                str(path),
+                "-",
+                "--expect-hash",
+                read_payload["revision"],
+                "--agent",
+                input_text=(
+                    f"@@ -{line_number} +{line_number} @@\n"
+                    "-before\n"
+                    "+after\n"
+                ),
+            )
+
+            self.assertEqual(patch_result.returncode, 0, patch_result.stderr)
+            self.assertTrue(json.loads(patch_result.stdout)["ok"])
+            self.assertIn("\nafter\ntail\n", path.read_text(encoding="utf-8"))
+            total_bytes = len(read_result.stdout.encode()) + len(
+                patch_result.stdout.encode()
+            )
+            self.assertLess(total_bytes, 700)
+
     def test_cli_agent_two_call_edit_is_verified_and_under_budget(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
@@ -439,6 +646,10 @@ class CliEntryTests(unittest.TestCase):
             self.assertEqual(result.returncode, 1)
             payload = json.loads(result.stderr)
             self.assertEqual(payload["error"], "ambiguous_match")
+            self.assertEqual(
+                payload["next_action"],
+                "Read a wider focused range with --agent, make the anchor unique, and retry.",
+            )
 
     def test_cli_verify_failure_exit_code(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

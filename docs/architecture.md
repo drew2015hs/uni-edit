@@ -64,6 +64,8 @@
 - `create` 的命令行编码/换行选择与生效规则冲突
 - `patch` 的 revision、坐标、计数、上下文或 EOF marker 不精确
 - `patch` 包含多文件、create/delete、rename/copy、mode 或 binary 操作
+- `read --find` 的 literal 命中 0 次、多次但未指定 occurrence，或完整
+  match 行跨度超过内容预算
 
 ## CLI 协议
 
@@ -109,6 +111,21 @@
 
 适合 agent 先读取再生成 edit spec。
 
+已知坐标使用 `read --lines START-END`。只知道精确 anchor 时使用
+`read --find LITERAL [--context N] [--occurrence N]`：搜索在同一次解码快照
+上完成，大小写敏感，不解释 regex，不做 Unicode 或换行归一化。0 次命中
+返回 `target_not_found`，多次命中返回最多 8 个位置并要求显式 occurrence；
+计数规则与 replace 一致，均为从左到右、1-based、非重叠。
+literal 必须非空、无 NUL，且 UTF-8 编码不超过 16 KiB（边界值可接受）。
+首字符为 `-` 时必须使用 attached form，例如 `--find=--dry-run`；分离写法会
+被 CLI 当作另一个 option。首版只接受 argv literal，不增加 `--find-file` 或
+stdin 输入合同。
+
+成功响应携带完整 raw bytes 的 revision、总命中数、选中 match 的 1-based
+Unicode code-point 行列跨度，以及保留原始 CRLF/LF/CR/EOF 状态的完整行。
+read 与 zero-fuzz patch 共用只识别 CRLF/LF/CR 的逻辑行 splitter，U+2028、
+NEL、VT 与 FF 作为普通内容，不会产生无法用于 patch 的虚假行号。
+
 `read_file` 的 byte/token 参数默认为 `None`，保持库调用、普通输出和详细
 JSON 的兼容行为。CLI 的 `read --agent` 默认施加 64 KiB 与 8192 估算 token
 预算；`--max-bytes` / `--max-tokens` 可在结构化输出中显式调整。
@@ -122,6 +139,16 @@ revision。
 给出实际返回量、所选范围总量、命中的限制、下一行和继续读取动作；若第一行
 本身超限，则返回空内容并要求调用方显式提高命中的限制。未截断的 compact
 agent 输出不增加字段。
+
+搜索读取将 match 涉及的完整逻辑行作为 mandatory span。该 span 本身超限
+时显式返回 `read_budget_exceeded` 与 required/limit 指标；能容纳时才从
+match 向外确定性加入最多 50 行/侧的可选 context。搜索成功绝不会只返回
+前置 context 而遗漏 anchor。A38 的限制仍只计算 decoded content；最终
+compact JSON envelope、转义、metadata 与 stdout 换行由 A40 处理。
+成功路径先定位选中的字符 span，再扫描局部逻辑行边界；预算检查前不会把
+decoded file split/materialize 成完整行列表。实现只保留 mandatory span 与
+最多 context 上限内的局部行结构，因此辅助行内存取决于返回 span，而不是
+文件总行数。
 
 ### create
 

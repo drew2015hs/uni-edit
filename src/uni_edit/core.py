@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 import difflib
@@ -18,6 +19,7 @@ from .config import (
     Rule,
     discover_config,
 )
+from .text_lines import iter_text_line_spans, split_text_lines
 from .unified_diff import UnifiedDiffError, apply_unified_patch, parse_unified_diff
 
 
@@ -48,12 +50,23 @@ NEWLINE_CHARS = {
 DEFAULT_MAX_DIFF_LINES = 120
 DEFAULT_AGENT_MAX_READ_BYTES = 64 * 1024
 DEFAULT_AGENT_MAX_READ_TOKENS = 8192
+DEFAULT_FIND_CONTEXT_LINES = 2
+MAX_FIND_CONTEXT_LINES = 50
+MAX_FIND_LITERAL_BYTES = 16 * 1024
+MAX_FIND_MATCH_LOCATIONS = 8
 
 
 class UniEditError(RuntimeError):
-    def __init__(self, message: str, code: str = "uni_edit_error") -> None:
+    def __init__(
+        self,
+        message: str,
+        code: str = "uni_edit_error",
+        *,
+        details: dict[str, object] | None = None,
+    ) -> None:
         super().__init__(message)
         self.code = code
+        self.details = details or {}
 
 
 @dataclass(slots=True)
@@ -145,8 +158,30 @@ def read_file(
     line_end: int | None = None,
     max_bytes: int | None = None,
     max_tokens: int | None = None,
+    find_literal: str | None = None,
+    context_lines: int | None = None,
+    occurrence: int | None = None,
 ) -> dict[str, object]:
+    validate_read_selection(
+        line_start=line_start,
+        line_end=line_end,
+        find_literal=find_literal,
+        context_lines=context_lines,
+        occurrence=occurrence,
+    )
     loaded = load_file(file_path, config_path=config_path)
+    if find_literal is not None:
+        return read_literal_context(
+            loaded,
+            literal=find_literal,
+            context_lines=(
+                DEFAULT_FIND_CONTEXT_LINES if context_lines is None else context_lines
+            ),
+            occurrence=occurrence,
+            max_bytes=max_bytes,
+            max_tokens=max_tokens,
+        )
+
     text = loaded.text
     data = loaded.profile.to_dict()
     selected_text = text
@@ -1539,9 +1574,7 @@ def parse_line_range(spec: str) -> tuple[int, int]:
 
 
 def slice_line_range(text: str, line_start: int, line_end: int) -> str:
-    lines = text.splitlines(keepends=True)
-    if not lines and text:
-        lines = [text]
+    lines = split_text_lines(text)
     if line_start > len(lines):
         return ""
     end = min(line_end, len(lines))
@@ -1551,9 +1584,7 @@ def slice_line_range(text: str, line_start: int, line_end: int) -> str:
 def slice_line_range_entries(
     text: str, line_start: int, line_end: int
 ) -> tuple[str, list[dict[str, object]]]:
-    lines = text.splitlines(keepends=True)
-    if not lines and text:
-        lines = [text]
+    lines = split_text_lines(text)
     if line_start > len(lines):
         return "", []
     end = min(line_end, len(lines))
@@ -1564,9 +1595,481 @@ def slice_line_range_entries(
     return "".join(sliced), entries
 
 
+def validate_read_selection(
+    *,
+    line_start: int | None,
+    line_end: int | None,
+    find_literal: str | None,
+    context_lines: int | None,
+    occurrence: int | None,
+) -> None:
+    has_line_range = line_start is not None or line_end is not None
+    if find_literal is None:
+        if context_lines is not None or occurrence is not None:
+            raise UniEditError(
+                "--context and --occurrence require --find",
+                code="invalid_arguments",
+            )
+        return
+    if has_line_range:
+        raise UniEditError("--find cannot be combined with --lines", code="invalid_arguments")
+    if not find_literal:
+        raise UniEditError("--find must not be empty", code="invalid_arguments")
+    if "\x00" in find_literal:
+        raise UniEditError("--find must not contain NUL", code="invalid_arguments")
+    try:
+        literal_bytes = find_literal.encode("utf-8")
+    except UnicodeEncodeError as error:
+        raise UniEditError(
+            "--find must be valid Unicode without surrogate code points",
+            code="invalid_arguments",
+        ) from error
+    if len(literal_bytes) > MAX_FIND_LITERAL_BYTES:
+        raise UniEditError(
+            f"--find exceeds the {MAX_FIND_LITERAL_BYTES}-byte limit",
+            code="invalid_arguments",
+        )
+    if context_lines is not None and (
+        context_lines < 0 or context_lines > MAX_FIND_CONTEXT_LINES
+    ):
+        raise UniEditError(
+            f"--context must be between 0 and {MAX_FIND_CONTEXT_LINES}",
+            code="invalid_arguments",
+        )
+    if occurrence is not None and occurrence < 1:
+        raise UniEditError("--occurrence must be positive", code="invalid_arguments")
+
+
+def read_literal_context(
+    loaded: LoadedFile,
+    *,
+    literal: str,
+    context_lines: int,
+    occurrence: int | None,
+    max_bytes: int | None,
+    max_tokens: int | None,
+) -> dict[str, object]:
+    validate_read_limits(max_bytes=max_bytes, max_tokens=max_tokens)
+    text = loaded.text
+    match_count = text.count(literal)
+    error_details: dict[str, object] = {
+        "revision": loaded.profile.sha256,
+        "matches": match_count,
+    }
+    if match_count == 0:
+        raise UniEditError(
+            "literal was not found in the decoded file",
+            code="target_not_found",
+            details=error_details,
+        )
+
+    preview_positions = literal_match_positions(
+        text,
+        literal,
+        limit=min(match_count, MAX_FIND_MATCH_LOCATIONS),
+    )
+    locations = compact_match_locations(text, preview_positions)
+    if occurrence is None and match_count != 1:
+        error_details["locations"] = locations
+        if match_count > len(locations):
+            error_details["locations_truncated"] = True
+        raise UniEditError(
+            f"literal matched {match_count} times; specify --occurrence",
+            code="ambiguous_match",
+            details=error_details,
+        )
+
+    selected_occurrence = 1 if occurrence is None else occurrence
+    if selected_occurrence > match_count:
+        error_details["locations"] = locations
+        if match_count > len(locations):
+            error_details["locations_truncated"] = True
+        raise UniEditError(
+            f"occurrence {selected_occurrence} out of range; "
+            f"only {match_count} matches found",
+            code="occurrence_out_of_range",
+            details=error_details,
+        )
+
+    selected_position = nth_literal_match_position(
+        text,
+        literal,
+        occurrence=selected_occurrence,
+    )
+    (
+        spans,
+        requested_start_line,
+        selected,
+        mandatory_start,
+        mandatory_end,
+    ) = literal_context_spans(
+        text,
+        position=selected_position,
+        literal_length=len(literal),
+        context_lines=context_lines,
+        occurrence=selected_occurrence,
+    )
+    line_metrics = [
+        utf8_span_counts(text, start=start, end=end)
+        for start, end in spans
+    ]
+    requested_start = 0
+    requested_end = len(spans) - 1
+    returned_start, returned_end = fit_literal_context_window(
+        line_metrics,
+        mandatory_start=mandatory_start,
+        mandatory_end=mandatory_end,
+        requested_start=requested_start,
+        requested_end=requested_end,
+        max_bytes=max_bytes,
+        max_tokens=max_tokens,
+        revision=loaded.profile.sha256,
+        match_count=match_count,
+        selected=selected,
+    )
+
+    returned_spans = spans[returned_start : returned_end + 1]
+    returned_lines = [text[start:end] for start, end in returned_spans]
+    returned_text = "".join(returned_lines)
+    returned_start_line = requested_start_line + returned_start
+    returned_end_line = requested_start_line + returned_end
+    data = loaded.profile.to_dict()
+    data["text"] = returned_text
+    data["lines"] = [
+        {"number": line_number, "text": line}
+        for line_number, line in enumerate(returned_lines, start=returned_start_line)
+    ]
+    data["matches"] = match_count
+    data["selected"] = selected
+    data["context"] = {
+        "requested": context_lines,
+        "before": mandatory_start - returned_start,
+        "after": returned_end - mandatory_end,
+    }
+    if returned_start != requested_start or returned_end != requested_end:
+        requested_bytes = sum(byte_count for byte_count, _ in line_metrics)
+        requested_chars = sum(char_count for _, char_count in line_metrics)
+        returned_metrics = line_metrics[returned_start : returned_end + 1]
+        returned_bytes = sum(byte_count for byte_count, _ in returned_metrics)
+        returned_chars = sum(char_count for _, char_count in returned_metrics)
+        data["truncated"] = True
+        data["read_limit"] = {
+            "limits": {"max_bytes": max_bytes, "max_tokens": max_tokens},
+            "limited_by": read_limit_names_from_counts(
+                byte_count=requested_bytes,
+                char_count=requested_chars,
+                max_bytes=max_bytes,
+                max_tokens=max_tokens,
+            ),
+            "returned": read_content_metrics_from_counts(
+                byte_count=returned_bytes,
+                char_count=returned_chars,
+                line_count=len(returned_spans),
+            ),
+            "total": read_content_metrics_from_counts(
+                byte_count=requested_bytes,
+                char_count=requested_chars,
+                line_count=len(spans),
+            ),
+            "window": {
+                "requested": {
+                    "start": requested_start_line,
+                    "end": requested_start_line + requested_end,
+                },
+                "returned": {
+                    "start": returned_start_line,
+                    "end": returned_end_line,
+                },
+            },
+        }
+    return data
+
+
+def literal_context_spans(
+    text: str,
+    *,
+    position: int,
+    literal_length: int,
+    context_lines: int,
+    occurrence: int,
+) -> tuple[list[tuple[int, int]], int, dict[str, int], int, int]:
+    """Collect only the matched logical line spans and bounded context."""
+    end_position = position + literal_length - 1
+    before: deque[tuple[int, int, int]] = deque(maxlen=context_lines)
+    window_spans: list[tuple[int, int]] = []
+    requested_start_line = 0
+    selected: dict[str, int] | None = None
+    mandatory_end_line = 0
+    after_count = 0
+
+    for line_number, (line_start, line_end) in enumerate(
+        iter_text_line_spans(text),
+        start=1,
+    ):
+        if selected is None:
+            if not (line_start <= position < line_end):
+                before.append((line_number, line_start, line_end))
+                continue
+            previous = list(before)
+            requested_start_line = previous[0][0] if previous else line_number
+            window_spans.extend((start, end) for _, start, end in previous)
+            selected = {
+                "occurrence": occurrence,
+                "line": line_number,
+                "column": position - line_start + 1,
+            }
+
+        window_spans.append((line_start, line_end))
+        if mandatory_end_line == 0 and end_position < line_end:
+            mandatory_end_line = line_number
+            selected["end_line"] = line_number
+            selected["end_column"] = end_position - line_start + 1
+            if context_lines == 0:
+                break
+        elif mandatory_end_line:
+            after_count += 1
+            if after_count == context_lines:
+                break
+
+    if selected is None or mandatory_end_line == 0:
+        raise AssertionError("validated literal span could not be located")
+
+    mandatory_start = selected["line"] - requested_start_line
+    mandatory_end = mandatory_end_line - requested_start_line
+    return window_spans, requested_start_line, selected, mandatory_start, mandatory_end
+
+
+def literal_match_positions(text: str, literal: str, *, limit: int) -> list[int]:
+    positions: list[int] = []
+    start = 0
+    while len(positions) < limit:
+        position = text.find(literal, start)
+        if position < 0:
+            break
+        positions.append(position)
+        start = position + len(literal)
+    return positions
+
+
+def compact_match_locations(
+    text: str,
+    positions: list[int],
+) -> list[dict[str, int]]:
+    locations: list[dict[str, int]] = []
+    scan_index = 0
+    line_number = 1
+    line_start = 0
+    for occurrence, position in enumerate(positions, start=1):
+        while scan_index < position:
+            char = text[scan_index]
+            if char not in {"\r", "\n"}:
+                scan_index += 1
+                continue
+            if (
+                char == "\r"
+                and scan_index + 1 < len(text)
+                and text[scan_index + 1] == "\n"
+            ):
+                next_line_start = scan_index + 2
+            else:
+                next_line_start = scan_index + 1
+            if next_line_start > position:
+                scan_index = position
+                break
+            line_number += 1
+            line_start = next_line_start
+            scan_index = next_line_start
+        locations.append(
+            {
+                "occurrence": occurrence,
+                "line": line_number,
+                "column": position - line_start + 1,
+            }
+        )
+    return locations
+
+
+def nth_literal_match_position(text: str, literal: str, *, occurrence: int) -> int:
+    start = 0
+    position = -1
+    for _ in range(occurrence):
+        position = text.find(literal, start)
+        if position < 0:
+            raise AssertionError("validated literal occurrence disappeared")
+        start = position + len(literal)
+    return position
+
+
+def utf8_span_counts(text: str, *, start: int, end: int) -> tuple[int, int]:
+    """Count one text span with bounded temporary UTF-8 allocations."""
+    byte_count = 0
+    for chunk_start in range(start, end, 64 * 1024):
+        chunk_end = min(chunk_start + 64 * 1024, end)
+        byte_count += len(text[chunk_start:chunk_end].encode("utf-8"))
+    return byte_count, end - start
+
+
+def fit_literal_context_window(
+    line_metrics: list[tuple[int, int]],
+    *,
+    mandatory_start: int,
+    mandatory_end: int,
+    requested_start: int,
+    requested_end: int,
+    max_bytes: int | None,
+    max_tokens: int | None,
+    revision: str,
+    match_count: int,
+    selected: dict[str, int],
+) -> tuple[int, int]:
+    mandatory_metrics = line_metrics[mandatory_start : mandatory_end + 1]
+    mandatory_bytes = sum(byte_count for byte_count, _ in mandatory_metrics)
+    mandatory_chars = sum(char_count for _, char_count in mandatory_metrics)
+    mandatory_limits = read_limit_names_from_counts(
+        byte_count=mandatory_bytes,
+        char_count=mandatory_chars,
+        max_bytes=max_bytes,
+        max_tokens=max_tokens,
+    )
+    if mandatory_limits:
+        raise UniEditError(
+            "the complete matched line span exceeds the read budget",
+            code="read_budget_exceeded",
+            details={
+                "revision": revision,
+                "matches": match_count,
+                "selected": selected,
+                "required": read_content_metrics_from_counts(
+                    byte_count=mandatory_bytes,
+                    char_count=mandatory_chars,
+                    line_count=len(mandatory_metrics),
+                ),
+                "limits": {"max_bytes": max_bytes, "max_tokens": max_tokens},
+                "limited_by": mandatory_limits,
+            },
+        )
+
+    returned_start = mandatory_start
+    returned_end = mandatory_end
+    returned_bytes = mandatory_bytes
+    returned_chars = mandatory_chars
+    before_open = True
+    after_open = True
+    max_distance = max(
+        mandatory_start - requested_start,
+        requested_end - mandatory_end,
+    )
+    for distance in range(1, max_distance + 1):
+        before_index = mandatory_start - distance
+        if before_open and before_index >= requested_start:
+            before_bytes, before_chars = line_metrics[before_index]
+            candidate_bytes = returned_bytes + before_bytes
+            candidate_chars = returned_chars + before_chars
+            if read_limit_names_from_counts(
+                byte_count=candidate_bytes,
+                char_count=candidate_chars,
+                max_bytes=max_bytes,
+                max_tokens=max_tokens,
+            ):
+                before_open = False
+            else:
+                returned_start = before_index
+                returned_bytes = candidate_bytes
+                returned_chars = candidate_chars
+
+        after_index = mandatory_end + distance
+        if after_open and after_index <= requested_end:
+            after_bytes, after_chars = line_metrics[after_index]
+            candidate_bytes = returned_bytes + after_bytes
+            candidate_chars = returned_chars + after_chars
+            if read_limit_names_from_counts(
+                byte_count=candidate_bytes,
+                char_count=candidate_chars,
+                max_bytes=max_bytes,
+                max_tokens=max_tokens,
+            ):
+                after_open = False
+            else:
+                returned_end = after_index
+                returned_bytes = candidate_bytes
+                returned_chars = candidate_chars
+    return returned_start, returned_end
+
+
 def estimate_read_tokens(text: str) -> int:
     utf8_bytes = len(text.encode("utf-8"))
-    return max(len(text), (utf8_bytes + 3) // 4)
+    return estimate_read_tokens_from_counts(
+        byte_count=utf8_bytes,
+        char_count=len(text),
+    )
+
+
+def estimate_read_tokens_from_counts(*, byte_count: int, char_count: int) -> int:
+    return max(char_count, (byte_count + 3) // 4)
+
+
+def validate_read_limits(*, max_bytes: int | None, max_tokens: int | None) -> None:
+    if max_bytes is not None and max_bytes < 1:
+        raise UniEditError("--max-bytes must be positive", code="invalid_arguments")
+    if max_tokens is not None and max_tokens < 1:
+        raise UniEditError("--max-tokens must be positive", code="invalid_arguments")
+
+
+def read_limit_names(
+    text: str,
+    *,
+    max_bytes: int | None,
+    max_tokens: int | None,
+) -> list[str]:
+    return read_limit_names_from_counts(
+        byte_count=len(text.encode("utf-8")),
+        char_count=len(text),
+        max_bytes=max_bytes,
+        max_tokens=max_tokens,
+    )
+
+
+def read_limit_names_from_counts(
+    *,
+    byte_count: int,
+    char_count: int,
+    max_bytes: int | None,
+    max_tokens: int | None,
+) -> list[str]:
+    limited_by: list[str] = []
+    if max_bytes is not None and byte_count > max_bytes:
+        limited_by.append("max_bytes")
+    estimated_tokens = estimate_read_tokens_from_counts(
+        byte_count=byte_count,
+        char_count=char_count,
+    )
+    if max_tokens is not None and estimated_tokens > max_tokens:
+        limited_by.append("max_tokens")
+    return limited_by
+
+
+def read_content_metrics(text: str, line_count: int) -> dict[str, int]:
+    return read_content_metrics_from_counts(
+        byte_count=len(text.encode("utf-8")),
+        char_count=len(text),
+        line_count=line_count,
+    )
+
+
+def read_content_metrics_from_counts(
+    *,
+    byte_count: int,
+    char_count: int,
+    line_count: int,
+) -> dict[str, int]:
+    return {
+        "bytes": byte_count,
+        "estimated_tokens": estimate_read_tokens_from_counts(
+            byte_count=byte_count,
+            char_count=char_count,
+        ),
+        "lines": line_count,
+    }
 
 
 def limit_read_text(
@@ -1576,14 +2079,9 @@ def limit_read_text(
     max_bytes: int | None,
     max_tokens: int | None,
 ) -> tuple[str, int, dict[str, object] | None]:
-    if max_bytes is not None and max_bytes < 1:
-        raise UniEditError("--max-bytes must be positive", code="invalid_arguments")
-    if max_tokens is not None and max_tokens < 1:
-        raise UniEditError("--max-tokens must be positive", code="invalid_arguments")
+    validate_read_limits(max_bytes=max_bytes, max_tokens=max_tokens)
 
-    lines = text.splitlines(keepends=True)
-    if not lines and text:
-        lines = [text]
+    lines = split_text_lines(text)
     if max_bytes is None and max_tokens is None:
         return text, len(lines), None
 

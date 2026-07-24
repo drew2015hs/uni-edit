@@ -33,7 +33,7 @@ Claude Code 与 uni-edit 各自有写前约束，目的不同，**不能互相�
 |------|--------|---------------|
 | CC `read-before-write` | 会话里未用 Read 读过、或磁盘已变，仍用 Edit/Write | `readFileState` LRU，仅在 **Edit/Write** 工具内 |
 | Edit 的 `old_string` | 替换片段是否与磁盘内容精确匹配 | Edit 工具内，在 read 检查之后 |
-| uni-edit 既有文件工作流 | 编码/BOM/换行被整文件保存破坏 | `read --agent` → `replace`/`patch`/`apply --agent` + `expect_hash`；写入内置 verify |
+| uni-edit 既有文件工作流 | 编码/BOM/换行被整文件保存破坏 | `read --lines ... --agent` / `read --find ... --agent` → `replace`/`patch`/`apply --agent` + `expect_hash`；写入内置 verify |
 | uni-edit 新文件工作流 | 为获得 revision 而先建不安全占位文件 | `create --content-file - --agent`；OS 独占判定 absent，写入内置 verify |
 
 ### Claude Code 源码要点
@@ -93,14 +93,14 @@ flowchart TB
 
     subgraph ue_path [路径 B — uni-edit CLI / MCP]
         direction TB
-        RD[read --agent
-得 revision + 文本] --> P[replace / patch / apply --agent
+        RD[read --lines / --find --agent
+得 full-file revision + exact decoded snapshot] --> P[replace / patch / apply --agent
 带 expect_hash]
         P --> V[写前预检 + 写后 verify]
         C[create --agent
 目标必须 absent] --> V
         V --> D2[(磁盘文件)]
-        Note2[检查: 既有文件 revision + anchor
+        Note2[检查: 既有文件 full-file revision + exact anchor
 新文件 exclusive absence
 写回: 保留原字节画像]
     end
@@ -553,6 +553,7 @@ flowchart TB
 | 11 | 多重匹配消歧 | **上下文优先** + `occurrence` 退路，不新增行号 |
 | 12 | 消歧文档落点 | **skill + deny 双写** |
 | 14 | unified patch | **CLI target authoritative + revision-bound + zero-fuzz**；hunk-only 是节省 token 的正式输入形式（ADR-0028） |
+| 15 | 聚焦 literal read | `read --find` 在 **exact decoded snapshot** 上查找，歧义位置有界，重复匹配必须显式 `--occurrence`（ADR-0029） |
 
 ### 受管文件判定（策略 1）
 
@@ -572,15 +573,20 @@ flowchart TB
 但 delimiter 必须显式加引号（例如 `<<'PATCH'`）；未加引号的 heredoc
 会发生 shell 展开，因此守卫拒绝。
 
+同一引号感知规则把单引号包裹的 `read --find` literal 中的 `>`、`;`、`|`
+等元字符视为数据；真实的未引号输出重定向，以及活动的命令、进程或反引号
+替换仍然 fail closed。
+
 #### 安全边界
 
 该守卫是启发式纵深防御，不是完整 shell AST、进程沙箱或针对恶意用户的安全边界。别名、函数、任意脚本/解释器、动态展开和其他间接副作用仍可能绕过分类。因此必须同时依赖最小权限、核心写前预检、乐观并发校验，以及写后/Git 基线验证。
 
 ### Anchor text 消歧
 
-- 默认扩大 `old` 锚文本（含前后行）以获得唯一匹配。
-- 仍歧义时设置 `occurrence`（1-based）。
-- 多匹配且未指定 `occurrence` 时 CLI 返回 `ambiguous_match`，拒绝写入。
+- 仅知道精确锚文本时，先运行 `read FILE --find 'LITERAL' --agent`；查找在当前 exact decoded snapshot 上进行，区分大小写、非重叠，并返回完整文件 revision。
+- 零匹配返回 `target_not_found`；唯一匹配直接成功；多匹配且未指定 occurrence 返回 `ambiguous_match`，只报告前八个位置，并用 `locations_truncated` 标记其余位置。
+- 重复匹配先扩大 literal 或读取更宽结构；仍需选择时显式传 `--occurrence N`（1-based），绝不默认选择第一项。
+- 以连字符开头的 literal 使用等号形式，例如 `--find=-literal`，避免被参数解析器当成选项。
 
 ### Unified patch 边界
 
@@ -732,9 +738,11 @@ Plugin 已在真实任务中跑通，ADR-0002 的条件已满足并由 ADR-0020
 ### Q: PreToolUse deny Edit 后，是否绕过了 CC 的 read-before-write？
 
 是，agent 改走 Bash/uni-edit 时不经过 `readFileState`。这是**刻意的**：
-受管路径不应走 Edit/Write。既有文件用聚焦 `read --agent` 返回的 revision
-作为 `expect_hash`；新文件由 `create` 在 OS 层独占确认 absence。两条路径
-都在核心中完成 candidate 预检和写后验证。
+受管路径不应走 Edit/Write。既有文件在行号已知时运行
+`read FILE --lines START-END --agent`，仅知道精确锚文本时运行
+`read FILE --find 'LITERAL' --agent`；两者都从受控解码快照返回完整文件
+revision，作为 `expect_hash`。新文件由 `create` 在 OS 层独占确认 absence。
+两条路径都在核心中完成 candidate 预检和写后验证。
 
 ### Q: 只提供 old_string 够不够？
 
