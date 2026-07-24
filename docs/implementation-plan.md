@@ -92,7 +92,7 @@ ADR-0010 pauses feature expansion until two audited stages are complete. The iss
 ADR-0020 requires S3.0 to make the existing product releasable before feature
 expansion:
 
-- [ ] S3.0.1 clean, CI-enforced Ruff and Mypy baseline (A34)
+- [x] S3.0.1 clean, CI-enforced Ruff and strict Mypy baseline (A34, ADR-0021)
 - [ ] S3.0.2 unified version, package/license hygiene, and multi-platform tag release pipeline (A33)
 - [ ] S3.0.3 current-document reconciliation and automated consistency checks (A35)
 

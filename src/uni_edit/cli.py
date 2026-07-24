@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
 import json
 from pathlib import Path
 import sys
-from typing import NoReturn
+from typing import NoReturn, TextIO, cast
 
 from .core import (
     UniEditError,
@@ -87,9 +88,10 @@ def main(argv: list[str] | None = None) -> int:
             elif args.json:
                 print_json(result)
             elif line_start is not None and line_end is not None:
-                sys.stdout.write(format_numbered_lines(result["lines"]))  # type: ignore[arg-type]
+                line_entries = cast(list[dict[str, object]], result["lines"])
+                sys.stdout.write(format_numbered_lines(line_entries))
             else:
-                sys.stdout.write(result["text"])
+                sys.stdout.write(cast(str, result["text"]))
             return 0
 
         if args.command == "replace":
@@ -471,7 +473,7 @@ def error_next_action(code: str) -> str:
 def emit_cli_error(
     error: UniEditError,
     *,
-    args,
+    args: argparse.Namespace | None,
     raw_args: list[str],
 ) -> int:
     payload = {
@@ -493,7 +495,7 @@ def print_json(
     payload: dict[str, object],
     *,
     compact: bool = False,
-    file=None,
+    file: TextIO | None = None,
 ) -> None:
     if compact:
         rendered = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
@@ -505,7 +507,7 @@ def print_json(
 def emit(
     payload: dict[str, object],
     as_json: bool,
-    renderer,
+    renderer: Callable[[dict[str, object]], str],
     *,
     as_agent: bool = False,
     agent_payload: dict[str, object] | None = None,
@@ -819,7 +821,7 @@ def render_diff_body(payload: dict[str, object]) -> list[str]:
 
 
 def render_profile(payload: dict[str, object]) -> str:
-    counts = payload["newline_counts"]
+    counts = cast(dict[str, int], payload["newline_counts"])
     return "\n".join(
         [
             f"path: {payload['path']}",
@@ -855,7 +857,7 @@ def render_path_policy(payload: dict[str, object]) -> str:
 
 
 def render_write_result(payload: dict[str, object]) -> str:
-    profile = payload["profile"]
+    profile = cast(dict[str, object], payload["profile"])
     lines = [
         f"changed: {payload['changed']}",
         f"before_sha256: {payload['before_sha256']}",
@@ -883,16 +885,20 @@ def render_verify_result(payload: dict[str, object]) -> str:
         lines.append(f"skipped_unmanaged: {payload['skipped_unmanaged']}")
         lines.append(f"baseline_count: {payload['baseline_count']}")
         lines.append(f"all_files: {payload['all_files']}")
-        for item in payload["files"]:
+        files = cast(list[dict[str, object]], payload["files"])
+        for item in files:
             label = item.get("relative_path", item.get("path", "<unknown>"))
             lines.append(f"file: {label} ok={item['ok']}")
-            for issue in item.get("issues", []):
+            issues = cast(list[object], item.get("issues", []))
+            for issue in issues:
                 lines.append(f"issue[{label}]: {issue}")
         return "\n".join(lines)
 
-    for issue in payload["issues"]:
+    issues = cast(list[object], payload["issues"])
+    for issue in issues:
         lines.append(f"issue: {issue}")
-    lines.append(f"path: {payload['profile']['path']}")
+    profile = cast(dict[str, object], payload["profile"])
+    lines.append(f"path: {profile['path']}")
     return "\n".join(lines)
 
 

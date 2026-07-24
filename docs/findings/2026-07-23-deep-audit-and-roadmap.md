@@ -56,6 +56,14 @@ Stage 1-2 exit validation on 2026-07-23:
   two pre-existing test import-order Ruff findings likewise remain Stage 3
   hygiene rather than hidden Stage 2 regressions.
 
+S3.0.1 validation on 2026-07-24:
+
+- repository-wide Ruff passes with one documented, file-scoped E402 exception
+  for the zero-install test bootstrap;
+- Mypy passes in strict mode across all production source modules;
+- the quality workflow runs Ruff, Mypy, and the full unittest discovery suite
+  on the supported Python 3.12 floor.
+
 ## Problem register
 
 Statuses are `open`, `in_progress`, `done`, or `accepted`. Priorities are P0 (trust boundary), P1 (required product quality), and P2 (follow-up).
@@ -95,7 +103,7 @@ Statuses are `open`, `in_progress`, `done`, or `accepted`. Priorities are P0 (tr
 | A31 | P2 | open | UTF-16-without-BOM detection is a narrow NUL heuristic; no confidence/explanation model exists. | Detection evidence is surfaced and fuzzed; uncertain writes require a rule. |
 | A32 | P2 | open | No file-size/token guard prevents accidental full reads of very large files. | Agent reads have configurable limits and actionable truncation metadata. |
 | A33 | P2 | open | No CI, release tags, license, clean packaging path, or unified version source. | Reproducible multi-platform release pipeline and package hygiene. |
-| A34 | P2 | open | Static checks are not clean: mypy reports source errors and ruff reports a test import issue. | CI-enforced lint/type baseline passes. |
+| A34 | P2 | done | Static checks were not clean: Mypy reported source errors and Ruff reported the intentional test bootstrap import order. | ADR-0021: repository-wide Ruff, strict Mypy, focused renderer regression, and the Python 3.12 quality CI job pass. |
 | A35 | P2 | open | Documentation contains stale decisions, including pre-stdin spec-staging terminology and contradictory backlog status. | Current docs and ADR statuses agree. |
 
 ## Stage 1 - trustworthy write boundary
@@ -232,7 +240,8 @@ capability surface.
 
 Status: in progress from 2026-07-24 under ADR-0020.
 
-- S3.0.1 closes A34 with a CI-enforced, repository-wide Ruff and Mypy baseline;
+- S3.0.1 closed A34 under ADR-0021 with a CI-enforced, repository-wide Ruff
+  and strict Mypy baseline;
 - S3.0.2 closes A33 with one authoritative version, complete package metadata,
   a license, reproducible wheel/sdist checks, and tag-driven multi-platform CI;
 - S3.0.3 closes A35 by reconciling current documentation and adding automated

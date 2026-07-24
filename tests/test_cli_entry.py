@@ -66,6 +66,46 @@ class CliEntryTests(unittest.TestCase):
             self.assertEqual(payload["trailing_newline"], "lf")
             self.assertIn("sha256", payload)
 
+    @unittest.skipUnless(shutil.which("git"), "git executable is required")
+    def test_cli_plain_renderers_handle_nested_payloads(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / ".uni-edit.toml").write_text(
+                '[defaults]\nencoding = "utf-8"\nnewline = "lf"\nmanaged = true\n',
+                encoding="utf-8",
+            )
+            path = root / "sample.txt"
+            path.write_text("before\n", encoding="utf-8")
+            self.init_git_repository(root)
+
+            inspect_result = self.run_cli("inspect", str(path), cwd=root)
+            revision = json.loads(
+                self.run_cli("read", str(path), "--agent", cwd=root).stdout
+            )["revision"]
+            write_result = self.run_cli(
+                "replace",
+                str(path),
+                "--old",
+                "before\n",
+                "--new",
+                "after\n",
+                "--expect-hash",
+                revision,
+                cwd=root,
+            )
+            verify_result = self.run_cli("verify", str(path), cwd=root)
+            changed_result = self.run_cli("verify", "--changed", cwd=root)
+
+            self.assertEqual(inspect_result.returncode, 0, inspect_result.stderr)
+            self.assertIn("newline_counts: crlf=0 lf=1 cr=0", inspect_result.stdout)
+            self.assertEqual(write_result.returncode, 0, write_result.stderr)
+            self.assertIn(f"path: {path.resolve()}", write_result.stdout)
+            self.assertIn("verified.ok: True", write_result.stdout)
+            self.assertEqual(verify_result.returncode, 0, verify_result.stderr)
+            self.assertIn(f"path: {path.resolve()}", verify_result.stdout)
+            self.assertEqual(changed_result.returncode, 0, changed_result.stderr)
+            self.assertIn("file: sample.txt ok=True", changed_result.stdout)
+
     def test_cli_read_plain_stdout(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
