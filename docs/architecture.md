@@ -140,6 +140,17 @@ revision。
 本身超限，则返回空内容并要求调用方显式提高命中的限制。未截断的 compact
 agent 输出不增加字段。
 
+A39 为有进展的线性 full/`--lines` 截断增加
+`read --continue TOKEN --agent|--json`。`uec1` token 是 canonical JSON、
+unpadded Base64URL 与无密钥 SHA-256 checksum 组成的本地无状态便利协议，
+绑定 canonical target、raw revision、剩余实际闭区间、explicit/discovered
+config 选择、effective-policy fingerprint 和原 limits。续读先严格解码并
+复算 policy，再读取稳定 raw snapshot 比较 revision，最后才按原规则解码。
+path、policy 或 bytes 漂移均 fail closed；token 可重放但不是秘密、capability
+或授权凭据。compact 输出把 token 提升为 `continuation`，详细 JSON 将其放在
+`read_limit`；`next_line` 保留兼容，末页不增加字段。零进展不签发 token，
+避免同一预算无限重放。
+
 搜索读取将 match 涉及的完整逻辑行作为 mandatory span。该 span 本身超限
 时显式返回 `read_budget_exceeded` 与 required/limit 指标；能容纳时才从
 match 向外确定性加入最多 50 行/侧的可选 context。搜索成功绝不会只返回

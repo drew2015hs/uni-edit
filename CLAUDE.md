@@ -41,9 +41,11 @@ an absent target and existing parent.
 `ok: true` means built-in verification passed; use explicit `inspect --json`
 or `verify --json` only for diagnostics and audits.
 
-If a read reports `truncated: true`, follow its `next_line` and `next_action`.
-Prefer `read --find` or focused line windows; raise a reported read limit only
-when a required complete line or matched line span must be returned.
+If a linear read reports `truncated: true` and `continuation`, run
+`uni-edit read --continue TOKEN --agent`; do not reconstruct its path, range,
+config, revision, or limits. For clipped `read --find` context or a complete
+line that cannot fit, follow `next_action` and raise a reported limit only when
+the omitted context is actually required.
 
 Do not directly edit managed text files with native write tools or editor saves.
 

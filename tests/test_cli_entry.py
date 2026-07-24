@@ -209,7 +209,12 @@ class CliEntryTests(unittest.TestCase):
             self.assertEqual(payload["total"]["lines"], 3000)
             self.assertEqual(payload["next_line"], payload["returned"]["lines"] + 1)
             self.assertTrue(payload["text"].endswith("\n"))
-            self.assertIn(f"--lines {payload['next_line']}-", payload["next_action"])
+            self.assertIn("continuation", payload)
+            self.assertEqual(
+                payload["next_action"],
+                "Continue with read --continue CONTINUATION --agent.",
+            )
+            self.assertNotIn(payload["continuation"], payload["next_action"])
 
             detailed = self.run_cli("read", str(path), "--json")
             detailed_payload = json.loads(detailed.stdout)
@@ -219,16 +224,15 @@ class CliEntryTests(unittest.TestCase):
 
             follow_up = self.run_cli(
                 "read",
-                str(path),
-                "--lines",
-                f"{payload['next_line']}-{payload['next_line']}",
+                "--continue",
+                payload["continuation"],
                 "--agent",
             )
             follow_up_payload = json.loads(follow_up.stdout)
             self.assertEqual(follow_up.returncode, 0, follow_up.stderr)
             self.assertEqual(
-                follow_up_payload["lines"],
-                [{"number": payload["next_line"], "text": "line\n"}],
+                follow_up_payload["lines"][0],
+                {"number": payload["next_line"], "text": "line\n"},
             )
             self.assertNotIn("truncated", follow_up_payload)
 
@@ -295,6 +299,137 @@ class CliEntryTests(unittest.TestCase):
             self.assertIn("newline:crlf", payload["risks"])
             self.assertNotIn("text", payload)
             self.assertEqual(result.stdout.count("\n"), 1)
+
+    def test_cli_read_continuation_is_direct_bounded_and_fail_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            path = root / "sample.txt"
+            original = b"1\n2\n3\n4\n"
+            path.write_bytes(original)
+
+            first = self.run_cli(
+                "read",
+                str(path),
+                "--lines",
+                "1-4",
+                "--max-bytes",
+                "2",
+                "--max-tokens",
+                "100",
+                "--agent",
+            )
+            self.assertEqual(first.returncode, 0, first.stderr)
+            first_payload = json.loads(first.stdout)
+            self.assertEqual(first_payload["lines"], [{"number": 1, "text": "1\n"}])
+            self.assertEqual(
+                first_payload["next_action"],
+                "Continue with read --continue CONTINUATION --agent.",
+            )
+            self.assertNotIn(
+                first_payload["continuation"],
+                first_payload["next_action"],
+            )
+
+            pages = [first_payload]
+            token = first_payload["continuation"]
+            while token is not None:
+                resumed = self.run_cli(
+                    "read",
+                    "--continue",
+                    token,
+                    "--agent",
+                    cwd=Path(temp_dir).parent,
+                )
+                self.assertEqual(resumed.returncode, 0, resumed.stderr)
+                resumed_payload = json.loads(resumed.stdout)
+                pages.append(resumed_payload)
+                token = resumed_payload.get("continuation")
+
+            self.assertEqual(
+                [entry for page in pages for entry in page["lines"]],
+                [
+                    {"number": 1, "text": "1\n"},
+                    {"number": 2, "text": "2\n"},
+                    {"number": 3, "text": "3\n"},
+                    {"number": 4, "text": "4\n"},
+                ],
+            )
+            self.assertNotIn("truncated", pages[-1])
+            self.assertEqual(path.read_bytes(), original)
+
+            detailed = self.run_cli(
+                "read",
+                str(path),
+                "--lines",
+                "1-4",
+                "--max-bytes",
+                "2",
+                "--json",
+            )
+            detailed_payload = json.loads(detailed.stdout)
+            detailed_token = detailed_payload["read_limit"]["continuation"]
+            detailed_resumed = self.run_cli(
+                "read",
+                "--continue",
+                detailed_token,
+                "--json",
+            )
+            self.assertEqual(detailed_resumed.returncode, 0, detailed_resumed.stderr)
+            self.assertEqual(
+                json.loads(detailed_resumed.stdout)["lines"],
+                [{"number": 2, "text": "2\n"}],
+            )
+
+            conflicts = (
+                (str(path), "--continue", first_payload["continuation"], "--agent"),
+                ("--continue", first_payload["continuation"], "--config", "x", "--agent"),
+                ("--continue", first_payload["continuation"], "--lines", "2", "--agent"),
+                ("--continue", first_payload["continuation"], "--find", "2", "--agent"),
+                ("--continue", first_payload["continuation"], "--context", "1", "--agent"),
+                ("--continue", first_payload["continuation"], "--occurrence", "1", "--agent"),
+                ("--continue", first_payload["continuation"], "--max-bytes", "3", "--agent"),
+                ("--continue", first_payload["continuation"], "--max-tokens", "3", "--agent"),
+            )
+            for arguments in conflicts:
+                with self.subTest(arguments=arguments):
+                    invalid = self.run_cli("read", *arguments)
+                    self.assertEqual(invalid.returncode, 1)
+                    self.assertEqual(json.loads(invalid.stderr)["error"], "invalid_arguments")
+                    self.assertEqual(path.read_bytes(), original)
+
+            plain = self.run_cli(
+                "read",
+                "--continue",
+                first_payload["continuation"],
+            )
+            self.assertEqual(plain.returncode, 1)
+            self.assertIn("requires --agent or --json", plain.stderr)
+
+            missing = self.run_cli("read", "--agent")
+            self.assertEqual(missing.returncode, 1)
+            self.assertEqual(json.loads(missing.stderr)["error"], "invalid_arguments")
+
+            malformed = self.run_cli(
+                "read",
+                "--continue",
+                "uec1.invalid.invalid",
+                "--agent",
+            )
+            self.assertEqual(malformed.returncode, 1)
+            malformed_payload = json.loads(malformed.stderr)
+            self.assertEqual(malformed_payload["error"], "invalid_continuation")
+            self.assertNotIn("uec1.invalid.invalid", malformed.stderr)
+
+            path.write_bytes(b"1\nchanged\n3\n4\n")
+            stale = self.run_cli(
+                "read",
+                "--continue",
+                first_payload["continuation"],
+                "--agent",
+            )
+            self.assertEqual(stale.returncode, 1)
+            self.assertEqual(json.loads(stale.stderr)["error"], "stale_continuation")
+            self.assertEqual(path.read_bytes(), b"1\nchanged\n3\n4\n")
 
     def test_cli_read_find_is_deterministic_compact_and_actionable(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

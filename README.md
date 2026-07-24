@@ -146,14 +146,30 @@ match whose complete logical-line span cannot fit the content budget returns
 search-read always contains the complete match span.
 
 Agent reads default to at most 64 KiB and 8192 deterministic estimated content
-tokens. Limits are applied at complete-line boundaries. A limited response adds
-`truncated`, `returned`, `total`, `limited_by`, `limits`, `next_line`, and an
-actionable `next_action`; the revision still represents the complete file.
-Continue with the reported focused `--lines` range, or deliberately override
-the defaults with positive `--max-bytes` / `--max-tokens` values. Explicit
-limits require `--agent` or `--json`, so plain output is never silently cut.
-For `--find`, truncation metadata instead reports requested/returned windows;
-the match remains mandatory and only optional context is reduced.
+tokens. Limits are applied at complete-line boundaries. A limited linear
+full/`--lines` response adds `truncated`, `returned`, `total`, `limited_by`,
+`limits`, `next_line`, `continuation`, and an actionable `next_action`; the
+revision still represents the complete file. Continue directly without
+rebuilding any state:
+
+```bash
+uni-edit read --continue TOKEN --agent
+```
+
+The shell-safe opaque token binds the canonical path, raw revision, remaining
+actual range, effective policy, explicit/discovered config mode, and original
+limits. It is stateless and replayable, but not a secret or authorization
+credential. File or effective-policy drift fails closed and requires a fresh
+ordinary read. `--continue` accepts no `FILE`, selection, config, or limit
+override and requires `--agent` or `--json`. The final page has no token.
+Zero-progress oversized-line responses also omit a token so they cannot loop;
+start a fresh focused read with deliberately higher positive limits.
+
+Explicit limits require `--agent` or `--json`, so plain output is never silently
+cut. For `--find`, truncation metadata instead reports requested/returned
+windows; the complete match remains mandatory and only optional two-sided
+context is reduced, so A39 deliberately keeps its higher-budget guidance rather
+than issuing a forward continuation token.
 
 ### `create`
 

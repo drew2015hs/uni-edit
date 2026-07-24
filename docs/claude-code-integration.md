@@ -554,6 +554,7 @@ flowchart TB
 | 12 | 消歧文档落点 | **skill + deny 双写** |
 | 14 | unified patch | **CLI target authoritative + revision-bound + zero-fuzz**；hunk-only 是节省 token 的正式输入形式（ADR-0028） |
 | 15 | 聚焦 literal read | `read --find` 在 **exact decoded snapshot** 上查找，歧义位置有界，重复匹配必须显式 `--occurrence`（ADR-0029） |
+| 16 | 截断续读 | 线性截断使用 `read --continue TOKEN --agent`；token 绑定 canonical path、raw revision、剩余实际范围、effective policy/config mode 与 limits（ADR-0030） |
 
 ### 受管文件判定（策略 1）
 
@@ -576,6 +577,11 @@ flowchart TB
 同一引号感知规则把单引号包裹的 `read --find` literal 中的 `>`、`;`、`|`
 等元字符视为数据；真实的未引号输出重定向，以及活动的命令、进程或反引号
 替换仍然 fail closed。
+
+同一只读分类允许 shell-safe 的
+`uni-edit read --continue TOKEN --agent|--json`。续读不带 FILE，也不能覆盖
+config、selection 或 limits；token/path/policy/revision 漂移由 core 在返回
+任何续页文本前 fail closed。真实重定向或替换表达式仍被守卫拒绝。
 
 #### 安全边界
 

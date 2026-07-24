@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import base64
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
+import binascii
 import difflib
 import errno
 import hashlib
@@ -54,6 +56,10 @@ DEFAULT_FIND_CONTEXT_LINES = 2
 MAX_FIND_CONTEXT_LINES = 50
 MAX_FIND_LITERAL_BYTES = 16 * 1024
 MAX_FIND_MATCH_LOCATIONS = 8
+MAX_READ_INTEGER = (1 << 63) - 1
+MAX_CONTINUATION_TOKEN_BYTES = 16 * 1024
+MAX_CONTINUATION_PAYLOAD_BYTES = 12 * 1024
+CONTINUATION_PREFIX = "uec1"
 
 
 class UniEditError(RuntimeError):
@@ -139,6 +145,18 @@ class LoadedFile:
     stat_result: os.stat_result | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class ReadContinuation:
+    path: Path
+    revision: str
+    line_start: int
+    line_end: int
+    config_path: Path | None
+    policy: str
+    max_bytes: int | None
+    max_tokens: int | None
+
+
 @dataclass(slots=True)
 class GitChangedPath:
     relative: str
@@ -182,6 +200,89 @@ def read_file(
             max_tokens=max_tokens,
         )
 
+    continuation_config = (
+        config_path.expanduser().resolve() if config_path is not None else None
+    )
+    return read_loaded_linear(
+        loaded,
+        line_start=line_start,
+        line_end=line_end,
+        max_bytes=max_bytes,
+        max_tokens=max_tokens,
+        continuation_config=continuation_config,
+    )
+
+
+def continue_read(token: str) -> dict[str, object]:
+    continuation = decode_read_continuation(token)
+    path = continuation.path
+    if path.resolve() != path:
+        raise UniEditError(
+            "continuation target no longer resolves to its bound canonical path",
+            code="continuation_path_mismatch",
+        )
+    if not path.is_file():
+        raise UniEditError(
+            "continuation target is missing or is no longer a regular file",
+            code="stale_continuation",
+        )
+
+    try:
+        config, rule = resolve_config_rule(path, continuation.config_path)
+    except UniEditError as error:
+        raise UniEditError(
+            "continuation configuration or effective policy changed",
+            code="continuation_policy_mismatch",
+        ) from error
+    current_policy = read_policy_fingerprint(
+        path,
+        config,
+        rule,
+        explicit_config=continuation.config_path,
+    )
+    if current_policy != continuation.policy:
+        raise UniEditError(
+            "continuation configuration or effective policy changed",
+            code="continuation_policy_mismatch",
+        )
+
+    try:
+        raw, stat_result = read_path_snapshot(path, initial=True)
+    except UniEditError as error:
+        if error.code == "file_not_found":
+            raise UniEditError(
+                "continuation target is missing or is no longer a regular file",
+                code="stale_continuation",
+            ) from error
+        raise
+    if sha256_hex(raw) != continuation.revision:
+        raise UniEditError(
+            "continuation target bytes changed after the prior read",
+            code="stale_continuation",
+        )
+
+    loaded = load_raw_file(path, raw, config, rule, stat_result=stat_result)
+    return read_loaded_linear(
+        loaded,
+        line_start=continuation.line_start,
+        line_end=continuation.line_end,
+        max_bytes=continuation.max_bytes,
+        max_tokens=continuation.max_tokens,
+        continuation_config=continuation.config_path,
+        continuing=True,
+    )
+
+
+def read_loaded_linear(
+    loaded: LoadedFile,
+    *,
+    line_start: int | None,
+    line_end: int | None,
+    max_bytes: int | None,
+    max_tokens: int | None,
+    continuation_config: Path | None,
+    continuing: bool = False,
+) -> dict[str, object]:
     text = loaded.text
     data = loaded.profile.to_dict()
     selected_text = text
@@ -211,9 +312,307 @@ def read_file(
     if line_entries is not None:
         data["lines"] = line_entries[:returned_lines]
     if read_limit is not None:
+        if continuing and returned_lines == 0:
+            raise UniEditError(
+                "the next complete line exceeds the continuation read budget",
+                code="read_budget_exceeded",
+                details={
+                    "revision": loaded.profile.sha256,
+                    "next_line": read_limit["next_line"],
+                    "limits": read_limit["limits"],
+                    "required": first_line_metrics(selected_text),
+                },
+            )
         data["truncated"] = True
+        if returned_lines > 0:
+            total = read_limit["total"]
+            if not isinstance(total, dict):
+                raise AssertionError("read limit total must be an object")
+            total_lines = total["lines"]
+            next_line = read_limit["next_line"]
+            if not isinstance(total_lines, int) or not isinstance(next_line, int):
+                raise AssertionError("read limit line counts must be integers")
+            actual_end = first_selected_line + total_lines - 1
+            if next_line <= actual_end:
+                read_limit["continuation"] = encode_read_continuation(
+                    ReadContinuation(
+                        path=loaded.path,
+                        revision=loaded.profile.sha256,
+                        line_start=next_line,
+                        line_end=actual_end,
+                        config_path=continuation_config,
+                        policy=read_policy_fingerprint(
+                            loaded.path,
+                            loaded.config,
+                            loaded.rule,
+                            explicit_config=continuation_config,
+                        ),
+                        max_bytes=max_bytes,
+                        max_tokens=max_tokens,
+                    )
+                )
         data["read_limit"] = read_limit
     return data
+
+
+def first_line_metrics(text: str) -> dict[str, int]:
+    lines = split_text_lines(text)
+    first_line = lines[0] if lines else ""
+    return read_content_metrics(first_line, 1 if lines else 0)
+
+
+def read_policy_fingerprint(
+    path: Path,
+    config: Config,
+    rule: Rule,
+    *,
+    explicit_config: Path | None,
+) -> str:
+    resolved_root = config.root_dir.resolve()
+    if explicit_config is not None:
+        mode = "explicit"
+    elif config.config_path is not None:
+        mode = "discovered"
+    else:
+        mode = "none"
+    relative_path: str | None = None
+    if config.config_path is not None:
+        relative_path = path.relative_to(resolved_root).as_posix()
+    evidence: dict[str, object] = {
+        "evidence_version": 1,
+        "target": str(path),
+        "config_mode": mode,
+        "config_path": (
+            str(config.config_path.resolve()) if config.config_path is not None else None
+        ),
+        "root": str(resolved_root),
+        "relative_path": relative_path,
+        "rule": {
+            "glob": rule.glob,
+            "encoding": rule.encoding,
+            "newline": rule.newline,
+            "managed": rule.managed,
+        },
+    }
+    return sha256_hex(canonical_json_bytes(evidence))
+
+
+def encode_read_continuation(continuation: ReadContinuation) -> str:
+    payload: dict[str, object] = {
+        "config": (
+            str(continuation.config_path)
+            if continuation.config_path is not None
+            else None
+        ),
+        "limits": {
+            "max_bytes": continuation.max_bytes,
+            "max_tokens": continuation.max_tokens,
+        },
+        "path": str(continuation.path),
+        "policy": continuation.policy,
+        "range": [continuation.line_start, continuation.line_end],
+        "revision": continuation.revision,
+    }
+    payload_bytes = canonical_json_bytes(payload)
+    if len(payload_bytes) > MAX_CONTINUATION_PAYLOAD_BYTES:
+        raise UniEditError(
+            "generated continuation payload exceeds the supported size",
+            code="continuation_too_large",
+        )
+    checksum = hashlib.sha256(payload_bytes).digest()
+    token = (
+        f"{CONTINUATION_PREFIX}.{base64url_encode(payload_bytes)}."
+        f"{base64url_encode(checksum)}"
+    )
+    if len(token.encode("ascii")) > MAX_CONTINUATION_TOKEN_BYTES:
+        raise UniEditError(
+            "generated continuation token exceeds the supported size",
+            code="continuation_too_large",
+        )
+    return token
+
+
+def decode_read_continuation(token: str) -> ReadContinuation:
+    if len(token) > MAX_CONTINUATION_TOKEN_BYTES:
+        raise UniEditError(
+            "continuation token exceeds the supported size",
+            code="continuation_too_large",
+        )
+    try:
+        token_bytes = token.encode("ascii")
+    except UnicodeEncodeError as error:
+        raise invalid_continuation() from error
+    if len(token_bytes) > MAX_CONTINUATION_TOKEN_BYTES:
+        raise UniEditError(
+            "continuation token exceeds the supported size",
+            code="continuation_too_large",
+        )
+    parts = token.split(".")
+    if len(parts) != 3:
+        raise invalid_continuation()
+    prefix, payload_text, checksum_text = parts
+    if prefix != CONTINUATION_PREFIX:
+        if prefix.startswith("uec"):
+            raise UniEditError(
+                "continuation token version is not supported",
+                code="unsupported_continuation_version",
+            )
+        raise invalid_continuation()
+    payload_bytes = base64url_decode(payload_text)
+    if len(payload_bytes) > MAX_CONTINUATION_PAYLOAD_BYTES:
+        raise UniEditError(
+            "continuation payload exceeds the supported size",
+            code="continuation_too_large",
+        )
+    checksum = base64url_decode(checksum_text)
+    if len(checksum) != hashlib.sha256().digest_size:
+        raise invalid_continuation()
+    if hashlib.sha256(payload_bytes).digest() != checksum:
+        raise invalid_continuation()
+
+    try:
+        payload_value = payload_bytes.decode("utf-8")
+        parsed: object = json.loads(
+            payload_value,
+            object_pairs_hook=strict_json_object,
+            parse_constant=reject_json_constant,
+        )
+        canonical_payload = canonical_json_bytes(parsed)
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError, RecursionError) as error:
+        raise invalid_continuation() from error
+    if canonical_payload != payload_bytes:
+        raise invalid_continuation()
+    if not isinstance(parsed, dict):
+        raise invalid_continuation()
+    if set(parsed) != {"config", "limits", "path", "policy", "range", "revision"}:
+        raise invalid_continuation()
+
+    path_text = parsed["path"]
+    config_text = parsed["config"]
+    revision = parsed["revision"]
+    policy = parsed["policy"]
+    line_range = parsed["range"]
+    limits = parsed["limits"]
+    if not isinstance(path_text, str) or not valid_token_path_text(path_text):
+        raise invalid_continuation()
+    if config_text is not None and (
+        not isinstance(config_text, str) or not valid_token_path_text(config_text)
+    ):
+        raise invalid_continuation()
+    if not isinstance(revision, str) or not valid_digest(revision):
+        raise invalid_continuation()
+    if not isinstance(policy, str) or not valid_digest(policy):
+        raise invalid_continuation()
+    if not isinstance(line_range, list) or len(line_range) != 2:
+        raise invalid_continuation()
+    line_start = validated_token_integer(line_range[0])
+    line_end = validated_token_integer(line_range[1])
+    if line_end < line_start:
+        raise invalid_continuation()
+    if not isinstance(limits, dict) or set(limits) != {"max_bytes", "max_tokens"}:
+        raise invalid_continuation()
+    max_bytes = validated_optional_token_integer(limits["max_bytes"])
+    max_tokens = validated_optional_token_integer(limits["max_tokens"])
+    if max_bytes is None and max_tokens is None:
+        raise invalid_continuation()
+    return ReadContinuation(
+        path=Path(path_text),
+        revision=revision,
+        line_start=line_start,
+        line_end=line_end,
+        config_path=Path(config_text) if config_text is not None else None,
+        policy=policy,
+        max_bytes=max_bytes,
+        max_tokens=max_tokens,
+    )
+
+
+def canonical_json_bytes(value: object) -> bytes:
+    return json.dumps(
+        value,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    ).encode("utf-8")
+
+
+def base64url_encode(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def base64url_decode(value: str) -> bytes:
+    if not value or "=" in value:
+        raise invalid_continuation()
+    try:
+        raw = base64.b64decode(
+            value + ("=" * (-len(value) % 4)),
+            altchars=b"-_",
+            validate=True,
+        )
+    except (ValueError, binascii.Error) as error:
+        raise invalid_continuation() from error
+    if base64url_encode(raw) != value:
+        raise invalid_continuation()
+    return raw
+
+
+def strict_json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate continuation JSON key")
+        result[key] = value
+    return result
+
+
+def reject_json_constant(_value: str) -> object:
+    raise ValueError("non-finite continuation JSON number")
+
+
+def valid_token_path_text(value: str) -> bool:
+    if not value or "\x00" in value:
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    if os.name != "nt" and value.startswith("//"):
+        return False
+    path = Path(value)
+    return (
+        path.is_absolute()
+        and str(path) == value
+        and "." not in path.parts
+        and ".." not in path.parts
+    )
+
+
+def valid_digest(value: str) -> bool:
+    return len(value) == 64 and all(
+        character in "0123456789abcdef" for character in value
+    )
+
+
+def validated_token_integer(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise invalid_continuation()
+    if value < 1 or value > MAX_READ_INTEGER:
+        raise invalid_continuation()
+    return value
+
+
+def validated_optional_token_integer(value: object) -> int | None:
+    if value is None:
+        return None
+    return validated_token_integer(value)
+
+
+def invalid_continuation() -> UniEditError:
+    return UniEditError(
+        "continuation token is malformed or non-canonical",
+        code="invalid_continuation",
+    )
 
 
 def create_file(
@@ -2009,10 +2408,20 @@ def estimate_read_tokens_from_counts(*, byte_count: int, char_count: int) -> int
 
 
 def validate_read_limits(*, max_bytes: int | None, max_tokens: int | None) -> None:
-    if max_bytes is not None and max_bytes < 1:
-        raise UniEditError("--max-bytes must be positive", code="invalid_arguments")
-    if max_tokens is not None and max_tokens < 1:
-        raise UniEditError("--max-tokens must be positive", code="invalid_arguments")
+    if max_bytes is not None and (
+        max_bytes < 1 or max_bytes > MAX_READ_INTEGER
+    ):
+        raise UniEditError(
+            f"--max-bytes must be a positive integer no greater than {MAX_READ_INTEGER}",
+            code="invalid_arguments",
+        )
+    if max_tokens is not None and (
+        max_tokens < 1 or max_tokens > MAX_READ_INTEGER
+    ):
+        raise UniEditError(
+            f"--max-tokens must be a positive integer no greater than {MAX_READ_INTEGER}",
+            code="invalid_arguments",
+        )
 
 
 def read_limit_names(

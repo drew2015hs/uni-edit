@@ -16,6 +16,7 @@ from .core import (
     UniEditError,
     apply_spec,
     apply_spec_text,
+    continue_read,
     create_file,
     format_numbered_lines,
     inspect_file,
@@ -82,6 +83,40 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.command == "read":
+            if args.continuation is not None:
+                if any(
+                    value is not None
+                    for value in (
+                        args.file,
+                        args.config,
+                        args.lines,
+                        args.find,
+                        args.context,
+                        args.occurrence,
+                        args.max_bytes,
+                        args.max_tokens,
+                    )
+                ):
+                    raise UniEditError(
+                        "--continue cannot be combined with FILE, selection, config, or limit arguments",
+                        code="invalid_arguments",
+                    )
+                if not (args.agent or args.json):
+                    raise UniEditError(
+                        "--continue requires --agent or --json",
+                        code="invalid_arguments",
+                    )
+                result = continue_read(args.continuation)
+                if args.agent:
+                    print_json(agent_read_result(result), compact=True)
+                else:
+                    print_json(result)
+                return 0
+            if args.file is None:
+                raise UniEditError(
+                    "read requires FILE or --continue TOKEN",
+                    code="invalid_arguments",
+                )
             line_start = line_end = None
             if args.lines:
                 line_start, line_end = parse_line_range(args.lines)
@@ -361,7 +396,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_output_arguments(inspect_parser)
 
     read_parser = subparsers.add_parser("read", help="Read a file as UTF-8 text")
-    read_parser.add_argument("file")
+    read_parser.add_argument("file", nargs="?")
     read_parser.add_argument("--config")
     read_selection = read_parser.add_mutually_exclusive_group()
     read_selection.add_argument("--lines", help="1-based line range, e.g. 10-20 or 10")
@@ -372,6 +407,12 @@ def build_parser() -> argparse.ArgumentParser:
             "Find exact case-sensitive literal text and return its complete line context; "
             "use --find=-literal when the value starts with '-'"
         ),
+    )
+    read_selection.add_argument(
+        "--continue",
+        dest="continuation",
+        metavar="TOKEN",
+        help="Continue a prior truncated linear read without repeating its state",
     )
     read_parser.add_argument(
         "--context",
@@ -667,7 +708,12 @@ def add_output_arguments(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def error_next_action(code: str, *, find_read: bool = False) -> str:
+def error_next_action(
+    code: str,
+    *,
+    find_read: bool = False,
+    continuation_read: bool = False,
+) -> str:
     if code in {"hash_required", "hash_mismatch", "concurrent_modification"}:
         return "Re-read the target with read --agent, then retry with its new revision."
     if find_read and code in {"ambiguous_match", "occurrence_out_of_range"}:
@@ -682,10 +728,27 @@ def error_next_action(code: str, *, find_read: bool = False) -> str:
         "target_not_found",
     }:
         return "Read a wider focused range with --agent, make the anchor unique, and retry."
+    if continuation_read and code == "read_budget_exceeded":
+        return (
+            "Start a fresh ordinary read for the reported line with deliberately "
+            "higher structured-output limits."
+        )
     if code == "read_budget_exceeded":
         return (
             "Re-run read --find with deliberately higher reported --max-bytes or "
             "--max-tokens so the complete matched line span fits."
+        )
+    if code in {
+        "continuation_too_large",
+        "invalid_continuation",
+        "unsupported_continuation_version",
+        "continuation_path_mismatch",
+        "continuation_policy_mismatch",
+        "stale_continuation",
+    }:
+        return (
+            "Start a fresh bounded read --agent for the target and continue from "
+            "its new revision and token."
         )
     if code in {"invalid_arguments", "invalid_edit", "invalid_spec", "unsupported_edit"}:
         return "Check the command or spec with uni-edit <command> --help, then retry."
@@ -747,6 +810,10 @@ def emit_cli_error(
             find_read=(
                 getattr(args, "command", None) == "read"
                 and getattr(args, "find", None) is not None
+            ),
+            continuation_read=(
+                getattr(args, "command", None) == "read"
+                and getattr(args, "continuation", None) is not None
             ),
         ),
     }
@@ -848,6 +915,9 @@ def agent_read_result(payload: dict[str, object]) -> dict[str, object]:
             )
             return result
         result["next_line"] = read_limit["next_line"]
+        continuation = read_limit.get("continuation")
+        if continuation is not None:
+            result["continuation"] = continuation
         returned = cast(dict[str, object], read_limit["returned"])
         total = cast(dict[str, object], read_limit["total"])
         limited_by = cast(list[str], read_limit["limited_by"])
@@ -862,6 +932,10 @@ def agent_read_result(payload: dict[str, object]) -> dict[str, object]:
                 f"Line {next_line} alone exceeds the read budget; re-run "
                 f"--lines {next_line}-{next_line} --agent with a deliberately "
                 f"higher {limit_flags}."
+            )
+        elif continuation is not None:
+            result["next_action"] = (
+                "Continue with read --continue CONTINUATION --agent."
             )
         else:
             last_line = next_line + total_lines - returned_lines - 1

@@ -23,11 +23,14 @@ Choose the narrowest path that gives a unique anchor and enough context.
 
 Escalate to full `read FILE --agent` when a repeated `read --find` result needs wider structural disambiguation, the edit depends on wider structure, focused output reports a material risk, a prior edit shifted line numbers, or the task is a broad refactor. Do not full-read a large file only to fetch a revision.
 
-Agent reads are bounded. When `truncated` is true, preserve the returned
-`revision` and follow `next_line` / `next_action`. Prefer `read --find` or
-focused line windows. Raise `--max-bytes` or `--max-tokens` only when the
-reported complete line or mandatory match span cannot fit; never assemble a
-replace anchor from partial output.
+Agent reads are bounded. When a linear full/`--lines` response has
+`truncated: true` and `continuation`, run
+`uni-edit read --continue TOKEN --agent`; the opaque token already binds its
+path, raw revision, remaining range, policy evidence, and limits. Do not add a
+file, config, selection, or limit override. A final page has no token. For
+clipped `read --find` optional context or a complete line that cannot fit,
+follow `next_action` and raise `--max-bytes` or `--max-tokens` only when the
+omitted material is required. Never assemble an anchor from partial output.
 
 ## CLI command
 
@@ -232,10 +235,19 @@ Do **not** pipe `uni-edit` into `python3` to slice lines or extract `sha256`.
 | `--json` | Full profile plus both `text` and `lines[]` | Detailed diagnostics/backward compatibility |
 | Plain stdout | `N:content` like `rg -n` | Human scanning only |
 
-When a structured read is limited, it also returns `truncated`, `returned`,
-`total`, `limited_by`, `limits`, `next_line`, and `next_action`. Content stops
-before the first line that would exceed the budget, so every returned
-`lines[n].text` remains a complete anchor candidate.
+When a structured linear read is limited after making progress, it also returns
+`truncated`, `returned`, `total`, `limited_by`, `limits`, `next_line`,
+`continuation`, and `next_action`. Continue with:
+
+```bash
+uni-edit read --continue TOKEN --agent
+```
+
+The token is shell-safe, versioned, stale-safe, and intentionally opaque. It is
+not an authorization secret. Content stops before the first line that would
+exceed the budget, so every returned `lines[n].text` remains a complete anchor
+candidate. No-progress and clipped search-context results omit the token and
+explain when to start a fresh higher-budget read.
 
 Example plain stdout:
 

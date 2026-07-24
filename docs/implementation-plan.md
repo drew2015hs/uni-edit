@@ -108,7 +108,7 @@ expansion:
 - [x] S3.0.2 unified version, package/license hygiene, and multi-platform tag release pipeline (A33, ADR-0022)
 - [x] S3.0.3 current-document reconciliation and automated consistency checks (A35, ADR-0023)
 
-S3.0、S3.1、S3.3.1、S3.3.2 与 S3.3.3 已完成。ADR-0026 批准基于实际使用摩擦推进 S3.3-S3.4；
+S3.0、S3.1 与 S3.3.1-S3.3.4 已完成。ADR-0026 批准基于实际使用摩擦推进 S3.3-S3.4；
 S3.2/A30 继续等待真实消费者编码需求，不构成阶段阻塞：
 
 - [x] S3.1 bounded agent reads and explicit encoding-detection evidence (A31-A32)
@@ -128,7 +128,12 @@ S3.2/A30 继续等待真实消费者编码需求，不构成阶段阻塞：
     argument boundaries, raw-byte UTF-8/GBK/UTF-16 revision, CRLF/LF/CR line
     coordinates, byte/token mandatory-span budgets, compact two-call patch flow,
     and quote-aware read-only hook classification.
-- [ ] S3.3.4 revision- and policy-bound read continuation (A39)
+- [x] S3.3.4 revision- and policy-bound read continuation (A39, ADR-0030)
+  - Acceptance covers deterministic multi-page advancement, original range and
+    limit preservation, canonical/shell-safe bounded tokens, config discovery
+    and effective-policy drift, stale raw bytes, strict malformed/version/
+    checksum/schema rejection, zero-progress loop prevention, compact/detailed
+    CLI mutual exclusions, read-only hook classification, and failure-without-write.
 - [ ] S3.3.5 final compact-envelope output budgets (A40)
 - [ ] S3.4.1 all-preflight batch apply with conditional rollback (A41)
 - [ ] S3.4.2 compact shared bootstrap and adapter-specific doctor checks (A42)

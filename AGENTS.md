@@ -11,9 +11,12 @@ Use two calls for a normal existing-file edit:
    - use `./uni-edit read FILE --find 'LITERAL' --agent` when only exact anchor
      text is known; repeated matches require `--occurrence N`;
    - use full `./uni-edit read FILE --agent` only when file-level context is required.
-   - if a response has `truncated: true`, follow `next_line` / `next_action`;
-     narrow with `read --find` or focused windows, and raise a reported limit
-     only when the required complete line or match span cannot fit.
+   - if a linear response has `truncated: true` and `continuation`, run
+     `./uni-edit read --continue TOKEN --agent`; do not rebuild its path, range,
+     config, revision, or limits;
+   - for clipped `read --find` context or a complete line that cannot fit,
+     follow `next_action` and raise a reported limit only when that context is
+     actually required.
 2. Run `replace`, `patch`, or `apply` with `--expect-hash` / `expect_hash` set
    to the `revision` from that read and add `--agent`. Use `patch FILE -` for a
    known-position multi-line edit without temporary fragments or JSON escaping.

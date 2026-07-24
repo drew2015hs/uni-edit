@@ -516,6 +516,7 @@ class HookTests(unittest.TestCase):
         cases = [
             ("uni-edit read file.txt --json", 0),
             ("uni-edit read file.txt --find anchor --agent", 0),
+            ("uni-edit read --continue uec1.abc_def-123.xyz --agent", 0),
             ("uni-edit read file.txt --find 'a > b; c | d < e $()' --agent", 0),
             ("uni-edit read file.txt --find '>' --agent", 0),
             ('uni-edit read file.txt --find "a > b" --agent', 0),
@@ -529,6 +530,8 @@ class HookTests(unittest.TestCase):
             ("uni-edit read file.txt --json\ngit status", 1),
             ("uni-edit read file.txt --json > file.txt", 1),
             ("uni-edit read file.txt --find anchor --agent > output.json", 1),
+            ("uni-edit read --continue uec1.abc.xyz --agent > output.json", 1),
+            ('uni-edit read --continue "$(cp source.txt file.txt)" --agent', 1),
             ('uni-edit read file.txt --find "$(cp source.txt file.txt)" --agent', 1),
             ('uni-edit read "$(cp source.txt file.txt)" --json', 1),
             ("uni-edit read 'name;with|operators.txt' --json", 0),

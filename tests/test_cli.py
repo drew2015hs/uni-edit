@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import errno
+import base64
 import hashlib
 import json
 import os
@@ -22,6 +23,7 @@ from uni_edit.core import (
     UniEditError,
     apply_spec,
     apply_spec_text,
+    continue_read,
     create_file,
     detect_encoding,
     inspect_file,
@@ -2488,6 +2490,198 @@ class UniEditTests(unittest.TestCase):
 
             self.assertEqual(context.exception.code, "concurrent_modification")
             self.assertEqual(target.read_bytes(), b"concurrent\n")
+
+    def test_read_continuation_advances_deterministically_and_stops_at_range_end(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "sample.txt"
+            path.write_text("1\n2\n3\n4\n", encoding="utf-8")
+
+            first = read_file(path, max_bytes=2, max_tokens=None)
+            repeated = read_file(path, max_bytes=2, max_tokens=None)
+            first_limit = first["read_limit"]
+            self.assertEqual(first["text"], "1\n")
+            self.assertEqual(first_limit["limits"], {"max_bytes": 2, "max_tokens": None})
+            self.assertEqual(
+                first_limit["continuation"],
+                repeated["read_limit"]["continuation"],
+            )
+            token = str(first_limit["continuation"])
+            self.assertRegex(token, r"^uec1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$")
+
+            second = continue_read(token)
+            third = continue_read(str(second["read_limit"]["continuation"]))
+            final = continue_read(str(third["read_limit"]["continuation"]))
+
+            self.assertEqual(second["lines"], [{"number": 2, "text": "2\n"}])
+            self.assertEqual(third["lines"], [{"number": 3, "text": "3\n"}])
+            self.assertEqual(final["lines"], [{"number": 4, "text": "4\n"}])
+            self.assertEqual(
+                {first["sha256"], second["sha256"], third["sha256"], final["sha256"]},
+                {first["sha256"]},
+            )
+            self.assertNotIn("truncated", final)
+            self.assertNotIn("read_limit", final)
+
+            focused = read_file(
+                path,
+                line_start=2,
+                line_end=3,
+                max_bytes=2,
+                max_tokens=100,
+            )
+            focused_final = continue_read(
+                str(focused["read_limit"]["continuation"])
+            )
+            self.assertEqual(
+                focused_final["lines"],
+                [{"number": 3, "text": "3\n"}],
+            )
+            self.assertNotIn("read_limit", focused_final)
+
+    def test_read_continuation_fails_closed_on_stale_bytes_and_policy_drift(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            config = root / ".uni-edit.toml"
+            config.write_text(
+                '[defaults]\nencoding = "utf-8"\nnewline = "preserve"\nmanaged = true\n',
+                encoding="utf-8",
+            )
+            path = root / "sample.txt"
+            original = b"1\n2\n3\n"
+            path.write_bytes(original)
+            first = read_file(path, max_bytes=2, max_tokens=100)
+            token = str(first["read_limit"]["continuation"])
+
+            config.write_text(
+                '[defaults]\nencoding = "utf-8"\nnewline = "require-lf"\nmanaged = true\n',
+                encoding="utf-8",
+            )
+            with self.assertRaises(UniEditError) as policy:
+                continue_read(token)
+            self.assertEqual(policy.exception.code, "continuation_policy_mismatch")
+            self.assertEqual(path.read_bytes(), original)
+
+            config.write_text(
+                '# semantically unchanged\n'
+                '[defaults]\nencoding = "utf-8"\nnewline = "preserve"\nmanaged = true\n',
+                encoding="utf-8",
+            )
+            resumed = continue_read(token)
+            self.assertEqual(resumed["lines"], [{"number": 2, "text": "2\n"}])
+
+            path.write_bytes(b"1\nchanged\n3\n")
+            with self.assertRaises(UniEditError) as stale:
+                continue_read(token)
+            self.assertEqual(stale.exception.code, "stale_continuation")
+            self.assertEqual(path.read_bytes(), b"1\nchanged\n3\n")
+
+    def test_read_continuation_rejects_malformed_tokens_and_avoids_no_progress_tokens(
+        self,
+    ) -> None:
+        def encode_token(payload_bytes: bytes, prefix: str = "uec1") -> str:
+            payload = base64.urlsafe_b64encode(payload_bytes).rstrip(b"=").decode()
+            checksum = (
+                base64.urlsafe_b64encode(hashlib.sha256(payload_bytes).digest())
+                .rstrip(b"=")
+                .decode()
+            )
+            return f"{prefix}.{payload}.{checksum}"
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "sample.txt"
+            path.write_text("oversized\nnext\n", encoding="utf-8")
+            zero_progress = read_file(path, max_bytes=3, max_tokens=100)
+            self.assertEqual(zero_progress["read_limit"]["returned"]["lines"], 0)
+            self.assertNotIn("continuation", zero_progress["read_limit"])
+
+            exact = read_file(path, line_start=2, line_end=2, max_bytes=5, max_tokens=100)
+            self.assertNotIn("read_limit", exact)
+
+            clipped = read_file(
+                path,
+                find_literal="next",
+                context_lines=1,
+                max_bytes=5,
+                max_tokens=100,
+            )
+            self.assertTrue(clipped["truncated"])
+            self.assertNotIn("continuation", clipped["read_limit"])
+
+            source = Path(temp_dir) / "short.txt"
+            source.write_text("1\n2\n", encoding="utf-8")
+            valid = str(
+                read_file(source, max_bytes=2, max_tokens=100)["read_limit"][
+                    "continuation"
+                ]
+            )
+            prefix, payload_text, _checksum = valid.split(".")
+            payload_bytes = base64.urlsafe_b64decode(
+                payload_text + ("=" * (-len(payload_text) % 4))
+            )
+            payload = json.loads(payload_bytes)
+            bad_range = dict(payload)
+            bad_range["range"] = [True, 2]
+            bad_range_bytes = json.dumps(
+                bad_range,
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode()
+            noncanonical_target = dict(payload)
+            noncanonical_target["path"] = (
+                f"{source.parent}/nested/../short.txt"
+            )
+            noncanonical_target_bytes = json.dumps(
+                noncanonical_target,
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode()
+            noncanonical_config = dict(payload)
+            noncanonical_config["config"] = (
+                f"{source.parent}/nested/../.uni-edit.toml"
+            )
+            noncanonical_config_bytes = json.dumps(
+                noncanonical_config,
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode()
+            duplicate_bytes = payload_bytes[:-1] + (
+                f',"path":{json.dumps(payload["path"])}}}'
+            ).encode()
+            pretty_bytes = json.dumps(payload, indent=2).encode()
+            malformed = (
+                "",
+                "not-a-token",
+                valid[:-1] + ("A" if valid[-1] != "A" else "B"),
+                encode_token(payload_bytes, prefix="uec2"),
+                encode_token(bad_range_bytes),
+                encode_token(noncanonical_target_bytes),
+                encode_token(noncanonical_config_bytes),
+                encode_token(duplicate_bytes),
+                encode_token(pretty_bytes),
+                "令牌",
+            )
+            for token in malformed:
+                with self.subTest(token=token[:20]):
+                    with self.assertRaises(UniEditError) as context:
+                        continue_read(token)
+                    self.assertIn(
+                        context.exception.code,
+                        {"invalid_continuation", "unsupported_continuation_version"},
+                    )
+            with self.assertRaises(UniEditError) as oversized:
+                continue_read("a" * (16 * 1024 + 1))
+            self.assertEqual(oversized.exception.code, "continuation_too_large")
+
+            with self.assertRaises(UniEditError) as huge_limit:
+                read_file(source, max_bytes=1 << 63)
+            self.assertEqual(huge_limit.exception.code, "invalid_arguments")
 
 
 if __name__ == "__main__":
