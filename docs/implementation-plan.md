@@ -87,4 +87,19 @@ ADR-0010 pauses feature expansion until two audited stages are complete. The iss
 - [x] S2.3 `init --scan`, `doctor`, `config check`, and `explain`
 - [x] S2.4 UTF-8 semantic diff/preview and explicit-risk default scope
 
+### Stage 3: productization and bounded expansion
+
+ADR-0020 requires S3.0 to make the existing product releasable before feature
+expansion:
+
+- [ ] S3.0.1 clean, CI-enforced Ruff and Mypy baseline (A34)
+- [ ] S3.0.2 unified version, package/license hygiene, and multi-platform tag release pipeline (A33)
+- [ ] S3.0.3 current-document reconciliation and automated consistency checks (A35)
+
+After S3.0, Stage 3 expansion remains demand-driven:
+
+- [ ] S3.1 bounded agent reads and explicit encoding-detection evidence (A31-A32)
+- [ ] S3.2 additional encodings with consumer fixtures (A30)
+- [ ] MCP/daemon, audit log, cross-file transactions, additional adapters, and AST-aware operations
+
 Each checked item requires focused tests, relevant full regression, an ADR or ADR amendment, documentation/status updates, and a dedicated commit.

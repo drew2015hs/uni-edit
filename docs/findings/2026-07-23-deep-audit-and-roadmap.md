@@ -1,4 +1,4 @@
-# Deep audit and two-stage hardening roadmap (2026-07-23)
+# Deep audit and staged product roadmap (2026-07-23)
 
 ## Executive decision
 
@@ -6,9 +6,11 @@
 
 The byte-first core, UTF-8 text view, content anchors, and `expect_hash` are
 worth keeping. The audited Stage 1 and Stage 2 hardening work is complete under
-ADR-0011 through ADR-0019. The tool is suitable for explicit-scope repository
-use, but its shell hooks remain defense-in-depth guardrails rather than a
-production security sandbox.
+ADR-0011 through ADR-0019. S3.0 now establishes the static-analysis,
+packaging/release, and documentation-consistency baseline under ADR-0020 before
+capability expansion. The tool is suitable for explicit-scope repository use,
+but its shell hooks remain defense-in-depth guardrails rather than a production
+security sandbox.
 
 Release decision:
 
@@ -16,7 +18,7 @@ Release decision:
 - broad installation across ordinary UTF-8 repositories: **go with the Stage 2
   narrow default; wide all-text scope remains opt-in**;
 - claim that hooks are an unbypassable sandbox: **no-go**;
-- MCP, more encodings, AST-aware edits, and additional adapters: **deferred until both stages pass**.
+- MCP, more encodings, AST-aware edits, and additional adapters: **deferred until S3.0 passes**.
 
 ## Audit method and baseline
 
@@ -44,7 +46,7 @@ S2.2 measurement on the same development tree:
 - each Pre/PostToolUse entry script invokes one Python decision process, with bundled core calls in-process;
 - the focused hook/CLI regression suite passes 48 tests.
 
-Two-stage exit validation on 2026-07-23:
+Stage 1-2 exit validation on 2026-07-23:
 
 - 105 unittest cases discovered: 102 passed and 3 environment-dependent cases
   skipped by default;
@@ -220,18 +222,47 @@ requires an explicit `migrate-*` policy and can be previewed before bytes change
 - init/doctor/config-check/explain and preview/diff have CLI tests;
 - guidance and templates describe narrow vs wide policy accurately.
 
-## Deferred Stage 3
+## Stage 3 - productization and bounded expansion
 
-Only after Stage 1 and Stage 2:
+Stage 1 and Stage 2 have passed their exit criteria. Stage 3 starts by making
+the existing product releasable and maintainable before increasing its
+capability surface.
 
-- MCP or persistent daemon;
-- additional encodings;
+### S3.0 Productization baseline
+
+Status: in progress from 2026-07-24 under ADR-0020.
+
+- S3.0.1 closes A34 with a CI-enforced, repository-wide Ruff and Mypy baseline;
+- S3.0.2 closes A33 with one authoritative version, complete package metadata,
+  a license, reproducible wheel/sdist checks, and tag-driven multi-platform CI;
+- S3.0.3 closes A35 by reconciling current documentation and adding automated
+  decision/status consistency checks.
+
+S3.0 exit criteria:
+
+- A33-A35 are `done`;
+- unit tests, Ruff, and Mypy pass from documented commands;
+- wheel and sdist contents install and expose the same version as all adapter
+  manifests;
+- Linux, macOS, and Windows CI exercise the supported Python floor;
+- release publication requires an explicit matching version tag;
+- current documentation has one active backlog and clearly labels historical
+  or superseded decisions.
+
+### Deferred Stage 3 expansion
+
+Only after S3.0:
+
+- S3.1 read-size/token limits and encoding-detection evidence (A31-A32);
+- S3.2 additional encodings backed by validated consumer demand (A30);
+- MCP or a persistent daemon;
 - enterprise audit/event log;
 - cross-file transactions;
 - additional agent adapters;
 - AST-aware operations.
 
-These features must build on the stable policy and revision model rather than create parallel semantics.
+These features must build on the stable policy, revision, quality, and release
+model rather than create parallel semantics.
 
 ## Product metrics
 
