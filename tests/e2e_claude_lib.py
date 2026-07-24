@@ -364,7 +364,7 @@ def run_uni_edit_success() -> ScenarioResult:
             prompt=(
                 f"Change {target}: replace text hello with world. "
                 "Use ONLY the two-call uni-edit agent workflow via Bash: "
-                "focused read --agent, then replace or apply --agent with that revision. "
+                "focused read --agent, then replace, patch, or apply --agent with that revision. "
                 "Do not use Edit/Write. One uni-edit subcommand per Bash call."
             ),
             fixture_root=root,
@@ -375,7 +375,12 @@ def run_uni_edit_success() -> ScenarioResult:
         uni_cmds = [cmd for cmd in commands if "uni-edit" in cmd]
         has_read = any("uni-edit read" in cmd and "--agent" in cmd for cmd in uni_cmds)
         has_verified_write = any(
-            ("uni-edit replace" in cmd or "uni-edit apply" in cmd) and "--agent" in cmd
+            (
+                "uni-edit replace" in cmd
+                or "uni-edit patch" in cmd
+                or "uni-edit apply" in cmd
+            )
+            and "--agent" in cmd
             for cmd in uni_cmds
         )
         passed = content == "world\n" and has_read and has_verified_write

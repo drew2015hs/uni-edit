@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import subprocess
@@ -328,6 +329,42 @@ class CliEntryTests(unittest.TestCase):
             self.assertEqual(path.read_text(encoding="utf-8"), "after\n")
             total_bytes = len(read_result.stdout.encode()) + len(write_result.stdout.encode())
             self.assertLess(total_bytes, 1000)
+
+    def test_cli_agent_two_call_patch_is_verified_and_under_500_bytes(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            path = root / "sample.txt"
+            path.write_bytes(b"first\nbefore\nlast\n")
+
+            read_result = self.run_cli(
+                "read",
+                str(path),
+                "--lines",
+                "2",
+                "--agent",
+            )
+            revision = json.loads(read_result.stdout)["revision"]
+            patch_result = self.run_cli(
+                "patch",
+                str(path),
+                "-",
+                "--expect-hash",
+                revision,
+                "--agent",
+                input_text="@@ -2 +2 @@\n-before\n+after\n",
+            )
+
+            self.assertEqual(read_result.returncode, 0, read_result.stderr)
+            self.assertEqual(patch_result.returncode, 0, patch_result.stderr)
+            self.assertEqual(
+                set(json.loads(patch_result.stdout)),
+                {"ok", "changed", "revision", "hunks"},
+            )
+            self.assertEqual(path.read_bytes(), b"first\nafter\nlast\n")
+            total_bytes = len(read_result.stdout.encode()) + len(
+                patch_result.stdout.encode()
+            )
+            self.assertLess(total_bytes, 500)
 
     def test_cli_replace_json_success(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -1238,6 +1275,297 @@ class CliEntryTests(unittest.TestCase):
                 "input_bom_not_allowed",
             )
             self.assertFalse(bom_target.exists())
+
+    def test_cli_patch_stdin_hunk_only_emits_compact_verified_json(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            target = root / "sample.txt"
+            target.write_bytes(b"first\nbefore\nlast\n")
+            revision = hashlib.sha256(target.read_bytes()).hexdigest()
+            patch_text = (
+                "@@ -2 +2 @@\n"
+                "-before\n"
+                "+after\n"
+            )
+
+            result = self.run_cli(
+                "patch",
+                str(target),
+                "-",
+                "--expect-hash",
+                revision,
+                "--agent",
+                cwd=root,
+                input_text=patch_text,
+            )
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(len(result.stdout.splitlines()), 1)
+            payload = json.loads(result.stdout)
+            self.assertEqual(
+                set(payload),
+                {"ok", "changed", "revision", "hunks"},
+            )
+            self.assertTrue(payload["ok"])
+            self.assertTrue(payload["changed"])
+            self.assertEqual(payload["hunks"], 1)
+            self.assertEqual(
+                payload["revision"],
+                hashlib.sha256(b"first\nafter\nlast\n").hexdigest(),
+            )
+            self.assertEqual(target.read_bytes(), b"first\nafter\nlast\n")
+
+    def test_cli_patch_file_uses_cli_target_not_header_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            target = root / "selected.txt"
+            decoy = root / "header-target.txt"
+            patch_source = root / "change.diff"
+            target.write_bytes(b"before\n")
+            decoy.write_bytes(b"decoy\n")
+            patch_source.write_text(
+                (
+                    "diff --git a/header-target.txt b/header-target.txt\n"
+                    "index 1111111..2222222 100644\n"
+                    "--- a/header-target.txt\n"
+                    "+++ b/header-target.txt\n"
+                    "@@ -1 +1 @@\n"
+                    "-before\n"
+                    "+after\n"
+                ),
+                encoding="utf-8",
+            )
+            revision = hashlib.sha256(target.read_bytes()).hexdigest()
+
+            result = self.run_cli(
+                "patch",
+                str(target),
+                str(patch_source),
+                "--expect-hash",
+                revision,
+                "--agent",
+                cwd=root,
+            )
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(json.loads(result.stdout)["ok"])
+            self.assertEqual(target.read_bytes(), b"after\n")
+            self.assertEqual(decoy.read_bytes(), b"decoy\n")
+
+    def test_cli_patch_dry_run_previews_without_writing(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            target = root / "sample.txt"
+            patch_source = root / "change.diff"
+            original = b"before\n"
+            target.write_bytes(original)
+            patch_source.write_text(
+                "@@ -1 +1 @@\n-before\n+after\n",
+                encoding="utf-8",
+            )
+            revision = hashlib.sha256(original).hexdigest()
+
+            result = self.run_cli(
+                "patch",
+                str(target),
+                str(patch_source),
+                "--expect-hash",
+                revision,
+                "--dry-run",
+                "--agent",
+                cwd=root,
+            )
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(len(result.stdout.splitlines()), 1)
+            payload = json.loads(result.stdout)
+            self.assertEqual(
+                set(payload),
+                {
+                    "ok",
+                    "preview",
+                    "changed",
+                    "revision",
+                    "candidate_revision",
+                    "hunks",
+                    "semantic_changed",
+                    "profile_changes",
+                    "diff",
+                    "diff_lines",
+                    "truncated",
+                },
+            )
+            self.assertTrue(payload["ok"])
+            self.assertTrue(payload["preview"])
+            self.assertEqual(payload["revision"], revision)
+            self.assertEqual(payload["hunks"], 1)
+            self.assertIn("+after", payload["diff"])
+            self.assertEqual(target.read_bytes(), original)
+
+    def test_cli_patch_plain_json_and_help_use_patch_vocabulary(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            target = root / "sample.txt"
+            patch_source = root / "change.diff"
+            original = b"before\n"
+            target.write_bytes(original)
+            patch_source.write_text(
+                "@@ -1 +1 @@\n-before\n+after\n",
+                encoding="utf-8",
+            )
+            revision = hashlib.sha256(original).hexdigest()
+
+            plain = self.run_cli(
+                "patch",
+                str(target),
+                str(patch_source),
+                "--expect-hash",
+                revision,
+                "--dry-run",
+                cwd=root,
+            )
+            self.assertEqual(plain.returncode, 0, plain.stderr)
+            self.assertIn("hunk_count: 1", plain.stdout)
+            self.assertNotIn("match_count", plain.stdout)
+            self.assertEqual(target.read_bytes(), original)
+
+            detailed = self.run_cli(
+                "patch",
+                str(target),
+                str(patch_source),
+                "--expect-hash",
+                revision,
+                "--json",
+                cwd=root,
+            )
+            self.assertEqual(detailed.returncode, 0, detailed.stderr)
+            payload = json.loads(detailed.stdout)
+            self.assertEqual(payload["hunk_count"], 1)
+            self.assertNotIn("match_count", payload)
+            self.assertNotIn("matched_text", payload)
+            self.assertTrue(payload["verified"]["ok"])
+
+        help_result = self.run_cli("patch", "--help")
+        self.assertEqual(help_result.returncode, 0, help_result.stderr)
+        self.assertIn("FILE is authoritative", help_result.stdout)
+        self.assertIn("no offset, fuzz", help_result.stdout)
+
+    def test_cli_patch_requires_hash_and_rejects_invalid_utf8_source(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            target = root / "sample.txt"
+            patch_source = root / "change.diff"
+            target.write_bytes(b"before\n")
+            original = target.read_bytes()
+            patch_source.write_text(
+                "@@ -1 +1 @@\n-before\n+after\n",
+                encoding="utf-8",
+            )
+
+            missing_source = self.run_cli(
+                "patch",
+                str(target),
+                str(root / "missing.diff"),
+                "--agent",
+                cwd=root,
+            )
+            self.assertEqual(missing_source.returncode, 1)
+            self.assertEqual(
+                json.loads(missing_source.stderr)["error"],
+                "hash_required",
+            )
+
+            missing_hash = self.run_cli(
+                "patch",
+                str(target),
+                str(patch_source),
+                "--agent",
+                cwd=root,
+            )
+
+            self.assertEqual(missing_hash.returncode, 1)
+            self.assertNotIn("Traceback", missing_hash.stderr)
+            self.assertEqual(
+                json.loads(missing_hash.stderr)["error"],
+                "hash_required",
+            )
+            self.assertEqual(target.read_bytes(), original)
+
+            patch_source.write_bytes(b"\xff")
+            invalid_utf8 = self.run_cli(
+                "patch",
+                str(target),
+                str(patch_source),
+                "--expect-hash",
+                hashlib.sha256(original).hexdigest(),
+                "--agent",
+                cwd=root,
+            )
+
+            self.assertEqual(invalid_utf8.returncode, 1)
+            self.assertNotIn("Traceback", invalid_utf8.stderr)
+            self.assertEqual(
+                json.loads(invalid_utf8.stderr)["error"],
+                "patch_read_failed",
+            )
+            self.assertEqual(target.read_bytes(), original)
+
+    def test_cli_patch_rejects_malformed_and_multifile_input_compactly(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            target = root / "sample.txt"
+            target.write_bytes(b"before\n")
+            original = target.read_bytes()
+            revision = hashlib.sha256(original).hexdigest()
+            cases = (
+                (
+                    "@@ -1 +1 @@\n?before\n",
+                    "invalid_patch",
+                ),
+                (
+                    "--- a/one.txt\n"
+                    "+++ b/one.txt\n"
+                    "@@ -1 +1 @@\n"
+                    "-before\n"
+                    "+after\n"
+                    "--- a/two.txt\n"
+                    "+++ b/two.txt\n"
+                    "@@ -1 +1 @@\n"
+                    "-two\n"
+                    "+TWO\n",
+                    "unsupported_patch_operation",
+                ),
+                (
+                    "@@ -1 +1 @@\n-before\n+before\n",
+                    "patch_no_change",
+                ),
+                (
+                    f"@@ -{'9' * 5_000},0 +0,0 @@\n",
+                    "invalid_patch",
+                ),
+            )
+
+            for patch_text, expected_code in cases:
+                with self.subTest(expected_code=expected_code):
+                    result = self.run_cli(
+                        "patch",
+                        str(target),
+                        "-",
+                        "--expect-hash",
+                        revision,
+                        "--agent",
+                        cwd=root,
+                        input_text=patch_text,
+                    )
+
+                    self.assertEqual(result.returncode, 1)
+                    self.assertEqual(result.stdout, "")
+                    self.assertNotIn("Traceback", result.stderr)
+                    self.assertEqual(len(result.stderr.splitlines()), 1)
+                    payload = json.loads(result.stderr)
+                    self.assertEqual(payload["error"], expected_code)
+                    self.assertIn("next_action", payload)
+                    self.assertEqual(target.read_bytes(), original)
 
 
 

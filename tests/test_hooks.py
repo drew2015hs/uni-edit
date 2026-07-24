@@ -98,6 +98,7 @@ class HookTests(unittest.TestCase):
             self.assertIn("next_action:", reason)
             self.assertIn("create FILE", reason)
             self.assertIn("read FILE", reason)
+            self.assertIn("patch", reason)
             self.assertIn("--agent", reason)
             self.assertLess(len(output.encode("utf-8")), 500)
 
@@ -145,6 +146,7 @@ class HookTests(unittest.TestCase):
         self.assertIn("on demand", context)
         self.assertIn("create FILE", context)
         self.assertIn("read FILE", context)
+        self.assertIn("patch", context)
         self.assertIn("--agent", context)
         self.assertNotIn("# Using uni-edit", context)
         self.assertNotIn("next_action", payload)
@@ -258,6 +260,75 @@ class HookTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(output, "{}")
 
+    def test_pre_tool_bash_guard_allows_patch_stdin_heredoc(self) -> None:
+        command = (
+            "uni-edit patch sample.txt - --expect-hash abc123 --agent <<'PATCH'\n"
+            "@@ -1 +1 @@\n"
+            "-before\n"
+            "+--dry-run\n"
+            "PATCH"
+        )
+
+        code, output = run_hook(
+            "pre-tool-bash-guard",
+            {
+                "hook_event_name": "PreToolUse",
+                "tool_name": "Bash",
+                "tool_input": {"command": command},
+            },
+        )
+
+        self.assertEqual(code, 0)
+        self.assertEqual(output, "{}")
+
+    def test_pre_tool_bash_guard_treats_quoted_heredoc_body_as_literal(self) -> None:
+        command = (
+            "uni-edit patch sample.txt - --expect-hash abc123 --agent <<'LITERAL_PATCH'\n"
+            "@@ -1 +1 @@\n"
+            "-before\n"
+            "+$(touch managed.txt) `echo x` | > && --dry-run\n"
+            "LITERAL_PATCH"
+        )
+
+        code, output = run_hook(
+            "pre-tool-bash-guard",
+            {
+                "hook_event_name": "PreToolUse",
+                "tool_name": "Bash",
+                "tool_input": {"command": command},
+            },
+        )
+
+        self.assertEqual(code, 0)
+        self.assertEqual(output, "{}")
+
+    def test_pre_tool_bash_guard_denies_unquoted_heredoc(self) -> None:
+        bodies = (
+            "@@ -1 +1 @@\n-before\n+after",
+            "$(touch managed.txt)\n@@ -1 +1 @@\n-before\n+after",
+        )
+        for body in bodies:
+            with self.subTest(body=body):
+                command = (
+                    "uni-edit patch sample.txt - --expect-hash abc123 --agent <<PATCH\n"
+                    f"{body}\n"
+                    "PATCH"
+                )
+                code, output = run_hook(
+                    "pre-tool-bash-guard",
+                    {
+                        "hook_event_name": "PreToolUse",
+                        "tool_name": "Bash",
+                        "tool_input": {"command": command},
+                    },
+                )
+
+                self.assertEqual(code, 0)
+                self.assertEqual(
+                    json.loads(output)["hookSpecificOutput"]["permissionDecision"],
+                    "deny",
+                )
+
     def test_bash_should_verify_changed(self) -> None:
         cases = [
             ("uni-edit read file.txt --json", 1),
@@ -278,6 +349,31 @@ class HookTests(unittest.TestCase):
             ("uni-edit doctor --agent", 1),
             ("uni-edit create new.txt --content hello --agent", 0),
             ("uni-edit create --help", 1),
+            (
+                "uni-edit patch sample.txt change.diff "
+                "--expect-hash abc123 --agent",
+                0,
+            ),
+            (
+                "uni-edit patch sample.txt change.diff "
+                "--expect-hash abc123 --dry-run --agent",
+                1,
+            ),
+            (
+                "uni-edit patch sample.txt - --expect-hash abc123 --agent <<'PATCH'\n"
+                "@@ -1 +1 @@\n-before\n+--dry-run\nPATCH",
+                0,
+            ),
+            (
+                "uni-edit patch --expect-hash abc123 sample.txt -- --dry-run",
+                0,
+            ),
+            (
+                "uni-edit patch --expect-hash abc123 sample.txt -- --help",
+                0,
+            ),
+            ("uni-edit apply -- --dry-run", 0),
+            ("uni-edit patch --help", 1),
             ("uni-edit replace file.txt --old-file /tmp/o --new-file /tmp/n", 0),
             ("uni-edit replace --help", 1),
             ("uni-edit apply --help", 1),

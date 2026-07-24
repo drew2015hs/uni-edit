@@ -13,9 +13,11 @@ Use two calls for a normal existing-file edit:
    - if a response has `truncated: true`, follow `next_line` / `next_action`;
      narrow with `rg -n` or focused windows, and raise a reported limit only
      when one complete line must be read.
-2. Run `replace` or `apply` with `--expect-hash` / `expect_hash` set to the
-   `revision` from that read and add `--agent`. A result with `ok: true` has
-   already passed candidate validation and post-write verification.
+2. Run `replace`, `patch`, or `apply` with `--expect-hash` / `expect_hash` set
+   to the `revision` from that read and add `--agent`. Use `patch FILE -` for a
+   known-position multi-line edit without temporary fragments or JSON escaping.
+   A result with `ok: true` has already passed candidate validation and
+   post-write verification.
 
 For a new path, do not create a native placeholder. Use one verified
 `./uni-edit create FILE --content-file - --agent` call. The parent directory
@@ -68,6 +70,19 @@ Single replacement:
   --expect-hash SHA256 \
   --agent
 ```
+
+Known-position unified patch:
+
+```bash
+./uni-edit patch path/to/file - --expect-hash SHA256 --agent <<'PATCH'
+@@ -10 +10 @@
+-before
++after
+PATCH
+```
+
+The command-line file is authoritative. Use a single-file, zero-fuzz patch;
+hunk-only input is allowed, and patch headers never select the target.
 
 Structured edits:
 

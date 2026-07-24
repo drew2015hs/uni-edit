@@ -62,16 +62,19 @@
 - 文件无法按锁定编码重新编码
 - `create` 的父目录不存在或目标已有任意目录项
 - `create` 的命令行编码/换行选择与生效规则冲突
+- `patch` 的 revision、坐标、计数、上下文或 EOF marker 不精确
+- `patch` 包含多文件、create/delete、rename/copy、mode 或 binary 操作
 
 ## CLI 协议
 
-写入闭环提供五个核心命令：
+写入闭环提供六个核心命令：
 
 1. `inspect FILE`
 2. `read FILE`
 3. `create FILE`
 4. `replace FILE`
-5. `apply SPEC.json`
+5. `patch FILE PATCH_SOURCE`
+6. `apply SPEC.json`
 
 验证与诊断命令：
 
@@ -81,7 +84,7 @@
 4. `config check`
 5. `explain FILE`
 6. `doctor`
-7. `preview SPEC.json` / `apply SPEC.json --dry-run`
+7. `preview SPEC.json` / `apply SPEC.json --dry-run` / `patch ... --dry-run`
 8. `diff FILE`
 
 ### inspect
@@ -152,6 +155,40 @@ uni-edit replace path/to/file \
   --occurrence 1 \
   --expect-hash SHA256
 ```
+
+### patch
+
+职责：把一个 UTF-8 unified diff 严格应用到命令行指定的既有文件，同时
+消除 JSON spec、old/new 临时片段和重复转义带来的 token 与工具调用开销。
+
+```bash
+uni-edit patch path/to/file - --expect-hash SHA256 --agent <<'PATCH'
+@@ -10 +10 @@
+-before
++after
+PATCH
+```
+
+`PATCH_SOURCE` 是 UTF-8 文件或 stdin `-`。标准 `---` / `+++` 文件头可选；
+hunk-only 是正式支持的紧凑形式。无论头部写什么，唯一目标始终是 CLI
+`FILE`；头部不会参与路径解析或文件访问。
+
+patch 不是 `patch(1)` 的兼容包装。核心使用自有解析器并要求：
+
+- old/new 坐标、count、hunk 顺序和不重叠关系完全一致；
+- context、删除文本和 `\ No newline at end of file` 精确匹配；
+- 不做 offset 搜索、空白宽容或 fuzz；
+- 在构造任何 candidate 前拒绝第二文件、create/delete、rename/copy、
+  mode-only 与 binary 输入。
+
+目标文本按“正文 + 原 terminator”拆行。未触及和 context 行沿用各自原始
+LF、CRLF、CR 或无末尾换行状态；新增行使用生效 newline，EOF marker
+明确表示对应 old/new 行没有 terminator。随后仍执行完整
+`preserve` / `require-*` / `migrate-*` policy、编码/BOM round-trip 和
+candidate 验证。
+
+`--dry-run` 复用相同的 revision、解析、精确匹配和 candidate preflight，
+只停在原子替换前，返回 candidate revision、画像变化和有界 decoded diff。
 
 ### apply
 

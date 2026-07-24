@@ -33,7 +33,7 @@ Claude Code 与 uni-edit 各自有写前约束，目的不同，**不能互相�
 |------|--------|---------------|
 | CC `read-before-write` | 会话里未用 Read 读过、或磁盘已变，仍用 Edit/Write | `readFileState` LRU，仅在 **Edit/Write** 工具内 |
 | Edit 的 `old_string` | 替换片段是否与磁盘内容精确匹配 | Edit 工具内，在 read 检查之后 |
-| uni-edit 既有文件工作流 | 编码/BOM/换行被整文件保存破坏 | `read --agent` → `replace`/`apply --agent` + `expect_hash`；写入内置 verify |
+| uni-edit 既有文件工作流 | 编码/BOM/换行被整文件保存破坏 | `read --agent` → `replace`/`patch`/`apply --agent` + `expect_hash`；写入内置 verify |
 | uni-edit 新文件工作流 | 为获得 revision 而先建不安全占位文件 | `create --content-file - --agent`；OS 独占判定 absent，写入内置 verify |
 
 ### Claude Code 源码要点
@@ -94,7 +94,7 @@ flowchart TB
     subgraph ue_path [路径 B — uni-edit CLI / MCP]
         direction TB
         RD[read --agent
-得 revision + 文本] --> P[replace / apply --agent
+得 revision + 文本] --> P[replace / patch / apply --agent
 带 expect_hash]
         P --> V[写前预检 + 写后 verify]
         C[create --agent
@@ -121,7 +121,7 @@ flowchart LR
 
     subgraph bypass [不经过 readFileState 检查]
         BashWrite[Bash: sed / echo / python]
-        UniEdit[Bash: ./uni-edit create / replace / apply]
+        UniEdit[Bash: ./uni-edit create / replace / patch / apply]
         MCPWrite[MCP uni-edit 工具]
     end
 
@@ -147,7 +147,7 @@ flowchart LR
 要点：
 
 - `./uni-edit read` **不**写入 `readFileState`；不能让后续 Edit/Write 直接可用。
-- `./uni-edit create` / `replace` / `apply` **绕过** Edit/Write 的 read
+- `./uni-edit create` / `replace` / `patch` / `apply` **绕过** Edit/Write 的 read
   门闩，改走 exclusive absence 或 revision-bound 字节保真路径（**intentional**）。
 
 
@@ -408,7 +408,7 @@ emit_pre_tool_deny "Use ./uni-edit instead of Edit/Write for this path."
 `post-tool-verify`：
 
 - **Edit/Write**：对 `tool_input.file_path` 执行 `./uni-edit verify FILE --json`。
-- **Bash**：仅在写操作后执行 `uni-edit verify --changed --json`（`create`/`replace`/`apply` 或 shell 写模式）；只读 Bash（`inspect`/`read`/`ls` 等）跳过。
+- **Bash**：仅在写操作后执行 `uni-edit verify --changed --json`（`create`/`replace`/`patch`/`apply` 或 shell 写模式）；`patch --dry-run` 与其他只读 Bash（`inspect`/`read`/`ls` 等）跳过。
 - 失败时通过 `additionalContext` 将 issues 反馈给模型。
 
 ---
@@ -430,7 +430,8 @@ Claude Code plugin 支持 `mcpServers`（见 CC 源码 `types/plugin.ts`）。�
 ```
 
 若未来提案获批，暴露工具建议：`inspect`、`read`、`create`、`replace`、
-`apply`、`verify`；transport 不得重新实现 creation/revision 语义。
+`patch`、`apply`、`verify`；transport 不得重新实现
+creation/revision/zero-fuzz 语义。
 
 注意：
 
@@ -485,6 +486,8 @@ flowchart TD
         read[read]
         create[create]
         replace[replace]
+        patch[patch]
+        apply[apply]
         verify[verify]
     end
 
@@ -506,7 +509,7 @@ flowchart TD
 ```mermaid
 flowchart TB
     subgraph L1 [第 1 层 — uni-edit CLI]
-        CLI[inspect / read / create / replace / apply / verify]
+        CLI[inspect / read / create / replace / patch / apply / verify]
     end
 
     subgraph L2 [第 2 层 — agent adapter · 本文档]
@@ -549,6 +552,7 @@ flowchart TB
 | 10 | Bash 黑名单 | **标准集**（重定向、复制/移动/截断、脚本写入、嵌套 shell 与替换表达式等） |
 | 11 | 多重匹配消歧 | **上下文优先** + `occurrence` 退路，不新增行号 |
 | 12 | 消歧文档落点 | **skill + deny 双写** |
+| 14 | unified patch | **CLI target authoritative + revision-bound + zero-fuzz**；hunk-only 是节省 token 的正式输入形式（ADR-0028） |
 
 ### 受管文件判定（策略 1）
 
@@ -563,8 +567,10 @@ flowchart TB
 
 `uni-edit` 只在每个命令段的可执行位置被识别；若命令中出现任何 `uni-edit`
 调用，则所有可执行段都必须是允许的 `uni-edit` 操作。混入其他命令、输出
-重定向或替换表达式都会拒绝。安全的 `uni-edit apply -` 和
-`uni-edit create --content-file -` heredoc 输入仍可使用。
+重定向或替换表达式都会拒绝。安全的 `uni-edit patch FILE -`、
+`uni-edit apply -` 和 `uni-edit create --content-file -` heredoc 输入仍可使用，
+但 delimiter 必须显式加引号（例如 `<<'PATCH'`）；未加引号的 heredoc
+会发生 shell 展开，因此守卫拒绝。
 
 #### 安全边界
 
@@ -575,6 +581,33 @@ flowchart TB
 - 默认扩大 `old` 锚文本（含前后行）以获得唯一匹配。
 - 仍歧义时设置 `occurrence`（1-based）。
 - 多匹配且未指定 `occurrence` 时 CLI 返回 `ambiguous_match`，拒绝写入。
+
+### Unified patch 边界
+
+已知行位置的编辑可使用：
+
+```bash
+uni-edit patch FILE - --expect-hash REVISION --agent <<'PATCH'
+@@ -10 +10 @@
+-before
++after
+PATCH
+```
+
+`PATCH_SOURCE` 为 UTF-8 文件或 stdin `-`。hunk-only 省掉冗余路径头、JSON
+字段与转义、old/new 临时文件；因此仍是两次 agent 调用，但第二次调用的
+token 和权限摩擦更低。标准 `---` / `+++` 头也可出现，但不会解析为磁盘
+目标；唯一写入目标始终是 CLI `FILE`。
+
+核心不调用系统 `patch` 或 `git apply`。old/new 坐标、count、顺序、
+context、删除文本和 `\ No newline at end of file` 必须精确匹配 read
+返回的 revision，不做 offset、空白宽容或 fuzz。第二文件、create/delete、
+rename/copy、mode-only 与 binary patch 在写盘前拒绝。
+
+patch transport 始终是 UTF-8；目标仍按自身 GBK、UTF-16、BOM 与 newline
+规则编码。未触及/context 行保留原 LF、CRLF、CR 或 EOF 状态，新增行使用
+生效 newline，EOF marker 显式控制无末尾换行。`--dry-run` 经过相同的
+revision、解析和 candidate preflight，但跳过原子替换与写后 verify。
 
 ## 推荐实施顺序
 
@@ -636,7 +669,7 @@ consumer-repo-b 实测：编码保护有效，但 agent 效率与 PostToolUse �
 | 成功输出也提示下一步 | 成功只返回 `{}`；仅错误或 deny 返回 `next_action` |
 | Windows 找不到 Bash 时静默放行 | `run-hook.cmd` 明确报错并返回非零；`doctor` 同时检查完整 hook bundle 与可执行能力 |
 | 新仓库复制宽配置导致所有文本进入工作流 | consumer template 改为 `managed = false`；`init --scan` 提供待审核的精确风险规则 |
-| legacy 文件难以安全 review | `diff` 解码 Git 基线；`preview` / `apply --dry-run` 做不落盘 candidate 检查，默认限制 120 行 |
+| legacy 文件难以安全 review | `diff` 解码 Git 基线；`preview` / `apply --dry-run` / `patch --dry-run` 做不落盘 candidate 检查，默认限制 120 行 |
 | `newline = lf/crlf` 是否迁移全文件不清楚 | 旧短值明确等同 `require-*`；只有显式 `migrate-*` 才规范化完整 candidate |
 
 强约束目前仅指 **Claude Code 成功加载且能执行这些 hooks** 的场景。

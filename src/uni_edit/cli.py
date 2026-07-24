@@ -18,6 +18,7 @@ from .core import (
     format_numbered_lines,
     inspect_file,
     parse_line_range,
+    patch_file,
     path_policy,
     profile_field_value,
     read_file,
@@ -33,6 +34,7 @@ from .diagnostics import (
     init_scan,
     profile_risk_flags,
 )
+from .unified_diff import MAX_PATCH_BYTES
 
 
 class UniEditArgumentParser(argparse.ArgumentParser):
@@ -151,6 +153,30 @@ def main(argv: list[str] | None = None) -> int:
                 agent_payload=agent_write_result(result),
             )
             return write_result_exit_code(result)
+
+        if args.command == "patch":
+            if args.expect_hash is None:
+                raise UniEditError(
+                    "patch requires --expect-hash from the establishing read",
+                    code="hash_required",
+                )
+            result = patch_file(
+                Path(args.file),
+                load_patch_content(args.patch_source),
+                expect_hash=args.expect_hash,
+                config_path=_path_or_none(args.config),
+                auto_verify=not args.dry_run,
+                dry_run=args.dry_run,
+                max_diff_lines=args.max_diff_lines,
+            )
+            emit(
+                result,
+                args.json,
+                render_preview_result if args.dry_run else render_write_result,
+                as_agent=args.agent,
+                agent_payload=agent_patch_result(result, preview=args.dry_run),
+            )
+            return 0 if args.dry_run else write_result_exit_code(result)
 
         if args.command in {"apply", "preview"}:
             dry_run = args.command == "preview" or args.dry_run
@@ -388,6 +414,38 @@ def build_parser() -> argparse.ArgumentParser:
     replace_parser.add_argument("--config")
     add_output_arguments(replace_parser)
 
+    patch_parser = subparsers.add_parser(
+        "patch",
+        help="Apply a strict revision-bound single-file unified diff",
+        description=(
+            "Apply one exact unified diff to FILE. FILE is authoritative; "
+            "headers are optional diagnostics, and no offset, fuzz, or "
+            "whitespace matching is performed."
+        ),
+    )
+    patch_parser.add_argument("file")
+    patch_parser.add_argument(
+        "patch_source",
+        help="Read a UTF-8 unified diff from FILE, or use - for stdin",
+    )
+    patch_parser.add_argument(
+        "--expect-hash",
+        help="Required revision returned by the read that established this patch",
+    )
+    patch_parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Validate and preview the patched candidate without writing",
+    )
+    patch_parser.add_argument(
+        "--max-diff-lines",
+        type=int,
+        default=120,
+        help="Maximum preview diff lines to emit (default: 120)",
+    )
+    patch_parser.add_argument("--config")
+    add_output_arguments(patch_parser)
+
     apply_parser = subparsers.add_parser("apply", help="Apply a JSON edit spec")
     add_apply_arguments(apply_parser, allow_dry_run=True)
 
@@ -542,6 +600,27 @@ def load_create_content(direct_value: str | None, file_value: str | None) -> str
         ) from error
 
 
+def load_patch_content(source: str) -> str:
+    try:
+        if source == "-":
+            raw = sys.stdin.buffer.read(MAX_PATCH_BYTES + 1)
+        else:
+            with Path(source).open("rb") as handle:
+                raw = handle.read(MAX_PATCH_BYTES + 1)
+        if len(raw) > MAX_PATCH_BYTES:
+            raise UniEditError(
+                f"patch exceeds {MAX_PATCH_BYTES} UTF-8 bytes",
+                code="patch_too_large",
+            )
+        return raw.decode("utf-8")
+    except (OSError, UnicodeError) as error:
+        source_label = "stdin" if source == "-" else source
+        raise UniEditError(
+            f"cannot read UTF-8 patch from {source_label}: {error}",
+            code="patch_read_failed",
+        ) from error
+
+
 def add_output_arguments(parser: argparse.ArgumentParser) -> None:
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--json", action="store_true", help="Emit detailed JSON")
@@ -579,6 +658,8 @@ def error_next_action(code: str) -> str:
         return "Use the configured encoding/newline, or update the explicit path rule before retrying."
     if code == "content_read_failed":
         return "Provide readable UTF-8 content with --content or --content-file, then retry."
+    if code == "patch_read_failed":
+        return "Provide a readable UTF-8 PATCH_SOURCE path, or use - for stdin, then retry."
     if code == "input_bom_not_allowed":
         return "Remove the input BOM and select the output BOM through the encoding policy."
     if code == "create_recovery_required":
@@ -588,6 +669,17 @@ def error_next_action(code: str) -> str:
             "Set an explicit encoding rule; for existing files review the prior "
             "read's encoding_evidence, then retry."
         )
+    if code in {
+        "invalid_patch",
+        "unsupported_patch_operation",
+        "patch_context_mismatch",
+        "patch_coordinate_mismatch",
+        "patch_no_change",
+        "patch_eof_mismatch",
+        "patch_overlap",
+        "patch_too_large",
+    }:
+        return "Regenerate one strict unified diff for this exact revision, then retry without fuzz."
     if code == "proposal_exists":
         return "Review the existing proposal or choose a different --output path."
     if code in {"filesystem_error", "input_file_error", "read_failed", "write_failed"}:
@@ -731,11 +823,12 @@ def agent_encoding_evidence(payload: dict[str, object]) -> dict[str, object] | N
 def agent_write_result(payload: dict[str, object]) -> dict[str, object]:
     verified = payload.get("verified")
     ok = isinstance(verified, dict) and verified.get("ok") is True
+    count_key = "hunk_count" if "hunk_count" in payload else "match_count"
     result = {
         "ok": ok,
         "changed": payload["changed"],
         "revision": payload["after_sha256"],
-        "matches": payload["match_count"],
+        "matches": payload[count_key],
     }
     if isinstance(verified, dict) and verified.get("issues"):
         result["issues"] = verified["issues"]
@@ -756,14 +849,25 @@ def agent_create_result(payload: dict[str, object]) -> dict[str, object]:
     }
 
 
+def agent_patch_result(
+    payload: dict[str, object],
+    *,
+    preview: bool,
+) -> dict[str, object]:
+    result = agent_preview_result(payload) if preview else agent_write_result(payload)
+    result["hunks"] = result.pop("matches")
+    return result
+
+
 def agent_preview_result(payload: dict[str, object]) -> dict[str, object]:
+    count_key = "hunk_count" if "hunk_count" in payload else "match_count"
     return {
         "ok": payload["ok"],
         "preview": True,
         "changed": payload["changed"],
         "revision": payload["before_sha256"],
         "candidate_revision": payload["after_sha256"],
-        "matches": payload["match_count"],
+        "matches": payload[count_key],
         "semantic_changed": payload["semantic_changed"],
         "profile_changes": payload["profile_changes"],
         "diff": payload["diff"],
@@ -967,12 +1071,13 @@ def render_doctor_result(payload: dict[str, object]) -> str:
 
 
 def render_preview_result(payload: dict[str, object]) -> str:
+    count_label = "hunk_count" if "hunk_count" in payload else "match_count"
     lines = [
         "preview: true (no bytes written)",
         f"changed: {payload['changed']}",
         f"before_sha256: {payload['before_sha256']}",
         f"candidate_sha256: {payload['after_sha256']}",
-        f"match_count: {payload['match_count']}",
+        f"{count_label}: {payload[count_label]}",
     ]
     lines.extend(render_diff_body(payload))
     return "\n".join(lines)
@@ -1070,11 +1175,12 @@ def render_path_policy(payload: dict[str, object]) -> str:
 
 def render_write_result(payload: dict[str, object]) -> str:
     profile = cast(dict[str, object], payload["profile"])
+    count_label = "hunk_count" if "hunk_count" in payload else "match_count"
     lines = [
         f"changed: {payload['changed']}",
         f"before_sha256: {payload['before_sha256']}",
         f"after_sha256: {payload['after_sha256']}",
-        f"match_count: {payload['match_count']}",
+        f"{count_label}: {payload[count_label]}",
         f"path: {profile['path']}",
         f"encoding: {profile['encoding']}",
         f"bom: {profile['bom']}",

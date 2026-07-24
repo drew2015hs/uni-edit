@@ -3,9 +3,9 @@
 _LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 _REPO_ROOT="$(cd "${_LIB_DIR}/.." && pwd)"
 
-DENY_WORKFLOW_MESSAGE='Managed file: native Edit/Write is disabled. next_action: for an absent path use uni-edit create FILE --content-file - --agent; otherwise use uni-edit read FILE --agent, then replace/apply --agent with revision as expect_hash.'
+DENY_WORKFLOW_MESSAGE='Managed file: native Edit/Write is disabled. next_action: for an absent path use uni-edit create FILE --content-file - --agent; otherwise use uni-edit read FILE --agent, then replace/patch/apply --agent with revision as expect_hash.'
 
-BASH_DENY_MESSAGE='Managed file: direct shell writes are disabled. next_action: use uni-edit create FILE --content-file - --agent for an absent path; otherwise read FILE --agent, then replace/apply --agent with revision as expect_hash.'
+BASH_DENY_MESSAGE='Managed file: direct shell writes are disabled. next_action: use uni-edit create FILE --content-file - --agent for an absent path; otherwise read FILE --agent, then replace/patch/apply --agent with revision as expect_hash.'
 
 uni_edit_cmd() {
   if [ -n "${CLAUDE_PLUGIN_ROOT:-}" ] && [ -x "${CLAUDE_PLUGIN_ROOT%/}/uni-edit" ]; then
@@ -181,6 +181,7 @@ UNI_EDIT_SUBCOMMANDS = {
     "inspect",
     "read",
     "create",
+    "patch",
     "replace",
     "apply",
     "preview",
@@ -224,9 +225,20 @@ def shell_tokens(command: str) -> list[str]:
         return []
 
 
-def heredoc_specs(line: str) -> list[tuple[str, bool]]:
-    tokens = shell_tokens(line)
-    specs: list[tuple[str, bool]] = []
+def heredoc_specs(line: str) -> list[tuple[str, bool, bool]]:
+    try:
+        lexer = shlex.shlex(
+            line,
+            posix=False,
+            punctuation_chars="|&;<>",
+        )
+        lexer.whitespace_split = True
+        lexer.commenters = ""
+        tokens = list(lexer)
+    except ValueError:
+        return []
+
+    specs: list[tuple[str, bool, bool]] = []
     for index, token in enumerate(tokens[:-1]):
         if token != "<<":
             continue
@@ -234,8 +246,15 @@ def heredoc_specs(line: str) -> list[tuple[str, bool]]:
         strip_tabs = delimiter.startswith("-")
         if strip_tabs:
             delimiter = delimiter[1:]
+        quoted = (
+            len(delimiter) >= 2
+            and delimiter[0] in {"'", '"'}
+            and delimiter[-1] == delimiter[0]
+        )
+        if quoted:
+            delimiter = delimiter[1:-1]
         if delimiter:
-            specs.append((delimiter, strip_tabs))
+            specs.append((delimiter, strip_tabs, quoted))
     return specs
 
 
@@ -248,7 +267,9 @@ def strip_heredoc_bodies(command: str) -> str:
         retained.append(line)
         specs = heredoc_specs(line)
         index += 1
-        for delimiter, strip_tabs in specs:
+        for delimiter, strip_tabs, quoted in specs:
+            if not quoted:
+                return command
             found = False
             while index < len(lines):
                 candidate = lines[index].lstrip("\t") if strip_tabs else lines[index]
@@ -463,11 +484,14 @@ def is_uni_edit_write_command(command: str) -> bool:
     for segment in split_compound_segments(command):
         tokens = shell_tokens(segment)
         subcommand = uni_edit_segment_subcommand(segment, require_safe=True)
+        option_tokens = tokens[: tokens.index("--")] if "--" in tokens else tokens
         is_help = any(
-            token in {"-h", "--help"} for token in tokens
+            token in {"-h", "--help"} for token in option_tokens
         )
-        is_dry_run = subcommand == "apply" and "--dry-run" in tokens
-        if subcommand in {"create", "replace", "apply"} and not is_help and not is_dry_run:
+        is_dry_run = (
+            subcommand in {"apply", "patch"} and "--dry-run" in option_tokens
+        )
+        if subcommand in {"create", "patch", "replace", "apply"} and not is_help and not is_dry_run:
             return True
     return False
 

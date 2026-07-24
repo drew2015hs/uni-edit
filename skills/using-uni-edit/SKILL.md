@@ -16,10 +16,10 @@ Choose the narrowest path that gives a unique anchor and enough context.
 | Situation | Workflow |
 |-----------|----------|
 | New absent path | one verified `create FILE --content-file - --agent`; no placeholder or prior read |
-| Known line or small range | `read --lines START-END --agent` -> verified `replace` or `apply --agent` |
+| Known line or small range | `read --lines START-END --agent` -> verified hunk-only `patch FILE - --agent`; use `replace` for a short literal |
 | Only a keyword is known | `rg -n` to locate candidates -> focused `read --agent` -> verified write |
 | Several related edits in one file | collect focused anchors, then run one verified `apply - --agent` |
-| Context or anchor uniqueness is uncertain | full `read FILE --agent` or multiple line windows -> verified write |
+| Context or anchor uniqueness is uncertain | full `read FILE --agent` or multiple line windows -> verified `patch`/`replace`/`apply` |
 
 Escalate to full `read FILE --agent` when anchor text may not be unique, the edit depends on wider structure, focused output reports a material risk, a prior edit shifted line numbers, or the task is a broad refactor. Do not full-read a large file only to fetch a revision.
 
@@ -58,7 +58,7 @@ When the uni-edit plugin is active in a consumer repository, ship these at the *
    [`docs/consumer-uni-edit.toml`](../../docs/consumer-uni-edit.toml) template;
    wide `defaults.managed = true` is an explicit repository choice.
 2. **`./uni-edit`** - thin wrapper to PATH `uni-edit` (see CLI command above).
-3. **`.claude/settings.local.json`** - project allowlist for `create`/`replace`/`apply` (see permissions template in plugin `docs/`).
+3. **`.claude/settings.local.json`** - project allowlist for `create`/`replace`/`patch`/`apply` (see permissions template in plugin `docs/`).
 
 Without `.uni-edit.toml`, the skill is soft guidance only; hooks do not intercept native saves.
 
@@ -104,9 +104,12 @@ Agents only have generic tools (`Bash`, `Write`, `Edit`). Run **one**
 `--agent` is compact one-line JSON; reserve `--json` for diagnostics and audits.
 
 Do not combine file-staging redirects (`>`, `>>`, `cat > /tmp/...`) with a
-later `uni-edit` command in the same Bash call. The exception is a heredoc used
-as stdin for `uni-edit apply -` or `uni-edit create --content-file -`. A future
-typed tool surface may remove this shell-specific constraint.
+later `uni-edit` command in the same Bash call. The exception is one quoted
+heredoc used as stdin for `uni-edit patch FILE -`, `uni-edit apply -`, or
+`uni-edit create --content-file -`. Always quote the delimiter, such as
+`<<'PATCH'`; the guard rejects unquoted heredocs because shell expansion can
+change their content. A future typed tool surface may remove this shell-specific
+constraint.
 
 ## Git and validation chains
 
@@ -133,10 +136,14 @@ For userscripts and plain JS, use **`node --check path/to/file.js`** after edits
 When choosing how to pass edit content to uni-edit:
 
 1. **New file**: `uni-edit create FILE --content-file - --agent` with one heredoc.
-2. **Single short edit**: `replace` with safely quoted inline values, or `apply -` with a heredoc.
-3. **Multi-edit `apply`**: `uni-edit apply - --agent` with one heredoc.
-4. **Fragment/spec fallback**: stage UTF-8 files under `/tmp`, then run a separate `replace --old-file/--new-file --agent` or `apply SPEC --agent`.
-5. **Forbidden**: `cat`/`printf` redirects and `uni-edit` in the **same** Bash command.
+2. **Known-position edit**: `uni-edit patch FILE - --expect-hash REVISION --agent`
+   with a hunk-only diff. This avoids JSON escaping and temporary fragments.
+3. **Single short literal edit**: `replace` with safely quoted inline values.
+4. **Structured multi-edit**: `uni-edit apply - --agent` with one JSON heredoc.
+5. **Fragment/spec fallback**: stage UTF-8 files under `/tmp`, then run a
+   separate `replace --old-file/--new-file --agent`, `patch FILE PATCH_SOURCE`,
+   or `apply SPEC --agent`.
+6. **Forbidden**: `cat`/`printf` redirects and `uni-edit` in the **same** Bash command.
 
 Native Write to `/tmp` is acceptable for fragments or specs when split across tool calls (hooks skip verify on non-managed paths).
 
@@ -148,6 +155,8 @@ Native Write to `/tmp` is acceptable for fragments or specs when split across to
 - Do not repeat `read` for the same unchanged file.
 - Do not pipe `uni-edit` output into `python3` for slicing or hash extraction.
 - Do not use `apply` for a one-line version bump; use `replace`.
+- Do not stage old/new fragment files for a known-position multi-line edit; use
+  a hunk-only `patch FILE -`.
 - Do not preview every routine local edit; reserve preview for broad edits,
   newline migration, legacy-file review, or user-requested evidence.
 - Do not run explicit `verify` after a successful write with `ok: true`; writes verify internally.
@@ -161,7 +170,8 @@ For an existing file that may be encoding-sensitive or newline-sensitive:
    `uni-edit read FILE --lines START-END --agent` for local edits, or full
    `read FILE --agent` when file-level context is required.
 2. Write with that revision as `expect_hash`:
-   `uni-edit replace ... --expect-hash REVISION --agent` or
+   `uni-edit replace ... --expect-hash REVISION --agent`,
+   `uni-edit patch FILE - --expect-hash REVISION --agent`, or
    `uni-edit apply - --agent` / `apply SPEC --agent`.
 
 For a new path, never make a native placeholder. Run one
@@ -188,7 +198,7 @@ Do not use these on managed files:
 
 ## Existing-file read proof and expect_hash
 
-Every `replace` and `apply` **must** include `expect_hash` from the most recent
+Every `replace`, `patch`, and `apply` **must** include `expect_hash` from the most recent
 `uni-edit read FILE ... --agent` for that file. The `revision` is the current
 SHA-256. A focused read counts as proof because it returns the revision and
 exact anchor text. Do not reuse a revision from before any write.
@@ -237,7 +247,7 @@ Example compact output (`read FILE --lines 4-4 --agent`):
 {"revision":"...","risks":[],"lines":[{"number":4,"text":"// @version      1.15\n"}]}
 ```
 
-### Anchor source rules (read before replace)
+### Anchor source rules (read before replace or patch)
 
 When building `--old` / `--new` or `--old-file` / `--new-file`:
 
@@ -251,7 +261,9 @@ For search by pattern (not line range), use `rg -n 'pattern' FILE`.
 
 ### Writes
 
-`replace`/`apply` require `expect_hash` by default. Managed paths reject `--no-require-hash`; the flag is only for deliberate unmanaged writes.
+`replace`/`apply` require `expect_hash` by default. `patch` is always
+revision-bound and should be called with `--expect-hash` from the immediately
+preceding read. Managed paths never allow a hashless write.
 
 `create` has no `expect_hash`: it uses OS-exclusive absence proof, complete
 candidate preflight, reload, and built-in verify. It rejects every existing
@@ -278,6 +290,35 @@ uni-edit replace path/to/file \
   --expect-hash SHA256 \
   --agent
 ```
+
+## Patch pattern
+
+For a known-position edit, prefer a UTF-8 hunk-only patch from stdin:
+
+```bash
+uni-edit patch path/to/file - --expect-hash REVISION --agent <<'PATCH'
+@@ -10,2 +10,2 @@
+ context
+-before
++after
+PATCH
+```
+
+`PATCH_SOURCE` can also be a UTF-8 file. Hunk-only input omits redundant
+`---` / `+++` labels and avoids JSON quoting, repeated target paths, and
+temporary old/new fragment files. When headers are present they never select
+the target; the CLI `FILE` is authoritative.
+
+Patch is zero-fuzz: coordinates, counts, context, removed lines, hunk order,
+and `\ No newline at end of file` must match the read revision exactly. It does
+not search for nearby text or ignore whitespace. Multi-file, create/delete,
+rename/copy, mode, and binary patches are rejected.
+
+Patch text is UTF-8 even when the target is GBK or UTF-16. Untouched/context
+lines keep their exact LF, CRLF, CR, or EOF state; added lines use the effective
+newline policy. Use `--dry-run` for broad, migration-sensitive, or
+user-requested review. It performs the same revision and candidate checks
+without writing.
 
 ## Version bump (userscript / package headers)
 
@@ -334,7 +375,7 @@ needs.
 
 ## After editing
 
-Every `create`, `replace`, and `apply` verifies regardless of plain, `--json`,
+Every `create`, `replace`, `patch`, and `apply` verifies regardless of plain, `--json`,
 or `--agent` presentation. If the compact result says `ok: false`, stop and
 report the issues. Use explicit `verify FILE --json` only for diagnosis or
 independent audit evidence.

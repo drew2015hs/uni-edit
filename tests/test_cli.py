@@ -24,6 +24,7 @@ from uni_edit.core import (
     create_file,
     detect_encoding,
     inspect_file,
+    patch_file,
     path_policy,
     read_file,
     replace_in_file,
@@ -1724,6 +1725,421 @@ class UniEditTests(unittest.TestCase):
 
             self.assertEqual(context.exception.code, "create_recovery_required")
             self.assertEqual(target.read_bytes(), b"ours\n")
+
+    def test_patch_file_preserves_configured_gbk_and_crlf(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / ".uni-edit.toml").write_text(
+                (
+                    '[defaults]\nencoding = "gbk"\n'
+                    'newline = "require-crlf"\nmanaged = true\n'
+                ),
+                encoding="utf-8",
+            )
+            target = root / "legacy.txt"
+            target.write_bytes("第一行\r\n修改前\r\n最后一行\r\n".encode("gbk"))
+            revision = str(read_file(target)["sha256"])
+            patch_text = (
+                "--- a/ignored.txt\n"
+                "+++ b/ignored.txt\n"
+                "@@ -2 +2 @@\n"
+                "-修改前\n"
+                "+修改后\n"
+            )
+
+            result = patch_file(
+                target,
+                patch_text,
+                expect_hash=revision,
+                auto_verify=True,
+            )
+
+            self.assertTrue(result["changed"])
+            self.assertEqual(result["hunk_count"], 1)
+            self.assertNotIn("match_count", result)
+            self.assertNotIn("matched_text", result)
+            self.assertTrue(result["verified"]["ok"])
+            self.assertEqual(
+                target.read_bytes(),
+                "第一行\r\n修改后\r\n最后一行\r\n".encode("gbk"),
+            )
+
+    def test_patch_file_preserves_utf16_bom(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / ".uni-edit.toml").write_text(
+                (
+                    '[defaults]\nencoding = "utf-16-le"\n'
+                    'newline = "require-crlf"\nmanaged = true\n'
+                ),
+                encoding="utf-8",
+            )
+            target = root / "utf16.txt"
+            target.write_bytes(
+                b"\xff\xfe" + "first\r\nbefore\r\nlast\r\n".encode("utf-16-le")
+            )
+            revision = str(read_file(target)["sha256"])
+            patch_text = (
+                "--- old-label\n"
+                "+++ new-label\n"
+                "@@ -2 +2 @@\n"
+                "-before\n"
+                "+after\n"
+            )
+
+            result = patch_file(
+                target,
+                patch_text,
+                expect_hash=revision,
+                auto_verify=True,
+            )
+
+            self.assertTrue(result["verified"]["ok"])
+            self.assertEqual(
+                target.read_bytes(),
+                b"\xff\xfe" + "first\r\nafter\r\nlast\r\n".encode("utf-16-le"),
+            )
+
+    def test_patch_file_preserves_untouched_mixed_newlines(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / ".uni-edit.toml").write_text(
+                (
+                    '[defaults]\nencoding = "utf-8"\n'
+                    'newline = "preserve"\nmanaged = true\n'
+                ),
+                encoding="utf-8",
+            )
+            target = root / "mixed.txt"
+            target.write_bytes(b"alpha\r\nbeta\ngamma\r")
+            revision = str(read_file(target)["sha256"])
+            patch_text = (
+                "--- a/mixed.txt\n"
+                "+++ b/mixed.txt\n"
+                "@@ -2 +2 @@\n"
+                "-beta\n"
+                "+BETA\n"
+            )
+
+            result = patch_file(
+                target,
+                patch_text,
+                expect_hash=revision,
+                auto_verify=True,
+            )
+
+            self.assertTrue(result["verified"]["ok"])
+            self.assertEqual(target.read_bytes(), b"alpha\r\nBETA\r\ngamma\r")
+
+    def test_patch_file_applies_explicit_whole_file_newline_migration(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / ".uni-edit.toml").write_text(
+                (
+                    '[defaults]\nencoding = "utf-8"\n'
+                    'newline = "migrate-lf"\nmanaged = true\n'
+                ),
+                encoding="utf-8",
+            )
+            target = root / "migrate.txt"
+            target.write_bytes(b"alpha\r\nbefore\r\nlast\r\n")
+            revision = str(read_file(target)["sha256"])
+
+            result = patch_file(
+                target,
+                "@@ -2 +2 @@\n-before\n+after\n",
+                expect_hash=revision,
+                auto_verify=True,
+            )
+
+            self.assertTrue(result["verified"]["ok"])
+            self.assertEqual(target.read_bytes(), b"alpha\nafter\nlast\n")
+
+    def test_patch_file_hunk_only_preserves_no_final_newline(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir) / "eof.txt"
+            target.write_bytes(b"first\nbefore")
+            revision = str(read_file(target)["sha256"])
+            patch_text = (
+                "@@ -2 +2 @@\n"
+                "-before\n"
+                "\\ No newline at end of file\n"
+                "+after\n"
+                "\\ No newline at end of file\n"
+            )
+
+            result = patch_file(
+                target,
+                patch_text,
+                expect_hash=revision,
+                auto_verify=True,
+            )
+
+            self.assertTrue(result["verified"]["ok"])
+            self.assertEqual(target.read_bytes(), b"first\nafter")
+
+    def test_patch_file_dry_run_previews_without_writing(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir) / "preview.txt"
+            original = b"first\nbefore\nlast\n"
+            target.write_bytes(original)
+            revision = str(read_file(target)["sha256"])
+            patch_text = (
+                "@@ -2 +2 @@\n"
+                "-before\n"
+                "+after\n"
+            )
+
+            with mock.patch("uni_edit.core.write_atomic") as write_atomic:
+                result = patch_file(
+                    target,
+                    patch_text,
+                    expect_hash=revision,
+                    dry_run=True,
+                )
+            write_atomic.assert_not_called()
+
+            self.assertTrue(result["ok"])
+            self.assertTrue(result["preview"])
+            self.assertTrue(result["changed"])
+            self.assertEqual(result["before_sha256"], revision)
+            self.assertNotEqual(result["after_sha256"], revision)
+            self.assertEqual(result["hunk_count"], 1)
+            self.assertNotIn("match_count", result)
+            self.assertNotIn("matched_text", result)
+            self.assertIn("-before", result["diff"])
+            self.assertIn("+after", result["diff"])
+            self.assertEqual(target.read_bytes(), original)
+
+            written = patch_file(
+                target,
+                patch_text,
+                expect_hash=revision,
+                auto_verify=True,
+            )
+            self.assertEqual(written["after_sha256"], result["after_sha256"])
+
+    def test_patch_file_rejects_no_change_without_writing(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir) / "same.txt"
+            original = b"same\n"
+            target.write_bytes(original)
+            revision = str(read_file(target)["sha256"])
+            patch_text = "@@ -1 +1 @@\n-same\n+same\n"
+
+            with mock.patch("uni_edit.core.write_atomic") as write_atomic:
+                with self.assertRaises(UniEditError) as context:
+                    patch_file(
+                        target,
+                        patch_text,
+                        expect_hash=revision,
+                    )
+
+            write_atomic.assert_not_called()
+            self.assertEqual(context.exception.code, "patch_no_change")
+            self.assertEqual(target.read_bytes(), original)
+
+    def test_patch_file_rejects_policy_failures_without_writing(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / ".uni-edit.toml").write_text(
+                '[defaults]\nencoding = "utf-8"\nnewline = "lf"\n',
+                encoding="utf-8",
+            )
+            target = root / "mixed.txt"
+            original = b"first\r\nsecond\n"
+            target.write_bytes(original)
+            revision = str(read_file(target)["sha256"])
+
+            with self.assertRaises(UniEditError) as context:
+                patch_file(
+                    target,
+                    "@@ -2 +2 @@\n-second\n+updated\n",
+                    expect_hash=revision,
+                )
+            self.assertEqual(context.exception.code, "candidate_verification_failed")
+            self.assertEqual(target.read_bytes(), original)
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir) / "ambiguous.txt"
+            original = "héllo\n".encode("utf-8")
+            target.write_bytes(original)
+            revision = str(read_file(target)["sha256"])
+
+            with self.assertRaises(UniEditError) as context:
+                patch_file(
+                    target,
+                    "@@ -1 +1 @@\n-héllo\n+hello\n",
+                    expect_hash=revision,
+                )
+            self.assertEqual(context.exception.code, "ambiguous_encoding")
+            self.assertEqual(target.read_bytes(), original)
+
+    def test_patch_file_uses_cli_target_not_header_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            target = root / "selected.txt"
+            decoy = root / "header-target.txt"
+            target.write_bytes(b"before\n")
+            decoy.write_bytes(b"decoy\n")
+            revision = str(read_file(target)["sha256"])
+            patch_text = (
+                "diff --git a/header-target.txt b/header-target.txt\n"
+                "index 1111111..2222222 100644\n"
+                "--- a/header-target.txt\n"
+                "+++ b/header-target.txt\n"
+                "@@ -1 +1 @@\n"
+                "-before\n"
+                "+after\n"
+            )
+
+            patch_file(
+                target,
+                patch_text,
+                expect_hash=revision,
+                auto_verify=True,
+            )
+
+            self.assertEqual(target.read_bytes(), b"after\n")
+            self.assertEqual(decoy.read_bytes(), b"decoy\n")
+
+    def test_patch_file_rejects_stale_context_and_hash_without_writing(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir) / "strict.txt"
+            original = b"before\n"
+            target.write_bytes(original)
+            revision = str(read_file(target)["sha256"])
+            stale_context = (
+                "@@ -1 +1 @@\n"
+                "-different\n"
+                "+after\n"
+            )
+            valid_patch = (
+                "@@ -1 +1 @@\n"
+                "-before\n"
+                "+after\n"
+            )
+
+            with self.assertRaises(UniEditError) as context:
+                patch_file(
+                    target,
+                    stale_context,
+                    expect_hash=revision,
+                )
+            self.assertEqual(context.exception.code, "patch_context_mismatch")
+            self.assertEqual(target.read_bytes(), original)
+
+            with self.assertRaises(UniEditError) as context:
+                patch_file(
+                    target,
+                    valid_patch,
+                    expect_hash="0" * 64,
+                )
+            self.assertEqual(context.exception.code, "hash_mismatch")
+            self.assertEqual(target.read_bytes(), original)
+
+    def test_patch_file_rejects_malformed_and_multifile_input_without_writing(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir) / "strict.txt"
+            original = b"before\n"
+            target.write_bytes(original)
+            revision = str(read_file(target)["sha256"])
+            cases = (
+                (
+                    "@@ -1 +1 @@\n"
+                    "?before\n",
+                    "invalid_patch",
+                ),
+                (
+                    "--- a/one.txt\n"
+                    "+++ b/one.txt\n"
+                    "@@ -1 +1 @@\n"
+                    "-before\n"
+                    "+after\n"
+                    "--- a/two.txt\n"
+                    "+++ b/two.txt\n"
+                    "@@ -1 +1 @@\n"
+                    "-two\n"
+                    "+TWO\n",
+                    "unsupported_patch_operation",
+                ),
+            )
+
+            for patch_text, expected_code in cases:
+                with self.subTest(expected_code=expected_code):
+                    with self.assertRaises(UniEditError) as context:
+                        patch_file(
+                            target,
+                            patch_text,
+                            expect_hash=revision,
+                        )
+                    self.assertEqual(context.exception.code, expected_code)
+                    self.assertEqual(target.read_bytes(), original)
+
+    def test_patch_file_rejects_unencodable_candidate_without_writing(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / ".uni-edit.toml").write_text(
+                (
+                    '[defaults]\nencoding = "gbk"\n'
+                    'newline = "require-lf"\nmanaged = true\n'
+                ),
+                encoding="utf-8",
+            )
+            target = root / "legacy.txt"
+            original = b"before\n"
+            target.write_bytes(original)
+            revision = str(read_file(target)["sha256"])
+            patch_text = (
+                "@@ -1 +1 @@\n"
+                "-before\n"
+                "+emoji \U0001f600\n"
+            )
+
+            with self.assertRaises(UniEditError) as context:
+                patch_file(
+                    target,
+                    patch_text,
+                    expect_hash=revision,
+                )
+
+            self.assertEqual(context.exception.code, "encode_failed")
+            self.assertEqual(target.read_bytes(), original)
+
+    def test_patch_file_rejects_concurrent_modification(self) -> None:
+        import uni_edit.core as core_module
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir) / "race.txt"
+            target.write_bytes(b"before\n")
+            revision = str(read_file(target)["sha256"])
+            patch_text = (
+                "@@ -1 +1 @@\n"
+                "-before\n"
+                "+after\n"
+            )
+            real_write_atomic = core_module.write_atomic
+
+            def race_write(path: Path, data: bytes, **kwargs: object) -> None:
+                target.write_bytes(b"concurrent\n")
+                real_write_atomic(path, data, **kwargs)
+
+            with mock.patch.object(
+                core_module,
+                "write_atomic",
+                side_effect=race_write,
+            ):
+                with self.assertRaises(UniEditError) as context:
+                    patch_file(
+                        target,
+                        patch_text,
+                        expect_hash=revision,
+                    )
+
+            self.assertEqual(context.exception.code, "concurrent_modification")
+            self.assertEqual(target.read_bytes(), b"concurrent\n")
 
 
 if __name__ == "__main__":

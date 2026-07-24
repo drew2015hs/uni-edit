@@ -14,6 +14,7 @@ Then make one verified write with the returned `revision`:
 
 ```bash
 ./uni-edit replace ... --expect-hash REVISION --agent
+./uni-edit patch FILE - --expect-hash REVISION --agent
 ./uni-edit apply - --agent
 ```
 
@@ -25,9 +26,12 @@ one call:
 ```
 
 Use full `read FILE --agent` only when file-level context is needed or the
-anchor may not be unique. Every existing-file `replace`/`apply` write must
-include the `revision` from the most recent read as `--expect-hash` or
-`expect_hash`. `create` instead requires an absent target and existing parent.
+anchor may not be unique. Every existing-file `replace`/`patch`/`apply` write
+must include the `revision` from the most recent read as `--expect-hash` or
+`expect_hash`. For a known-position edit, prefer `patch FILE -` with a
+single-file, zero-fuzz hunk-only diff: it avoids temporary fragments and JSON
+escaping, and the CLI target remains authoritative. `create` instead requires
+an absent target and existing parent.
 `ok: true` means built-in verification passed; use explicit `inspect --json`
 or `verify --json` only for diagnostics and audits.
 

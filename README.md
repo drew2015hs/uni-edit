@@ -37,6 +37,18 @@ Use the `revision` returned by the read as `expect_hash`:
 EOF
 ```
 
+For a known-position edit, `patch` avoids JSON escaping and temporary old/new
+fragments. The patch source is a UTF-8 file or `-` for stdin; hunk-only input
+keeps the second call compact:
+
+```bash
+./uni-edit patch path/to/file - --expect-hash REVISION_FROM_READ --agent <<'PATCH'
+@@ -10 +10 @@
+-before
++after
+PATCH
+```
+
 For a new path, do not create a native placeholder. Create and verify it in one
 exclusive call:
 
@@ -132,6 +144,43 @@ trailing newline state remain exact unless `--newline lf|crlf|cr` is supplied.
 Safely replaces one text fragment. By default it fails if the target matches
 more than once. Every presentation mode performs candidate validation and
 post-write verification; `--agent` returns a compact verified result.
+
+### `patch`
+
+Applies one strict unified diff to the existing file named on the command line:
+
+```bash
+uni-edit patch path/to/file - --expect-hash sha256-here --agent <<'PATCH'
+@@ -10,2 +10,2 @@
+ context
+-before
++after
+PATCH
+```
+
+`PATCH_SOURCE` is a UTF-8 file path or `-` for stdin. When Bash supplies stdin,
+quote the heredoc delimiter as shown; the guard rejects unquoted heredocs
+because shell expansion can change patch bytes. A normal `---` / `+++`
+header pair is accepted, but hunk-only input is also valid and saves prompt,
+shell, and JSON-escaping tokens. The CLI `FILE` is always authoritative; patch
+headers are never resolved, opened, or used to redirect the write.
+
+Patch application is deliberately stricter than `patch(1)` or `git apply`:
+hunk coordinates, counts, order, context, removed text, and no-final-newline
+markers must match exactly. There is no offset search, whitespace tolerance, or
+fuzz. Multi-file, create/delete, rename/copy, mode-only, and binary patches are
+rejected before writing.
+
+The patch transport is UTF-8, independently of the target encoding. Untouched
+and context lines retain their exact LF, CRLF, or CR terminators; added lines
+use the effective newline policy. `\ No newline at end of file` controls the
+corresponding old or new EOF state. The complete candidate still passes normal
+encoding, BOM, text-safety, newline-policy, atomic-write, and post-write
+verification.
+
+Use `--dry-run` to run the same revision, patch, and candidate checks without
+writing. It returns a bounded decoded diff and candidate revision; adjust
+`--max-diff-lines` only when the review needs more output.
 
 ### `apply`
 
@@ -307,7 +356,7 @@ In an **already open** Claude Code session, run `/reload-plugins` so SessionStar
 
 ## Write safety boundary
 
-Every `create`, `replace`, and `apply` operation encodes and profiles the
+Every `create`, `replace`, `patch`, and `apply` operation encodes and profiles the
 complete candidate in memory before touching the destination. The candidate
 must round-trip and satisfy text-safety, encoding, BOM, and newline policy.
 Binary-like content, including any unsafe C0/DEL control character, is
@@ -373,7 +422,8 @@ The current implementation supports:
 It also supports `utf-8-sig` configuration, ambiguity reporting for UTF-8/GBK
 candidates, explicit preserve/require/migrate newline policy, structured
 insertion/span edits, byte-span replacement, bounded decoded diff/preview,
-exclusive verified creation, preflight-validated atomic replacement, and
+exclusive verified creation, revision-bound zero-fuzz unified patching,
+preflight-validated atomic replacement, and
 `verify --changed`. It does not yet implement AST-aware edits or an MCP server.
 
 ## Quality and releases

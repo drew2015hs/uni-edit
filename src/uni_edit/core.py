@@ -18,6 +18,7 @@ from .config import (
     Rule,
     discover_config,
 )
+from .unified_diff import UnifiedDiffError, apply_unified_patch, parse_unified_diff
 
 
 BOM_BYTES = {
@@ -355,6 +356,70 @@ def replace_in_file(
     result = finalize_write(loaded, updated_text, match_count=match_count, used_old=used_old)
     if auto_verify:
         enrich_write_result(result, loaded.path, config_path)
+    return result
+
+
+def patch_file(
+    file_path: Path,
+    patch_text: str,
+    expect_hash: str | None,
+    config_path: Path | None = None,
+    *,
+    auto_verify: bool = False,
+    dry_run: bool = False,
+    max_diff_lines: int = DEFAULT_MAX_DIFF_LINES,
+) -> dict[str, object]:
+    loaded = load_file(file_path, config_path=config_path)
+    check_expected_hash(loaded, expect_hash, file_path, require_hash=True)
+    ensure_write_safe(loaded)
+    try:
+        patch = parse_unified_diff(patch_text)
+        target_newline = resolve_write_newline(
+            loaded.rule.newline,
+            loaded.profile.dominant_newline,
+        )
+        application = apply_unified_patch(
+            loaded.text,
+            patch,
+            addition_newline=target_newline,
+        )
+    except UnifiedDiffError as error:
+        raise UniEditError(str(error), code=error.code) from error
+
+    if application.text == loaded.text:
+        raise UniEditError(
+            "patch produces no content change",
+            code="patch_no_change",
+        )
+
+    updated_text = apply_newline_write_policy(loaded.rule.newline, application.text)
+    hunk_count = application.hunk_count
+    if dry_run:
+        result = preview_candidate(
+            loaded,
+            updated_text,
+            match_count=hunk_count,
+            max_diff_lines=max_diff_lines,
+        )
+    else:
+        result = finalize_write(
+            loaded,
+            updated_text,
+            match_count=hunk_count,
+            used_old="",
+        )
+        if auto_verify:
+            enrich_write_result(result, loaded.path, config_path)
+    result.pop("match_count", None)
+    result.pop("matched_text", None)
+    result["hunk_count"] = hunk_count
+    result["added_lines"] = application.added_lines
+    result["removed_lines"] = application.removed_lines
+    result["context_lines"] = application.context_lines
+    result["patch_headers"] = {
+        "old": patch.old_label,
+        "new": patch.new_label,
+    }
     return result
 
 

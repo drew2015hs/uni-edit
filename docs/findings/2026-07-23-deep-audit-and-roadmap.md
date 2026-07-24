@@ -113,7 +113,7 @@ Statuses are `open`, `in_progress`, `done`, or `accepted`. Priorities are P0 (tr
 | A14 | P1 | done | Managed-only changed-file scope and `--all-files` diagnostics are implemented; successful JSON still emits full profiles. | `verify --changed --agent` emits a compact summary and failures only; detailed JSON remains available for diagnosis. |
 | A15 | P1 | accepted | Atomic replacement preserves mode only; inode identity, hardlinks, xattrs, ACLs, flags, and ownership semantics are not fully preserved. | ADR-0014 narrows the guarantee: mode, owner/group, and available xattrs are preserved; hardlinks/flags are rejected; inode, timestamps, ACLs, and unavailable xattr APIs remain outside the guarantee. |
 | A16 | P1 | done | Full skill injection costs roughly 3k model tokens at startup/clear/compact and is duplicated by plugin skill discovery. | SessionStart is 586 bytes and points to the detailed skill for on-demand loading. |
-| A17 | P1 | done | Required `inspect -> read -> write -> verify` repeats profile loading and verification already embedded in JSON writes. | Normal local edit is a focused `read --agent` followed by a verified `replace`/`apply --agent`; inspect and verify are diagnostic. |
+| A17 | P1 | done | Required `inspect -> read -> write -> verify` repeats profile loading and verification already embedded in JSON writes. | Normal local edit is a focused `read --agent` followed by a verified `replace`/`patch`/`apply --agent`; inspect and verify are diagnostic. |
 | A18 | P1 | done | `read --lines --json` duplicates content in `text` and `lines[].text`; write responses echo full profile and matched text. | Agent format returns only revision, risk flags, selected lines, and a compact verified result; detailed JSON remains backward compatible. |
 | A19 | P1 | done | Hook implementation starts multiple Bash/Python/CLI processes per tool call. | Each entry hook invokes one Python decision process; bundled policy and verification APIs run in-process, with CLI fallback only when the bundle cannot be imported. |
 | A20 | P1 | done | Missing `--old-file` and some filesystem failures escape as Python tracebacks instead of structured errors. | Parser, missing fragment/spec, and expected filesystem failures return stable error JSON and nonzero status. |
@@ -124,7 +124,7 @@ Statuses are `open`, `in_progress`, `done`, or `accepted`. Priorities are P0 (tr
 | A25 | P1 | done | There is no dry-run, decoded diff, or preview for legacy files. | `preview`/`apply --dry-run` run candidate preflight without writes; `diff` decodes the checkout-filtered Git baseline and current bytes, with bounded output. |
 | A26 | P1 | done | No `init --scan`, `doctor`, `config check`, or `explain FILE`; onboarding relies on copying templates. | Proposal generation, strict/reachability validation, policy explanation, and environment/adapter health checks have CLI coverage. |
 | A27 | P1 | done | Wide consumer defaults make every text file pay the legacy workflow cost. | Consumer templates default to `managed = false`, proposal/exact-risk rules opt paths in, and wide mode is documented as an explicit repository choice. |
-| A28 | P1 | done | Claude E2E deny tests reset the target before asserting unchanged; success did not require the self-verifying agent workflow. | Deny assertions observe actual bytes without resetting fixtures; success requires `read --agent` plus `replace`/`apply --agent`. |
+| A28 | P1 | done | Claude E2E deny tests reset the target before asserting unchanged; success did not require the self-verifying agent workflow. | Deny assertions observe actual bytes without resetting fixtures; success requires `read --agent` plus `replace`/`patch`/`apply --agent`. |
 | A29 | P1 | done | Windows hook runner silently succeeds when Bash is unavailable; adapter enforcement levels differ. | Missing Git Bash exits nonzero; docs and `doctor` report `hard_guardrail`, `guidance_only`, or `unavailable`, with the full Claude hook bundle checked. |
 | A30 | P2 | open | Supported encodings omit GB18030, Big5, Shift-JIS, and common legacy Western code pages. | Add only from validated consumer demand with round-trip fixtures. |
 | A31 | P2 | done | UTF-16-without-BOM detection was a narrow NUL heuristic with no confidence/explanation model. | ADR-0024: profiles expose confidence, explicit-rule requirement, and structured evidence; seeded endian fuzz coverage passes; probable and ambiguous auto detections reject writes until configured. |
@@ -133,7 +133,7 @@ Statuses are `open`, `in_progress`, `done`, or `accepted`. Priorities are P0 (tr
 | A34 | P2 | done | Static checks were not clean: Mypy reported source errors and Ruff reported the intentional test bootstrap import order. | ADR-0021: repository-wide Ruff, strict Mypy, focused renderer regression, and the Python 3.12 quality CI job pass. |
 | A35 | P2 | done | Documentation contained stale decisions, including pre-stdin spec-staging terminology and contradictory backlog status. | ADR-0023: one canonical register, explicit archive/supersession markers, resolved local links, and CI-enforced documentation checks agree. |
 | A36 | P1 | done | Creating a managed file requires an unsafe native placeholder before `uni-edit` can obtain a revision. | ADR-0027: `create` preflights the complete rule-driven candidate, wins absence with exclusive OS creation, reloads and verifies the result, and refuses collisions, races, ambiguous auto encoding, and policy conflicts without overwriting an existing directory entry. |
-| A37 | P1 | open | Existing-file edits still require literal fragments, temporary old/new files, or a tool-specific JSON spec. | Accept one-file unified diffs through a revision-bound, zero-fuzz patch path that preserves byte semantics and never trusts patch header paths. |
+| A37 | P1 | done | Existing-file edits still require literal fragments, temporary old/new files, or a tool-specific JSON spec. | ADR-0028: `patch FILE PATCH_SOURCE` accepts UTF-8 single-file or hunk-only diffs, binds every write to the read revision and CLI target, applies with zero fuzz, preserves target encoding/newline/EOF semantics, and offers the same preflight as a non-writing dry-run. |
 | A38 | P1 | open | When only an anchor is known, agents must run `rg`, translate line numbers, and then issue a focused read. | Add bounded literal anchor search with deterministic zero/unique/multiple-match behavior, context windows, and the full-file revision. |
 | A39 | P1 | open | Truncated reads expose a next line but require callers to reconstruct the path, range, revision, and limits manually. | Return a versioned continuation token bound to the resolved path, revision, selected range, policy evidence, and budgets; stale or malformed tokens fail closed. |
 | A40 | P1 | open | Agent read budgets count decoded content but omit JSON objects, escaping, metadata, and the final newline; actual stdout can exceed the advertised limit. | Measure the exact compact serialization and choose the largest complete-line prefix whose final stdout satisfies byte and deterministic token budgets. |
@@ -211,7 +211,7 @@ Status: done on 2026-07-23 under ADR-0016. Detailed JSON remains compatible;
 the compact format is an explicit agent-oriented presentation.
 
 - focused `read` returns revision plus risk flags;
-- `replace`/`apply` verify by default regardless of presentation format;
+- `replace`/`patch`/`apply` verify by default regardless of presentation format;
 - explicit inspect and explicit post-write verify become diagnostic, not routine;
 - compact agent JSON removes duplicate text/profile fields.
 
@@ -308,7 +308,9 @@ With S3.0 and S3.1 complete, the active ordering is:
 - S3.3 agent ergonomics (A36-A40) is in progress under ADR-0026:
   - S3.3.1 closed A36 under ADR-0027 with rule-driven exclusive, preflighted,
     and post-verified `create`;
-  - S3.3.2 revision-bound, zero-fuzz single-file `patch`;
+  - S3.3.2 closed A37 under ADR-0028 with target-authoritative,
+    revision-bound, zero-fuzz unified `patch`, including hunk-only stdin,
+    exact newline/EOF handling, and non-writing candidate preview;
   - S3.3.3 bounded literal `read --find` context;
   - S3.3.4 stale-safe direct read continuation;
   - S3.3.5 final compact-envelope byte/token enforcement;
