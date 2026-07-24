@@ -554,7 +554,8 @@ flowchart TB
 | 12 | 消歧文档落点 | **skill + deny 双写** |
 | 14 | unified patch | **CLI target authoritative + revision-bound + zero-fuzz**；hunk-only 是节省 token 的正式输入形式（ADR-0028） |
 | 15 | 聚焦 literal read | `read --find` 在 **exact decoded snapshot** 上查找，歧义位置有界，重复匹配必须显式 `--occurrence`（ADR-0029） |
-| 16 | 截断续读 | 线性截断使用 `read --continue TOKEN --agent`；token 绑定 canonical path、raw revision、剩余实际范围、effective policy/config mode 与 limits（ADR-0030） |
+| 16 | 截断续读 | 线性截断使用 `read --continue TOKEN --agent`；`uec2` token 绑定 canonical path、raw revision、剩余实际范围、effective policy/config mode、limits 与 budget scope（ADR-0030/0031） |
+| 17 | agent 输出预算 | 64 KiB / 8192 默认限制覆盖 exact compact UTF-8 stdout、全部 metadata/token 与唯一末尾 LF；详细 JSON 保留 content 语义（ADR-0031） |
 
 ### 受管文件判定（策略 1）
 
@@ -580,8 +581,9 @@ flowchart TB
 
 同一只读分类允许 shell-safe 的
 `uni-edit read --continue TOKEN --agent|--json`。续读不带 FILE，也不能覆盖
-config、selection 或 limits；token/path/policy/revision 漂移由 core 在返回
-任何续页文本前 fail closed。真实重定向或替换表达式仍被守卫拒绝。
+config、selection 或 limits，并且必须沿用 token 的 `compact`/`content`
+输出模式；scope、path、policy 或 revision 漂移由 core 在返回任何续页文本前
+fail closed。真实重定向或替换表达式仍被守卫拒绝。
 
 #### 安全边界
 

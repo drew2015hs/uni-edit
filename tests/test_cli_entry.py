@@ -205,7 +205,12 @@ class CliEntryTests(unittest.TestCase):
             self.assertEqual(payload["limited_by"], ["max_tokens"])
             self.assertEqual(payload["limits"]["max_bytes"], 64 * 1024)
             self.assertEqual(payload["limits"]["max_tokens"], 8192)
-            self.assertLessEqual(payload["returned"]["estimated_tokens"], 8192)
+            result_bytes = result.stdout.encode("utf-8")
+            self.assertLessEqual(len(result_bytes), 64 * 1024)
+            self.assertLessEqual(
+                max(len(result.stdout), (len(result_bytes) + 3) // 4),
+                8192,
+            )
             self.assertEqual(payload["total"]["lines"], 3000)
             self.assertEqual(payload["next_line"], payload["returned"]["lines"] + 1)
             self.assertTrue(payload["text"].endswith("\n"))
@@ -222,19 +227,34 @@ class CliEntryTests(unittest.TestCase):
             self.assertEqual(detailed_payload["text"], "line\n" * 3000)
             self.assertNotIn("truncated", detailed_payload)
 
-            follow_up = self.run_cli(
-                "read",
-                "--continue",
-                payload["continuation"],
-                "--agent",
-            )
-            follow_up_payload = json.loads(follow_up.stdout)
-            self.assertEqual(follow_up.returncode, 0, follow_up.stderr)
-            self.assertEqual(
-                follow_up_payload["lines"][0],
-                {"number": payload["next_line"], "text": "line\n"},
-            )
-            self.assertNotIn("truncated", follow_up_payload)
+            expected_line = payload["next_line"]
+            token = payload["continuation"]
+            page_count = 1
+            last_payload = payload
+            while token is not None:
+                follow_up = self.run_cli(
+                    "read",
+                    "--continue",
+                    token,
+                    "--agent",
+                )
+                self.assertEqual(follow_up.returncode, 0, follow_up.stderr)
+                follow_up_bytes = follow_up.stdout.encode("utf-8")
+                self.assertLessEqual(len(follow_up_bytes), 64 * 1024)
+                self.assertLessEqual(
+                    max(len(follow_up.stdout), (len(follow_up_bytes) + 3) // 4),
+                    8192,
+                )
+                follow_up_payload = json.loads(follow_up.stdout)
+                self.assertEqual(follow_up_payload["lines"][0]["number"], expected_line)
+                expected_line = follow_up_payload["lines"][-1]["number"] + 1
+                token = follow_up_payload.get("continuation")
+                last_payload = follow_up_payload
+                page_count += 1
+                self.assertLess(page_count, 10)
+
+            self.assertEqual(expected_line, 3001)
+            self.assertNotIn("truncated", last_payload)
 
     def test_cli_read_limits_are_configurable_in_structured_output(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -265,13 +285,15 @@ class CliEntryTests(unittest.TestCase):
                 "--max-bytes",
                 "3",
                 "--max-tokens",
-                "100",
+                "10000",
             )
-            oversized_payload = json.loads(oversized.stdout)
-            self.assertEqual(oversized.returncode, 0, oversized.stderr)
-            self.assertEqual(oversized_payload["text"], "")
-            self.assertEqual(oversized_payload["next_line"], 1)
-            self.assertIn("higher --max-bytes", oversized_payload["next_action"])
+            self.assertEqual(oversized.returncode, 1)
+            self.assertEqual(oversized.stdout, "")
+            oversized_payload = json.loads(oversized.stderr)
+            self.assertEqual(oversized_payload["error"], "read_budget_exceeded")
+            self.assertEqual(oversized_payload["limited_by"], ["max_bytes"])
+            self.assertGreater(oversized_payload["required_output"]["bytes"], 3)
+            self.assertIn("same ordinary read", oversized_payload["next_action"])
 
             plain = self.run_cli("read", str(path), "--max-bytes", "8")
             self.assertEqual(plain.returncode, 1)
@@ -287,40 +309,75 @@ class CliEntryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             path = root / "sample.txt"
-            path.write_bytes("你好\r\n第二行\r\n".encode("gbk"))
+            first_line = '你好 "quoted" \\\\ tab\t nul\x00\r\n'
+            path.write_bytes((first_line + "第二行\r\n").encode("gbk"))
 
-            result = self.run_cli("read", str(path), "--lines", "1-1", "--agent")
+            arguments = ("read", str(path), "--lines", "1-1", "--agent")
+            result = self.run_cli(*arguments)
 
             self.assertEqual(result.returncode, 0, result.stderr)
             payload = json.loads(result.stdout)
             self.assertEqual(set(payload), {"revision", "risks", "lines"})
-            self.assertEqual(payload["lines"], [{"number": 1, "text": "你好\r\n"}])
+            self.assertEqual(payload["lines"], [{"number": 1, "text": first_line}])
             self.assertIn("encoding:gbk", payload["risks"])
             self.assertIn("newline:crlf", payload["risks"])
             self.assertNotIn("text", payload)
-            self.assertEqual(result.stdout.count("\n"), 1)
+
+            raw = subprocess.run(
+                [str(UNI_EDIT), *arguments],
+                cwd=ROOT,
+                capture_output=True,
+            )
+            self.assertEqual(raw.returncode, 0, raw.stderr)
+            self.assertEqual(raw.stdout, result.stdout.encode("utf-8"))
+            self.assertEqual(raw.stdout[-1:], b"\n")
+            self.assertEqual(raw.stdout.count(b"\n"), 1)
+            self.assertFalse(raw.stdout.endswith(b"\r\n"))
+            raw_text = raw.stdout.decode("utf-8")
+            estimated_tokens = max(len(raw_text), (len(raw.stdout) + 3) // 4)
+            self.assertLessEqual(len(raw.stdout), 64 * 1024)
+            self.assertLessEqual(estimated_tokens, 8192)
 
     def test_cli_read_continuation_is_direct_bounded_and_fail_closed(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             path = root / "sample.txt"
-            original = b"1\n2\n3\n4\n"
+            line_texts = [f"{number}" * 400 + "\n" for number in range(1, 5)]
+            original = "".join(line_texts).encode("utf-8")
             path.write_bytes(original)
 
-            first = self.run_cli(
-                "read",
-                str(path),
-                "--lines",
-                "1-4",
-                "--max-bytes",
-                "2",
-                "--max-tokens",
-                "100",
-                "--agent",
-            )
-            self.assertEqual(first.returncode, 0, first.stderr)
-            first_payload = json.loads(first.stdout)
-            self.assertEqual(first_payload["lines"], [{"number": 1, "text": "1\n"}])
+            first = None
+            first_payload = None
+            budget = None
+            for candidate_budget in range(700, 1801, 100):
+                candidate = self.run_cli(
+                    "read",
+                    str(path),
+                    "--lines",
+                    "1-4",
+                    "--max-bytes",
+                    str(candidate_budget),
+                    "--max-tokens",
+                    "10000",
+                    "--agent",
+                )
+                if candidate.returncode != 0:
+                    continue
+                candidate_payload = json.loads(candidate.stdout)
+                if candidate_payload.get("truncated") and len(candidate_payload["lines"]) == 1:
+                    first = candidate
+                    first_payload = candidate_payload
+                    budget = candidate_budget
+                    break
+
+            self.assertIsNotNone(first)
+            self.assertIsNotNone(first_payload)
+            self.assertIsNotNone(budget)
+            assert first is not None
+            assert first_payload is not None
+            assert budget is not None
+            self.assertLessEqual(len(first.stdout.encode("utf-8")), budget)
+            self.assertEqual(first_payload["lines"], [{"number": 1, "text": line_texts[0]}])
             self.assertEqual(
                 first_payload["next_action"],
                 "Continue with read --continue CONTINUATION --agent.",
@@ -332,6 +389,20 @@ class CliEntryTests(unittest.TestCase):
 
             pages = [first_payload]
             token = first_payload["continuation"]
+            wrong_scope = self.run_cli(
+                "read",
+                "--continue",
+                token,
+                "--json",
+            )
+            self.assertEqual(wrong_scope.returncode, 1)
+            wrong_scope_payload = json.loads(wrong_scope.stderr)
+            self.assertEqual(
+                wrong_scope_payload["error"],
+                "continuation_scope_mismatch",
+            )
+            self.assertEqual(wrong_scope_payload["token_scope"], "compact")
+            self.assertEqual(wrong_scope_payload["requested_scope"], "content")
             while token is not None:
                 resumed = self.run_cli(
                     "read",
@@ -341,6 +412,7 @@ class CliEntryTests(unittest.TestCase):
                     cwd=Path(temp_dir).parent,
                 )
                 self.assertEqual(resumed.returncode, 0, resumed.stderr)
+                self.assertLessEqual(len(resumed.stdout.encode("utf-8")), budget)
                 resumed_payload = json.loads(resumed.stdout)
                 pages.append(resumed_payload)
                 token = resumed_payload.get("continuation")
@@ -348,10 +420,8 @@ class CliEntryTests(unittest.TestCase):
             self.assertEqual(
                 [entry for page in pages for entry in page["lines"]],
                 [
-                    {"number": 1, "text": "1\n"},
-                    {"number": 2, "text": "2\n"},
-                    {"number": 3, "text": "3\n"},
-                    {"number": 4, "text": "4\n"},
+                    {"number": number, "text": text}
+                    for number, text in enumerate(line_texts, start=1)
                 ],
             )
             self.assertNotIn("truncated", pages[-1])
@@ -363,11 +433,25 @@ class CliEntryTests(unittest.TestCase):
                 "--lines",
                 "1-4",
                 "--max-bytes",
-                "2",
+                "401",
                 "--json",
             )
             detailed_payload = json.loads(detailed.stdout)
             detailed_token = detailed_payload["read_limit"]["continuation"]
+            wrong_detailed_scope = self.run_cli(
+                "read",
+                "--continue",
+                detailed_token,
+                "--agent",
+            )
+            self.assertEqual(wrong_detailed_scope.returncode, 1)
+            wrong_detailed_payload = json.loads(wrong_detailed_scope.stderr)
+            self.assertEqual(
+                wrong_detailed_payload["error"],
+                "continuation_scope_mismatch",
+            )
+            self.assertEqual(wrong_detailed_payload["token_scope"], "content")
+            self.assertEqual(wrong_detailed_payload["requested_scope"], "compact")
             detailed_resumed = self.run_cli(
                 "read",
                 "--continue",
@@ -377,7 +461,7 @@ class CliEntryTests(unittest.TestCase):
             self.assertEqual(detailed_resumed.returncode, 0, detailed_resumed.stderr)
             self.assertEqual(
                 json.loads(detailed_resumed.stdout)["lines"],
-                [{"number": 2, "text": "2\n"}],
+                [{"number": 2, "text": line_texts[1]}],
             )
 
             conflicts = (
@@ -412,13 +496,13 @@ class CliEntryTests(unittest.TestCase):
             malformed = self.run_cli(
                 "read",
                 "--continue",
-                "uec1.invalid.invalid",
+                "uec2.invalid.invalid",
                 "--agent",
             )
             self.assertEqual(malformed.returncode, 1)
             malformed_payload = json.loads(malformed.stderr)
             self.assertEqual(malformed_payload["error"], "invalid_continuation")
-            self.assertNotIn("uec1.invalid.invalid", malformed.stderr)
+            self.assertNotIn("uec2.invalid.invalid", malformed.stderr)
 
             path.write_bytes(b"1\nchanged\n3\n4\n")
             stale = self.run_cli(

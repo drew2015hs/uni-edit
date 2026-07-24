@@ -18,6 +18,7 @@ from .core import (
     apply_spec_text,
     continue_read,
     create_file,
+    estimate_read_tokens,
     format_numbered_lines,
     inspect_file,
     parse_line_range,
@@ -106,7 +107,10 @@ def main(argv: list[str] | None = None) -> int:
                         "--continue requires --agent or --json",
                         code="invalid_arguments",
                     )
-                result = continue_read(args.continuation)
+                result = continue_read(
+                    args.continuation,
+                    result_meter=agent_read_result_metrics if args.agent else None,
+                )
                 if args.agent:
                     print_json(agent_read_result(result), compact=True)
                 else:
@@ -151,6 +155,7 @@ def main(argv: list[str] | None = None) -> int:
                 find_literal=args.find,
                 context_lines=args.context,
                 occurrence=args.occurrence,
+                result_meter=agent_read_result_metrics if args.agent else None,
             )
             if args.agent:
                 print_json(agent_read_result(result), compact=True)
@@ -433,16 +438,17 @@ def build_parser() -> argparse.ArgumentParser:
         "--max-bytes",
         type=int,
         help=(
-            "Maximum UTF-8 content bytes "
-            f"(agent default: {DEFAULT_AGENT_MAX_READ_BYTES}; structured output only)"
+            "Maximum read bytes (agent: final compact stdout; JSON: decoded content; "
+            f"agent default: {DEFAULT_AGENT_MAX_READ_BYTES}; structured output only)"
         ),
     )
     read_parser.add_argument(
         "--max-tokens",
         type=int,
         help=(
-            "Maximum deterministic estimated content tokens "
-            f"(agent default: {DEFAULT_AGENT_MAX_READ_TOKENS}; structured output only)"
+            "Maximum deterministic estimated read tokens (agent: final compact stdout; "
+            f"JSON: decoded content; agent default: {DEFAULT_AGENT_MAX_READ_TOKENS}; "
+            "structured output only)"
         ),
     )
     add_output_arguments(read_parser)
@@ -733,10 +739,15 @@ def error_next_action(
             "Start a fresh ordinary read for the reported line with deliberately "
             "higher structured-output limits."
         )
-    if code == "read_budget_exceeded":
+    if find_read and code == "read_budget_exceeded":
         return (
             "Re-run read --find with deliberately higher reported --max-bytes or "
             "--max-tokens so the complete matched line span fits."
+        )
+    if code == "read_budget_exceeded":
+        return (
+            "Re-run the same ordinary read with deliberately higher --max-bytes or "
+            "--max-tokens so the required compact response fits."
         )
     if code in {
         "continuation_too_large",
@@ -744,6 +755,7 @@ def error_next_action(
         "unsupported_continuation_version",
         "continuation_path_mismatch",
         "continuation_policy_mismatch",
+        "continuation_scope_mismatch",
         "stale_continuation",
     }:
         return (
@@ -836,10 +848,40 @@ def print_json(
     file: TextIO | None = None,
 ) -> None:
     if compact:
-        rendered = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-    else:
-        rendered = json.dumps(payload, ensure_ascii=False, indent=2)
-    print(rendered, file=file)
+        rendered = render_compact_json_line(payload)
+        destination = sys.stdout if file is None else file
+        if destination is sys.stdout:
+            sys.stdout.buffer.write(rendered)
+            sys.stdout.buffer.flush()
+        elif destination is sys.stderr:
+            sys.stderr.buffer.write(rendered)
+            sys.stderr.buffer.flush()
+        else:
+            destination.write(rendered.decode("utf-8"))
+            destination.flush()
+        return
+    rendered_text = json.dumps(payload, ensure_ascii=False, indent=2)
+    print(rendered_text, file=file)
+
+
+def render_compact_json_line(payload: dict[str, object]) -> bytes:
+    rendered = json.dumps(
+        payload,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        allow_nan=False,
+    )
+    return rendered.encode("utf-8") + b"\n"
+
+
+def compact_json_line_metrics(payload: dict[str, object]) -> tuple[int, int]:
+    rendered = render_compact_json_line(payload)
+    text = rendered.decode("utf-8")
+    return len(rendered), estimate_read_tokens(text)
+
+
+def agent_read_result_metrics(payload: dict[str, object]) -> tuple[int, int]:
+    return compact_json_line_metrics(agent_read_result(payload))
 
 
 def emit(
@@ -929,7 +971,7 @@ def agent_read_result(payload: dict[str, object]) -> dict[str, object]:
                 f"--{limit_name.replace('_', '-')}" for limit_name in limited_by
             )
             result["next_action"] = (
-                f"Line {next_line} alone exceeds the read budget; re-run "
+                f"No complete line plus compact metadata fits at line {next_line}; re-run "
                 f"--lines {next_line}-{next_line} --agent with a deliberately "
                 f"higher {limit_flags}."
             )

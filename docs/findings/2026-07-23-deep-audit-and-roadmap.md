@@ -136,7 +136,7 @@ Statuses are `open`, `in_progress`, `done`, or `accepted`. Priorities are P0 (tr
 | A37 | P1 | done | Existing-file edits still require literal fragments, temporary old/new files, or a tool-specific JSON spec. | ADR-0028: `patch FILE PATCH_SOURCE` accepts UTF-8 single-file or hunk-only diffs, binds every write to the read revision and CLI target, applies with zero fuzz, preserves target encoding/newline/EOF semantics, and offers the same preflight as a non-writing dry-run. |
 | A38 | P1 | done | When only an anchor is known, agents must run `rg`, translate line numbers, and then issue a focused read. | ADR-0029: `read --find` performs exact decoded-view literal search, returns bounded context plus the raw full-file revision, fails closed on zero/repeated matches, preserves the complete match span under byte/token budgets, and scans only bounded selected-window line spans with shared CR/LF semantics. |
 | A39 | P1 | done | Truncated reads expose a next line but require callers to reconstruct the path, range, revision, and limits manually. | ADR-0030: progressing linear truncations return a versioned shell-safe continuation bound to canonical path, raw revision, remaining actual range, semantic effective policy, config mode, and budgets; malformed, oversized, stale, path-drifted, or policy-drifted tokens fail closed. |
-| A40 | P1 | open | Agent read budgets count decoded content but omit JSON objects, escaping, metadata, and the final newline; actual stdout can exceed the advertised limit. | Measure the exact compact serialization and choose the largest complete-line prefix whose final stdout satisfies byte and deterministic token budgets. |
+| A40 | P1 | done | Agent read budgets counted decoded content but omitted JSON objects, escaping, metadata, continuation tokens, and the final newline; actual stdout could exceed the advertised limit. | ADR-0031: agent limits now measure the exact compact UTF-8 stdout plus one LF, select a maximal complete-line prefix, fail explicitly on fixed/mandatory envelopes, preserve JSON content semantics, and bind `uec2` continuations to their compact/content budget scope. |
 | A41 | P2 | open | Cross-file work has no all-preflight operation or conditional rollback after a mid-commit failure. | Add an existing-file batch apply with full preflight, per-file atomic replacement, reverse conditional rollback, and honest committed/rolled-back/partial states; do not claim cross-path atomic visibility. |
 | A42 | P1 | open | OpenCode injects the full skill on every session, and adapter doctor checks reuse Claude artifacts for unrelated hosts. | Share a sub-1KB bootstrap, keep detailed guidance on demand, and make adapter diagnostics platform-specific without overstating enforcement. |
 
@@ -305,7 +305,7 @@ With S3.0 and S3.1 complete, the active ordering is:
     continuation metadata;
 - S3.2 additional encodings (A30) remains open only for validated consumer
   demand; its demand gate does not block later approved stages;
-- S3.3 agent ergonomics (A36-A40) is in progress under ADR-0026:
+- S3.3 agent ergonomics (A36-A40) is complete under ADR-0026:
   - S3.3.1 closed A36 under ADR-0027 with rule-driven exclusive, preflighted,
     and post-verified `create`;
   - S3.3.2 closed A37 under ADR-0028 with target-authoritative,
@@ -319,7 +319,10 @@ With S3.0 and S3.1 complete, the active ordering is:
     canonical path and raw-revision binding, semantic policy/config validation,
     strict canonical decoding, zero-progress loop prevention, and unchanged
     small/search-read shapes;
-  - S3.3.5 final compact-envelope byte/token enforcement;
+  - S3.3.5 closed A40 under ADR-0031 with exact compact stdout byte/token
+    enforcement, maximal complete-line selection, fixed-envelope and
+    mandatory-span failures, scope-bound `uec2` continuation, and unchanged
+    detailed JSON content budgets;
 - S3.4 bounded workflow expansion (A41-A42) is approved under ADR-0026:
   - S3.4.1 all-preflight batch apply with conditional rollback, explicitly not
     cross-path or crash atomic;

@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import base64
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 import binascii
 import difflib
 import errno
@@ -59,7 +61,9 @@ MAX_FIND_MATCH_LOCATIONS = 8
 MAX_READ_INTEGER = (1 << 63) - 1
 MAX_CONTINUATION_TOKEN_BYTES = 16 * 1024
 MAX_CONTINUATION_PAYLOAD_BYTES = 12 * 1024
-CONTINUATION_PREFIX = "uec1"
+CONTINUATION_PREFIX = "uec2"
+ReadResultMeter = Callable[[dict[str, object]], tuple[int, int]]
+ReadBudgetScope = Literal["content", "compact"]
 
 
 class UniEditError(RuntimeError):
@@ -149,6 +153,7 @@ class LoadedFile:
 class ReadContinuation:
     path: Path
     revision: str
+    budget_scope: ReadBudgetScope
     line_start: int
     line_end: int
     config_path: Path | None
@@ -179,6 +184,7 @@ def read_file(
     find_literal: str | None = None,
     context_lines: int | None = None,
     occurrence: int | None = None,
+    result_meter: ReadResultMeter | None = None,
 ) -> dict[str, object]:
     validate_read_selection(
         line_start=line_start,
@@ -198,6 +204,7 @@ def read_file(
             occurrence=occurrence,
             max_bytes=max_bytes,
             max_tokens=max_tokens,
+            result_meter=result_meter,
         )
 
     continuation_config = (
@@ -210,11 +217,28 @@ def read_file(
         max_bytes=max_bytes,
         max_tokens=max_tokens,
         continuation_config=continuation_config,
+        result_meter=result_meter,
     )
 
 
-def continue_read(token: str) -> dict[str, object]:
+def continue_read(
+    token: str,
+    *,
+    result_meter: ReadResultMeter | None = None,
+) -> dict[str, object]:
     continuation = decode_read_continuation(token)
+    requested_scope: ReadBudgetScope = (
+        "compact" if result_meter is not None else "content"
+    )
+    if continuation.budget_scope != requested_scope:
+        raise UniEditError(
+            "continuation budget scope does not match the selected output mode",
+            code="continuation_scope_mismatch",
+            details={
+                "token_scope": continuation.budget_scope,
+                "requested_scope": requested_scope,
+            },
+        )
     path = continuation.path
     if path.resolve() != path:
         raise UniEditError(
@@ -270,6 +294,7 @@ def continue_read(token: str) -> dict[str, object]:
         max_tokens=continuation.max_tokens,
         continuation_config=continuation.config_path,
         continuing=True,
+        result_meter=result_meter,
     )
 
 
@@ -282,6 +307,7 @@ def read_loaded_linear(
     max_tokens: int | None,
     continuation_config: Path | None,
     continuing: bool = False,
+    result_meter: ReadResultMeter | None = None,
 ) -> dict[str, object]:
     text = loaded.text
     data = loaded.profile.to_dict()
@@ -301,6 +327,21 @@ def read_loaded_linear(
         if line_entries is not None:
             data["lines"] = line_entries
         return data
+
+    validate_read_limits(max_bytes=max_bytes, max_tokens=max_tokens)
+    if result_meter is not None:
+        return envelope_bounded_linear_result(
+            loaded,
+            base_data=data,
+            selected_text=selected_text,
+            line_entries=line_entries,
+            first_selected_line=first_selected_line,
+            max_bytes=max_bytes,
+            max_tokens=max_tokens,
+            continuation_config=continuation_config,
+            continuing=continuing,
+            result_meter=result_meter,
+        )
 
     bounded_text, returned_lines, read_limit = limit_read_text(
         selected_text,
@@ -338,6 +379,7 @@ def read_loaded_linear(
                     ReadContinuation(
                         path=loaded.path,
                         revision=loaded.profile.sha256,
+                        budget_scope="content",
                         line_start=next_line,
                         line_end=actual_end,
                         config_path=continuation_config,
@@ -353,6 +395,257 @@ def read_loaded_linear(
                 )
         data["read_limit"] = read_limit
     return data
+
+
+def envelope_bounded_linear_result(
+    loaded: LoadedFile,
+    *,
+    base_data: dict[str, object],
+    selected_text: str,
+    line_entries: list[dict[str, object]] | None,
+    first_selected_line: int,
+    max_bytes: int | None,
+    max_tokens: int | None,
+    continuation_config: Path | None,
+    continuing: bool,
+    result_meter: ReadResultMeter,
+) -> dict[str, object]:
+    selected_lines = split_text_lines(selected_text)
+    total_lines = len(selected_lines)
+    total_metrics = read_content_metrics(selected_text, total_lines)
+    full = build_linear_read_candidate(
+        loaded,
+        base_data=base_data,
+        selected_lines=selected_lines,
+        line_entries=line_entries,
+        first_selected_line=first_selected_line,
+        returned_lines=total_lines,
+        total_metrics=total_metrics,
+        limited_by=[],
+        max_bytes=max_bytes,
+        max_tokens=max_tokens,
+        continuation_config=continuation_config,
+    )
+    full_output = result_meter(full)
+    if read_result_fits(
+        full_output,
+        max_bytes=max_bytes,
+        max_tokens=max_tokens,
+    ):
+        return full
+
+    limited_by = read_result_limit_names(
+        full_output,
+        max_bytes=max_bytes,
+        max_tokens=max_tokens,
+    )
+    if total_lines == 0:
+        raise envelope_read_budget_error(
+            loaded,
+            next_line=first_selected_line,
+            required=read_content_metrics("", 0),
+            required_output=full_output,
+            limited_by=limited_by,
+            max_bytes=max_bytes,
+            max_tokens=max_tokens,
+        )
+
+    _bounded_text, content_upper, _content_limit = limit_read_text(
+        selected_text,
+        first_line=first_selected_line,
+        max_bytes=max_bytes,
+        max_tokens=max_tokens,
+    )
+    upper = min(content_upper, total_lines - 1)
+    best: dict[str, object] | None = None
+    low = 1
+    high = upper
+    while low <= high:
+        candidate_lines = (low + high) // 2
+        candidate = build_linear_read_candidate(
+            loaded,
+            base_data=base_data,
+            selected_lines=selected_lines,
+            line_entries=line_entries,
+            first_selected_line=first_selected_line,
+            returned_lines=candidate_lines,
+            total_metrics=total_metrics,
+            limited_by=limited_by,
+            max_bytes=max_bytes,
+            max_tokens=max_tokens,
+            continuation_config=continuation_config,
+        )
+        if read_result_fits(
+            result_meter(candidate),
+            max_bytes=max_bytes,
+            max_tokens=max_tokens,
+        ):
+            best = candidate
+            low = candidate_lines + 1
+        else:
+            high = candidate_lines - 1
+    if best is not None:
+        return best
+
+    zero = build_linear_read_candidate(
+        loaded,
+        base_data=base_data,
+        selected_lines=selected_lines,
+        line_entries=line_entries,
+        first_selected_line=first_selected_line,
+        returned_lines=0,
+        total_metrics=total_metrics,
+        limited_by=limited_by,
+        max_bytes=max_bytes,
+        max_tokens=max_tokens,
+        continuation_config=continuation_config,
+    )
+    zero_output = result_meter(zero)
+    if not continuing and read_result_fits(
+        zero_output,
+        max_bytes=max_bytes,
+        max_tokens=max_tokens,
+    ):
+        return zero
+
+    smallest = build_linear_read_candidate(
+        loaded,
+        base_data=base_data,
+        selected_lines=selected_lines,
+        line_entries=line_entries,
+        first_selected_line=first_selected_line,
+        returned_lines=1,
+        total_metrics=total_metrics,
+        limited_by=limited_by,
+        max_bytes=max_bytes,
+        max_tokens=max_tokens,
+        continuation_config=continuation_config,
+    )
+    smallest_output = result_meter(smallest)
+    raise envelope_read_budget_error(
+        loaded,
+        next_line=first_selected_line,
+        required=read_content_metrics(selected_lines[0], 1),
+        required_output=smallest_output if continuing else zero_output,
+        limited_by=read_result_limit_names(
+            smallest_output if continuing else zero_output,
+            max_bytes=max_bytes,
+            max_tokens=max_tokens,
+        ),
+        max_bytes=max_bytes,
+        max_tokens=max_tokens,
+    )
+
+
+def build_linear_read_candidate(
+    loaded: LoadedFile,
+    *,
+    base_data: dict[str, object],
+    selected_lines: list[str],
+    line_entries: list[dict[str, object]] | None,
+    first_selected_line: int,
+    returned_lines: int,
+    total_metrics: dict[str, int],
+    limited_by: list[str],
+    max_bytes: int | None,
+    max_tokens: int | None,
+    continuation_config: Path | None,
+) -> dict[str, object]:
+    data = dict(base_data)
+    returned_text = "".join(selected_lines[:returned_lines])
+    data["text"] = returned_text
+    if line_entries is not None:
+        data["lines"] = line_entries[:returned_lines]
+    total_lines = len(selected_lines)
+    if returned_lines >= total_lines:
+        return data
+
+    next_line = first_selected_line + returned_lines
+    data["truncated"] = True
+    read_limit: dict[str, object] = {
+        "limits": {"max_bytes": max_bytes, "max_tokens": max_tokens},
+        "limited_by": limited_by,
+        "returned": read_content_metrics(returned_text, returned_lines),
+        "total": total_metrics,
+        "next_line": next_line,
+    }
+    if returned_lines > 0:
+        actual_end = first_selected_line + total_lines - 1
+        read_limit["continuation"] = encode_read_continuation(
+            ReadContinuation(
+                path=loaded.path,
+                revision=loaded.profile.sha256,
+                budget_scope="compact",
+                line_start=next_line,
+                line_end=actual_end,
+                config_path=continuation_config,
+                policy=read_policy_fingerprint(
+                    loaded.path,
+                    loaded.config,
+                    loaded.rule,
+                    explicit_config=continuation_config,
+                ),
+                max_bytes=max_bytes,
+                max_tokens=max_tokens,
+            )
+        )
+    data["read_limit"] = read_limit
+    return data
+
+
+def read_result_fits(
+    metrics: tuple[int, int],
+    *,
+    max_bytes: int | None,
+    max_tokens: int | None,
+) -> bool:
+    return not read_result_limit_names(
+        metrics,
+        max_bytes=max_bytes,
+        max_tokens=max_tokens,
+    )
+
+
+def read_result_limit_names(
+    metrics: tuple[int, int],
+    *,
+    max_bytes: int | None,
+    max_tokens: int | None,
+) -> list[str]:
+    byte_count, token_count = metrics
+    limited_by: list[str] = []
+    if max_bytes is not None and byte_count > max_bytes:
+        limited_by.append("max_bytes")
+    if max_tokens is not None and token_count > max_tokens:
+        limited_by.append("max_tokens")
+    return limited_by
+
+
+def envelope_read_budget_error(
+    loaded: LoadedFile,
+    *,
+    next_line: int,
+    required: dict[str, int],
+    required_output: tuple[int, int],
+    limited_by: list[str],
+    max_bytes: int | None,
+    max_tokens: int | None,
+) -> UniEditError:
+    return UniEditError(
+        "no complete line plus compact metadata fits within the read budget",
+        code="read_budget_exceeded",
+        details={
+            "revision": loaded.profile.sha256,
+            "next_line": next_line,
+            "limits": {"max_bytes": max_bytes, "max_tokens": max_tokens},
+            "required": required,
+            "required_output": {
+                "bytes": required_output[0],
+                "estimated_tokens": required_output[1],
+            },
+            "limited_by": limited_by,
+        },
+    )
 
 
 def first_line_metrics(text: str) -> dict[str, int]:
@@ -399,6 +692,7 @@ def read_policy_fingerprint(
 
 def encode_read_continuation(continuation: ReadContinuation) -> str:
     payload: dict[str, object] = {
+        "budget_scope": continuation.budget_scope,
         "config": (
             str(continuation.config_path)
             if continuation.config_path is not None
@@ -484,15 +778,30 @@ def decode_read_continuation(token: str) -> ReadContinuation:
         raise invalid_continuation()
     if not isinstance(parsed, dict):
         raise invalid_continuation()
-    if set(parsed) != {"config", "limits", "path", "policy", "range", "revision"}:
+    if set(parsed) != {
+        "budget_scope",
+        "config",
+        "limits",
+        "path",
+        "policy",
+        "range",
+        "revision",
+    }:
         raise invalid_continuation()
 
+    budget_scope = parsed["budget_scope"]
     path_text = parsed["path"]
     config_text = parsed["config"]
     revision = parsed["revision"]
     policy = parsed["policy"]
     line_range = parsed["range"]
     limits = parsed["limits"]
+    if budget_scope == "content":
+        validated_scope: ReadBudgetScope = "content"
+    elif budget_scope == "compact":
+        validated_scope = "compact"
+    else:
+        raise invalid_continuation()
     if not isinstance(path_text, str) or not valid_token_path_text(path_text):
         raise invalid_continuation()
     if config_text is not None and (
@@ -518,6 +827,7 @@ def decode_read_continuation(token: str) -> ReadContinuation:
     return ReadContinuation(
         path=Path(path_text),
         revision=revision,
+        budget_scope=validated_scope,
         line_start=line_start,
         line_end=line_end,
         config_path=Path(config_text) if config_text is not None else None,
@@ -2047,6 +2357,7 @@ def read_literal_context(
     occurrence: int | None,
     max_bytes: int | None,
     max_tokens: int | None,
+    result_meter: ReadResultMeter | None,
 ) -> dict[str, object]:
     validate_read_limits(max_bytes=max_bytes, max_tokens=max_tokens)
     text = loaded.text
@@ -2114,6 +2425,23 @@ def read_literal_context(
     ]
     requested_start = 0
     requested_end = len(spans) - 1
+    if result_meter is not None:
+        return envelope_bounded_literal_result(
+            loaded,
+            text=text,
+            spans=spans,
+            line_metrics=line_metrics,
+            requested_start_line=requested_start_line,
+            selected=selected,
+            context_lines=context_lines,
+            match_count=match_count,
+            mandatory_start=mandatory_start,
+            mandatory_end=mandatory_end,
+            max_bytes=max_bytes,
+            max_tokens=max_tokens,
+            result_meter=result_meter,
+        )
+
     returned_start, returned_end = fit_literal_context_window(
         line_metrics,
         mandatory_start=mandatory_start,
@@ -2126,7 +2454,218 @@ def read_literal_context(
         match_count=match_count,
         selected=selected,
     )
+    limited_by = read_limit_names_from_counts(
+        byte_count=sum(byte_count for byte_count, _ in line_metrics),
+        char_count=sum(char_count for _, char_count in line_metrics),
+        max_bytes=max_bytes,
+        max_tokens=max_tokens,
+    )
+    return build_literal_context_result(
+        loaded,
+        text=text,
+        spans=spans,
+        line_metrics=line_metrics,
+        requested_start_line=requested_start_line,
+        selected=selected,
+        context_lines=context_lines,
+        match_count=match_count,
+        returned_start=returned_start,
+        returned_end=returned_end,
+        limited_by=limited_by,
+        max_bytes=max_bytes,
+        max_tokens=max_tokens,
+    )
 
+
+def envelope_bounded_literal_result(
+    loaded: LoadedFile,
+    *,
+    text: str,
+    spans: list[tuple[int, int]],
+    line_metrics: list[tuple[int, int]],
+    requested_start_line: int,
+    selected: dict[str, int],
+    context_lines: int,
+    match_count: int,
+    mandatory_start: int,
+    mandatory_end: int,
+    max_bytes: int | None,
+    max_tokens: int | None,
+    result_meter: ReadResultMeter,
+) -> dict[str, object]:
+    requested_start = 0
+    requested_end = len(spans) - 1
+    full = build_literal_context_result(
+        loaded,
+        text=text,
+        spans=spans,
+        line_metrics=line_metrics,
+        requested_start_line=requested_start_line,
+        selected=selected,
+        context_lines=context_lines,
+        match_count=match_count,
+        returned_start=requested_start,
+        returned_end=requested_end,
+        limited_by=[],
+        max_bytes=max_bytes,
+        max_tokens=max_tokens,
+    )
+    full_output = result_meter(full)
+    if read_result_fits(
+        full_output,
+        max_bytes=max_bytes,
+        max_tokens=max_tokens,
+    ):
+        return full
+    limited_by = read_result_limit_names(
+        full_output,
+        max_bytes=max_bytes,
+        max_tokens=max_tokens,
+    )
+
+    returned_start = mandatory_start
+    returned_end = mandatory_end
+    mandatory = build_literal_context_result(
+        loaded,
+        text=text,
+        spans=spans,
+        line_metrics=line_metrics,
+        requested_start_line=requested_start_line,
+        selected=selected,
+        context_lines=context_lines,
+        match_count=match_count,
+        returned_start=returned_start,
+        returned_end=returned_end,
+        limited_by=limited_by,
+        max_bytes=max_bytes,
+        max_tokens=max_tokens,
+    )
+    mandatory_output = result_meter(mandatory)
+    if not read_result_fits(
+        mandatory_output,
+        max_bytes=max_bytes,
+        max_tokens=max_tokens,
+    ):
+        mandatory_metrics = line_metrics[mandatory_start : mandatory_end + 1]
+        raise UniEditError(
+            "the complete matched line span plus compact metadata exceeds the read budget",
+            code="read_budget_exceeded",
+            details={
+                "revision": loaded.profile.sha256,
+                "matches": match_count,
+                "selected": selected,
+                "required": read_content_metrics_from_counts(
+                    byte_count=sum(item[0] for item in mandatory_metrics),
+                    char_count=sum(item[1] for item in mandatory_metrics),
+                    line_count=len(mandatory_metrics),
+                ),
+                "required_output": {
+                    "bytes": mandatory_output[0],
+                    "estimated_tokens": mandatory_output[1],
+                },
+                "limits": {"max_bytes": max_bytes, "max_tokens": max_tokens},
+                "limited_by": read_result_limit_names(
+                    mandatory_output,
+                    max_bytes=max_bytes,
+                    max_tokens=max_tokens,
+                ),
+            },
+        )
+
+    before_open = True
+    after_open = True
+    max_distance = max(
+        mandatory_start - requested_start,
+        requested_end - mandatory_end,
+    )
+    for distance in range(1, max_distance + 1):
+        before_index = mandatory_start - distance
+        if before_open and before_index >= requested_start:
+            candidate = build_literal_context_result(
+                loaded,
+                text=text,
+                spans=spans,
+                line_metrics=line_metrics,
+                requested_start_line=requested_start_line,
+                selected=selected,
+                context_lines=context_lines,
+                match_count=match_count,
+                returned_start=before_index,
+                returned_end=returned_end,
+                limited_by=limited_by,
+                max_bytes=max_bytes,
+                max_tokens=max_tokens,
+            )
+            if read_result_fits(
+                result_meter(candidate),
+                max_bytes=max_bytes,
+                max_tokens=max_tokens,
+            ):
+                returned_start = before_index
+            else:
+                before_open = False
+
+        after_index = mandatory_end + distance
+        if after_open and after_index <= requested_end:
+            candidate = build_literal_context_result(
+                loaded,
+                text=text,
+                spans=spans,
+                line_metrics=line_metrics,
+                requested_start_line=requested_start_line,
+                selected=selected,
+                context_lines=context_lines,
+                match_count=match_count,
+                returned_start=returned_start,
+                returned_end=after_index,
+                limited_by=limited_by,
+                max_bytes=max_bytes,
+                max_tokens=max_tokens,
+            )
+            if read_result_fits(
+                result_meter(candidate),
+                max_bytes=max_bytes,
+                max_tokens=max_tokens,
+            ):
+                returned_end = after_index
+            else:
+                after_open = False
+
+    return build_literal_context_result(
+        loaded,
+        text=text,
+        spans=spans,
+        line_metrics=line_metrics,
+        requested_start_line=requested_start_line,
+        selected=selected,
+        context_lines=context_lines,
+        match_count=match_count,
+        returned_start=returned_start,
+        returned_end=returned_end,
+        limited_by=limited_by,
+        max_bytes=max_bytes,
+        max_tokens=max_tokens,
+    )
+
+
+def build_literal_context_result(
+    loaded: LoadedFile,
+    *,
+    text: str,
+    spans: list[tuple[int, int]],
+    line_metrics: list[tuple[int, int]],
+    requested_start_line: int,
+    selected: dict[str, int],
+    context_lines: int,
+    match_count: int,
+    returned_start: int,
+    returned_end: int,
+    limited_by: list[str],
+    max_bytes: int | None,
+    max_tokens: int | None,
+) -> dict[str, object]:
+    requested_start = 0
+    requested_end = len(spans) - 1
     returned_spans = spans[returned_start : returned_end + 1]
     returned_lines = [text[start:end] for start, end in returned_spans]
     returned_text = "".join(returned_lines)
@@ -2140,6 +2679,8 @@ def read_literal_context(
     ]
     data["matches"] = match_count
     data["selected"] = selected
+    mandatory_start = selected["line"] - requested_start_line
+    mandatory_end = selected["end_line"] - requested_start_line
     data["context"] = {
         "requested": context_lines,
         "before": mandatory_start - returned_start,
@@ -2154,12 +2695,7 @@ def read_literal_context(
         data["truncated"] = True
         data["read_limit"] = {
             "limits": {"max_bytes": max_bytes, "max_tokens": max_tokens},
-            "limited_by": read_limit_names_from_counts(
-                byte_count=requested_bytes,
-                char_count=requested_chars,
-                max_bytes=max_bytes,
-                max_tokens=max_tokens,
-            ),
+            "limited_by": limited_by,
             "returned": read_content_metrics_from_counts(
                 byte_count=returned_bytes,
                 char_count=returned_chars,

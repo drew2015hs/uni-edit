@@ -34,6 +34,12 @@ from uni_edit.core import (
     verify_changed,
     verify_file,
 )
+from uni_edit.cli import (
+    agent_read_result,
+    agent_read_result_metrics,
+    compact_json_line_metrics,
+    render_compact_json_line,
+)
 from uni_edit.config import glob_matches
 from uni_edit.diagnostics import diagnose_adapter
 
@@ -2508,7 +2514,7 @@ class UniEditTests(unittest.TestCase):
                 repeated["read_limit"]["continuation"],
             )
             token = str(first_limit["continuation"])
-            self.assertRegex(token, r"^uec1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$")
+            self.assertRegex(token, r"^uec2\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$")
 
             second = continue_read(token)
             third = continue_read(str(second["read_limit"]["continuation"]))
@@ -2582,7 +2588,7 @@ class UniEditTests(unittest.TestCase):
     def test_read_continuation_rejects_malformed_tokens_and_avoids_no_progress_tokens(
         self,
     ) -> None:
-        def encode_token(payload_bytes: bytes, prefix: str = "uec1") -> str:
+        def encode_token(payload_bytes: bytes, prefix: str = "uec2") -> str:
             payload = base64.urlsafe_b64encode(payload_bytes).rstrip(b"=").decode()
             checksum = (
                 base64.urlsafe_b64encode(hashlib.sha256(payload_bytes).digest())
@@ -2654,15 +2660,25 @@ class UniEditTests(unittest.TestCase):
             duplicate_bytes = payload_bytes[:-1] + (
                 f',"path":{json.dumps(payload["path"])}}}'
             ).encode()
+            bad_scope = dict(payload)
+            bad_scope["budget_scope"] = "unknown"
+            bad_scope_bytes = json.dumps(
+                bad_scope,
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode()
             pretty_bytes = json.dumps(payload, indent=2).encode()
             malformed = (
                 "",
                 "not-a-token",
                 valid[:-1] + ("A" if valid[-1] != "A" else "B"),
-                encode_token(payload_bytes, prefix="uec2"),
+                encode_token(payload_bytes, prefix="uec1"),
+                encode_token(payload_bytes, prefix="uec3"),
                 encode_token(bad_range_bytes),
                 encode_token(noncanonical_target_bytes),
                 encode_token(noncanonical_config_bytes),
+                encode_token(bad_scope_bytes),
                 encode_token(duplicate_bytes),
                 encode_token(pretty_bytes),
                 "令牌",
@@ -2682,6 +2698,437 @@ class UniEditTests(unittest.TestCase):
             with self.assertRaises(UniEditError) as huge_limit:
                 read_file(source, max_bytes=1 << 63)
             self.assertEqual(huge_limit.exception.code, "invalid_arguments")
+
+    def test_compact_json_renderer_is_exact_utf8_and_deterministic(self) -> None:
+        payload: dict[str, object] = {
+            "text": "汉字 \"quoted\" \\\\ slash \x00\r\n",
+            "nested": {"number": 7, "flag": True},
+        }
+
+        rendered = render_compact_json_line(payload)
+        byte_count, token_count = compact_json_line_metrics(payload)
+
+        self.assertEqual(rendered, render_compact_json_line(payload))
+        self.assertEqual(rendered[-1:], b"\n")
+        self.assertEqual(rendered.count(b"\n"), 1)
+        self.assertFalse(rendered.endswith(b"\r\n"))
+        self.assertIn("汉字".encode("utf-8"), rendered)
+        self.assertEqual(byte_count, len(rendered))
+        self.assertEqual(
+            token_count,
+            max(len(rendered.decode("utf-8")), (len(rendered) + 3) // 4),
+        )
+
+    def test_agent_linear_envelope_is_exact_maximal_and_resumable(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "sample.txt"
+            line_texts = [
+                f"{number}: \"quoted\" \\\\ tab\t 汉字 " + ("x" * 220) + "\n"
+                for number in range(1, 7)
+            ]
+            path.write_text("".join(line_texts), encoding="utf-8")
+
+            generous = read_file(
+                path,
+                line_start=1,
+                line_end=len(line_texts),
+                max_bytes=100_000,
+                max_tokens=100_000,
+                result_meter=agent_read_result_metrics,
+            )
+            generous_bytes = render_compact_json_line(agent_read_result(generous))
+            exact = read_file(
+                path,
+                line_start=1,
+                line_end=len(line_texts),
+                max_bytes=len(generous_bytes),
+                max_tokens=100_000,
+                result_meter=agent_read_result_metrics,
+            )
+            self.assertNotIn("read_limit", exact)
+            self.assertEqual(
+                render_compact_json_line(agent_read_result(exact)),
+                generous_bytes,
+            )
+
+            try:
+                one_less = read_file(
+                    path,
+                    line_start=1,
+                    line_end=len(line_texts),
+                    max_bytes=len(generous_bytes) - 1,
+                    max_tokens=100_000,
+                    result_meter=agent_read_result_metrics,
+                )
+            except UniEditError as error:
+                self.assertEqual(error.code, "read_budget_exceeded")
+            else:
+                self.assertIn("read_limit", one_less)
+                self.assertLessEqual(
+                    agent_read_result_metrics(one_less)[0],
+                    len(generous_bytes) - 1,
+                )
+
+            full_tokens = agent_read_result_metrics(generous)[1]
+            token_exact = read_file(
+                path,
+                line_start=1,
+                line_end=len(line_texts),
+                max_bytes=100_000,
+                max_tokens=full_tokens,
+                result_meter=agent_read_result_metrics,
+            )
+            self.assertNotIn("read_limit", token_exact)
+            self.assertEqual(agent_read_result_metrics(token_exact)[1], full_tokens)
+            try:
+                token_one_less = read_file(
+                    path,
+                    line_start=1,
+                    line_end=len(line_texts),
+                    max_bytes=100_000,
+                    max_tokens=full_tokens - 1,
+                    result_meter=agent_read_result_metrics,
+                )
+            except UniEditError as error:
+                self.assertEqual(error.code, "read_budget_exceeded")
+            else:
+                self.assertIn("read_limit", token_one_less)
+                self.assertLessEqual(
+                    agent_read_result_metrics(token_one_less)[1],
+                    full_tokens - 1,
+                )
+
+            chosen_budget = None
+            for candidate_budget in range(400, len(generous_bytes), 25):
+                try:
+                    candidate = read_file(
+                        path,
+                        line_start=1,
+                        line_end=len(line_texts),
+                        max_bytes=candidate_budget,
+                        max_tokens=100_000,
+                        result_meter=agent_read_result_metrics,
+                    )
+                except UniEditError as error:
+                    self.assertEqual(error.code, "read_budget_exceeded")
+                    continue
+                read_limit = candidate.get("read_limit")
+                if (
+                    isinstance(read_limit, dict)
+                    and int(read_limit["returned"]["lines"]) > 0
+                ):
+                    chosen_budget = candidate_budget
+                    break
+            self.assertIsNotNone(chosen_budget)
+            assert chosen_budget is not None
+
+            measurements: list[tuple[dict[str, object], tuple[int, int]]] = []
+
+            def recording_meter(payload: dict[str, object]) -> tuple[int, int]:
+                metrics = agent_read_result_metrics(payload)
+                measurements.append((payload, metrics))
+                return metrics
+
+            bounded = read_file(
+                path,
+                line_start=1,
+                line_end=len(line_texts),
+                max_bytes=chosen_budget,
+                max_tokens=100_000,
+                result_meter=recording_meter,
+            )
+            bounded_limit = bounded["read_limit"]
+            returned_lines = int(bounded_limit["returned"]["lines"])
+            self.assertGreater(returned_lines, 0)
+            self.assertLess(returned_lines, len(line_texts))
+            self.assertLessEqual(agent_read_result_metrics(bounded)[0], chosen_budget)
+            higher_measurements = [
+                metrics
+                for payload, metrics in measurements
+                if isinstance(payload.get("read_limit"), dict)
+                and int(payload["read_limit"]["returned"]["lines"]) > returned_lines
+            ]
+            self.assertTrue(higher_measurements)
+            self.assertTrue(all(metrics[0] > chosen_budget for metrics in higher_measurements))
+
+            pages = [bounded]
+            token = str(bounded_limit["continuation"])
+            while token:
+                page = continue_read(token, result_meter=agent_read_result_metrics)
+                self.assertLessEqual(agent_read_result_metrics(page)[0], chosen_budget)
+                pages.append(page)
+                page_limit = page.get("read_limit")
+                token = (
+                    str(page_limit["continuation"])
+                    if isinstance(page_limit, dict)
+                    else ""
+                )
+                self.assertLessEqual(len(pages), len(line_texts))
+
+            self.assertEqual(
+                [entry for page in pages for entry in page["lines"]],
+                [
+                    {"number": number, "text": text}
+                    for number, text in enumerate(line_texts, start=1)
+                ],
+            )
+            self.assertNotIn("read_limit", pages[-1])
+
+    def test_agent_envelope_accounts_for_long_paths_config_risks_and_line_digits(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir) / ("long-" + ("p" * 180))
+            root.mkdir()
+            config = root / ".uni-edit.toml"
+            config.write_text(
+                '[defaults]\nencoding = "gbk"\nnewline = "preserve"\nmanaged = true\n',
+                encoding="utf-8",
+            )
+            path = root / "sample.txt"
+            line_texts = [
+                f"{number}行" + ("前" * 200) + "\r\n"
+                for number in range(1, 21)
+            ]
+            path.write_bytes("".join(line_texts).encode("gbk"))
+
+            generous = read_file(
+                path,
+                config_path=config,
+                line_start=9,
+                line_end=20,
+                max_bytes=100_000,
+                max_tokens=100_000,
+                result_meter=agent_read_result_metrics,
+            )
+            full_size = agent_read_result_metrics(generous)[0]
+            bounded = None
+            budget = None
+            for candidate_budget in range(500, full_size, 25):
+                try:
+                    candidate = read_file(
+                        path,
+                        config_path=config,
+                        line_start=9,
+                        line_end=20,
+                        max_bytes=candidate_budget,
+                        max_tokens=100_000,
+                        result_meter=agent_read_result_metrics,
+                    )
+                except UniEditError:
+                    continue
+                read_limit = candidate.get("read_limit")
+                if (
+                    isinstance(read_limit, dict)
+                    and 2 <= int(read_limit["returned"]["lines"]) < 12
+                ):
+                    bounded = candidate
+                    budget = candidate_budget
+                    break
+
+            self.assertIsNotNone(bounded)
+            self.assertIsNotNone(budget)
+            assert bounded is not None
+            assert budget is not None
+            self.assertLessEqual(agent_read_result_metrics(bounded)[0], budget)
+            bounded_agent = agent_read_result(bounded)
+            self.assertIn("encoding:gbk", bounded_agent["risks"])
+            self.assertIn("newline:crlf", bounded_agent["risks"])
+            self.assertEqual(bounded_agent["lines"][0]["number"], 9)
+            self.assertEqual(bounded_agent["lines"][1]["number"], 10)
+
+            token = str(bounded["read_limit"]["continuation"])
+            _prefix, payload_text, _checksum = token.split(".")
+            payload_bytes = base64.urlsafe_b64decode(
+                payload_text + ("=" * (-len(payload_text) % 4))
+            )
+            token_payload = json.loads(payload_bytes)
+            self.assertEqual(token_payload["budget_scope"], "compact")
+            self.assertEqual(token_payload["path"], str(path.resolve()))
+            self.assertEqual(token_payload["config"], str(config.resolve()))
+            self.assertEqual(
+                token_payload["range"][0],
+                bounded["read_limit"]["next_line"],
+            )
+
+    def test_agent_zero_envelope_and_continuation_no_progress_fail_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            path = root / "zero.txt"
+            path.write_text(("x" * 2000) + "\ntail\n", encoding="utf-8")
+
+            zero_budget = 1000
+            zero_page: dict[str, object] | None = None
+            for _attempt in range(8):
+                zero_page = read_file(
+                    path,
+                    max_bytes=zero_budget,
+                    max_tokens=100_000,
+                    result_meter=agent_read_result_metrics,
+                )
+                zero_size = agent_read_result_metrics(zero_page)[0]
+                if zero_size == zero_budget:
+                    break
+                zero_budget = zero_size
+            self.assertIsNotNone(zero_page)
+            assert zero_page is not None
+            self.assertEqual(zero_page["read_limit"]["returned"]["lines"], 0)
+            self.assertNotIn("continuation", zero_page["read_limit"])
+            self.assertEqual(agent_read_result_metrics(zero_page)[0], zero_budget)
+
+            with self.assertRaises(UniEditError) as fixed_envelope:
+                read_file(
+                    path,
+                    max_bytes=zero_budget - 1,
+                    max_tokens=100_000,
+                    result_meter=agent_read_result_metrics,
+                )
+            self.assertEqual(fixed_envelope.exception.code, "read_budget_exceeded")
+            self.assertEqual(fixed_envelope.exception.details["next_line"], 1)
+
+            empty = root / "empty.txt"
+            empty.write_text("", encoding="utf-8")
+            with self.assertRaises(UniEditError) as empty_envelope:
+                read_file(
+                    empty,
+                    max_bytes=1,
+                    max_tokens=100_000,
+                    result_meter=agent_read_result_metrics,
+                )
+            self.assertEqual(empty_envelope.exception.code, "read_budget_exceeded")
+            self.assertEqual(empty_envelope.exception.details["required"]["lines"], 0)
+
+            progress = root / "progress.txt"
+            progress.write_text("ok\n" + ("y" * 3000) + "\n", encoding="utf-8")
+            first = read_file(
+                progress,
+                max_bytes=1000,
+                max_tokens=100_000,
+                result_meter=agent_read_result_metrics,
+            )
+            self.assertEqual(first["read_limit"]["returned"]["lines"], 1)
+            token = str(first["read_limit"]["continuation"])
+            with self.assertRaises(UniEditError) as no_progress:
+                continue_read(token, result_meter=agent_read_result_metrics)
+            self.assertEqual(no_progress.exception.code, "read_budget_exceeded")
+            self.assertEqual(no_progress.exception.details["next_line"], 2)
+            self.assertGreater(
+                no_progress.exception.details["required_output"]["bytes"],
+                1000,
+            )
+
+    def test_agent_find_envelope_preserves_the_exact_mandatory_span(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "sample.txt"
+            anchor = 'anchor "汉字" \\\\\n'
+            path.write_text(
+                ("b" * 320)
+                + "\n"
+                + ("c" * 320)
+                + "\n"
+                + anchor
+                + ("d" * 320)
+                + "\n"
+                + ("e" * 320)
+                + "\n",
+                encoding="utf-8",
+            )
+
+            full = read_file(
+                path,
+                find_literal="anchor",
+                context_lines=2,
+                max_bytes=100_000,
+                max_tokens=100_000,
+                result_meter=agent_read_result_metrics,
+            )
+            full_size = agent_read_result_metrics(full)[0]
+            self.assertNotIn("read_limit", full)
+            self.assertEqual(
+                full["context"],
+                {"requested": 2, "before": 2, "after": 2},
+            )
+            first_fit = None
+            first_fit_budget = None
+            for budget in range(1, full_size):
+                try:
+                    candidate = read_file(
+                        path,
+                        find_literal="anchor",
+                        context_lines=2,
+                        max_bytes=budget,
+                        max_tokens=100_000,
+                        result_meter=agent_read_result_metrics,
+                    )
+                except UniEditError as error:
+                    self.assertEqual(error.code, "read_budget_exceeded")
+                    continue
+                first_fit = candidate
+                first_fit_budget = budget
+                break
+
+            self.assertIsNotNone(first_fit)
+            self.assertIsNotNone(first_fit_budget)
+            assert first_fit is not None
+            assert first_fit_budget is not None
+            self.assertTrue(first_fit["truncated"])
+            self.assertEqual(first_fit["lines"], [{"number": 3, "text": anchor}])
+            self.assertEqual(
+                first_fit["context"],
+                {"requested": 2, "before": 0, "after": 0},
+            )
+            self.assertNotIn("continuation", first_fit["read_limit"])
+            self.assertLessEqual(
+                agent_read_result_metrics(first_fit)[0],
+                first_fit_budget,
+            )
+
+            with self.assertRaises(UniEditError) as one_less:
+                read_file(
+                    path,
+                    find_literal="anchor",
+                    context_lines=2,
+                    max_bytes=first_fit_budget - 1,
+                    max_tokens=100_000,
+                    result_meter=agent_read_result_metrics,
+                )
+            self.assertEqual(one_less.exception.code, "read_budget_exceeded")
+            self.assertGreater(
+                one_less.exception.details["required_output"]["bytes"],
+                first_fit_budget - 1,
+            )
+
+            optional = None
+            optional_budget = None
+            for budget in range(first_fit_budget + 1, full_size):
+                try:
+                    candidate = read_file(
+                        path,
+                        find_literal="anchor",
+                        context_lines=2,
+                        max_bytes=budget,
+                        max_tokens=100_000,
+                        result_meter=agent_read_result_metrics,
+                    )
+                except UniEditError:
+                    continue
+                context = candidate["context"]
+                if (
+                    candidate.get("truncated")
+                    and int(context["before"]) + int(context["after"]) > 0
+                ):
+                    optional = candidate
+                    optional_budget = budget
+                    break
+            self.assertIsNotNone(optional)
+            self.assertIsNotNone(optional_budget)
+            assert optional is not None
+            assert optional_budget is not None
+            self.assertEqual(optional["lines"][1], {"number": 3, "text": anchor})
+            self.assertLessEqual(
+                agent_read_result_metrics(optional)[0],
+                optional_budget,
+            )
 
 
 if __name__ == "__main__":

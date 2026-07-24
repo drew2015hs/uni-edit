@@ -140,30 +140,35 @@ The compact result adds the total `matches`, selected 1-based line/column span,
 actual context, exact complete `lines`, and the raw full-file `revision`.
 
 Zero matches return `target_not_found`. Multiple matches without an occurrence
-return `ambiguous_match` with at most eight candidate locations. A selected
-match whose complete logical-line span cannot fit the content budget returns
+return `ambiguous_match` with at most eight candidate locations. For
+`read --find --agent`, a selected match whose complete logical-line span plus
+compact metadata cannot fit the final-output budget returns
 `read_budget_exceeded`; optional context may be clipped, but a successful
 search-read always contains the complete match span.
 
-Agent reads default to at most 64 KiB and 8192 deterministic estimated content
-tokens. Limits are applied at complete-line boundaries. A limited linear
-full/`--lines` response adds `truncated`, `returned`, `total`, `limited_by`,
-`limits`, `next_line`, `continuation`, and an actionable `next_action`; the
-revision still represents the complete file. Continue directly without
-rebuilding any state:
+Agent reads default to at most 64 KiB and 8192 deterministic estimated tokens
+for the exact compact UTF-8 stdout, including JSON escaping, metadata,
+continuation tokens, and one final LF. Limits are applied at complete-line
+boundaries. Detailed `--json` retains decoded-content budget semantics for
+compatibility. A limited linear full/`--lines` response adds `truncated`,
+`returned`, `total`, `limited_by`, `limits`, `next_line`, `continuation`, and
+an actionable `next_action`; the revision still represents the complete file.
+Continue directly without rebuilding any state:
 
 ```bash
 uni-edit read --continue TOKEN --agent
 ```
 
-The shell-safe opaque token binds the canonical path, raw revision, remaining
-actual range, effective policy, explicit/discovered config mode, and original
-limits. It is stateless and replayable, but not a secret or authorization
-credential. File or effective-policy drift fails closed and requires a fresh
+The shell-safe opaque `uec2` token binds the canonical path, raw revision,
+remaining actual range, effective policy, explicit/discovered config mode,
+original limits, and their `compact` or `content` budget scope. It is stateless
+and replayable, but not a secret or authorization credential. File,
+effective-policy, or output-mode drift fails closed and requires a fresh
 ordinary read. `--continue` accepts no `FILE`, selection, config, or limit
-override and requires `--agent` or `--json`. The final page has no token.
-Zero-progress oversized-line responses also omit a token so they cannot loop;
-start a fresh focused read with deliberately higher positive limits.
+override and must use the same `--agent` or `--json` mode that created the
+token. The final page has no token. Zero-progress oversized-line responses also
+omit a token so they cannot loop; start a fresh focused read with deliberately
+higher positive limits.
 
 Explicit limits require `--agent` or `--json`, so plain output is never silently
 cut. For `--find`, truncation metadata instead reports requested/returned

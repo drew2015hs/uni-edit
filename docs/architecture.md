@@ -128,34 +128,36 @@ NEL、VT 与 FF 作为普通内容，不会产生无法用于 patch 的虚假行
 
 `read_file` 的 byte/token 参数默认为 `None`，保持库调用、普通输出和详细
 JSON 的兼容行为。CLI 的 `read --agent` 默认施加 64 KiB 与 8192 估算 token
-预算；`--max-bytes` / `--max-tokens` 可在结构化输出中显式调整。
+预算；A40 将它们定义为最终 compact UTF-8 stdout 的严格上限，包含 JSON
+转义、全部 metadata、continuation token 与唯一末尾 LF。`--json` 为兼容性
+仍按 decoded content 计量；`--max-bytes` / `--max-tokens` 可显式调整。
 
 token 数是确定性启发式值
 `max(字符数, ceil(UTF-8 字节数 / 4))`，用于控制上下文规模，不等同于任何
-特定模型的 tokenizer。预算仅作用于返回的 UTF-8 内容，不改变完整文件的
-revision。
+特定模型的 tokenizer。agent 路径对最终序列化结果计量，JSON 路径对 decoded
+content 计量；两者都不改变完整文件的 revision。
 
-截断只发生在完整行边界，绝不返回可能被误作 anchor 的半行。结构化元数据
-给出实际返回量、所选范围总量、命中的限制、下一行和继续读取动作；若第一行
-本身超限，则返回空内容并要求调用方显式提高命中的限制。未截断的 compact
-agent 输出不增加字段。
+截断只发生在完整行边界，绝不返回可能被误作 anchor 的半行。core 通过 CLI
+提供的纯 meter 对完整结果、正进展截断结果和零行结果分别计量，再以二分选择
+最大的可容纳前缀。固定 metadata 都放不下时显式失败；首个完整行放不下但
+零行 envelope 可容纳时，首读返回无 token 的零进展结果。续读绝不返回零进展，
+避免同一预算无限重放。未截断 compact agent 输出不增加字段。
 
-A39 为有进展的线性 full/`--lines` 截断增加
-`read --continue TOKEN --agent|--json`。`uec1` token 是 canonical JSON、
-unpadded Base64URL 与无密钥 SHA-256 checksum 组成的本地无状态便利协议，
-绑定 canonical target、raw revision、剩余实际闭区间、explicit/discovered
-config 选择、effective-policy fingerprint 和原 limits。续读先严格解码并
-复算 policy，再读取稳定 raw snapshot 比较 revision，最后才按原规则解码。
-path、policy 或 bytes 漂移均 fail closed；token 可重放但不是秘密、capability
-或授权凭据。compact 输出把 token 提升为 `continuation`，详细 JSON 将其放在
-`read_limit`；`next_line` 保留兼容，末页不增加字段。零进展不签发 token，
-避免同一预算无限重放。
+A39/A40 为有进展的线性 full/`--lines` 截断提供
+`read --continue TOKEN --agent|--json`。A40 的 `uec2` token 是 canonical
+JSON、unpadded Base64URL 与无密钥 SHA-256 checksum 组成的本地无状态便利
+协议，绑定 canonical target、raw revision、剩余实际闭区间、
+explicit/discovered config、effective-policy fingerprint、原 limits 与
+`content`/`compact` budget scope。续读输出模式必须匹配 scope；`uec1`、
+scope、path、policy 或 bytes 漂移均 fail closed。token 可重放但不是秘密、
+capability 或授权凭据。compact 输出把 token 提升为 `continuation`，详细
+JSON 将其放在 `read_limit`；`next_line` 保留兼容，末页不增加字段。
 
-搜索读取将 match 涉及的完整逻辑行作为 mandatory span。该 span 本身超限
-时显式返回 `read_budget_exceeded` 与 required/limit 指标；能容纳时才从
-match 向外确定性加入最多 50 行/侧的可选 context。搜索成功绝不会只返回
-前置 context 而遗漏 anchor。A38 的限制仍只计算 decoded content；最终
-compact JSON envelope、转义、metadata 与 stdout 换行由 A40 处理。
+搜索读取将 match 涉及的完整逻辑行和 compact metadata 作为 mandatory
+envelope。该结果超限时显式返回 `read_budget_exceeded` 与 content/output
+required 指标；能容纳时才从 match 向外确定性加入最多 50 行/侧的可选
+context。搜索成功绝不会只返回前置 context 而遗漏 anchor，也不签发线性
+continuation token。
 成功路径先定位选中的字符 span，再扫描局部逻辑行边界；预算检查前不会把
 decoded file split/materialize 成完整行列表。实现只保留 mandatory span 与
 最多 context 上限内的局部行结构，因此辅助行内存取决于返回 span，而不是

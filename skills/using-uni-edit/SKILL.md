@@ -23,11 +23,13 @@ Choose the narrowest path that gives a unique anchor and enough context.
 
 Escalate to full `read FILE --agent` when a repeated `read --find` result needs wider structural disambiguation, the edit depends on wider structure, focused output reports a material risk, a prior edit shifted line numbers, or the task is a broad refactor. Do not full-read a large file only to fetch a revision.
 
-Agent reads are bounded. When a linear full/`--lines` response has
-`truncated: true` and `continuation`, run
-`uni-edit read --continue TOKEN --agent`; the opaque token already binds its
-path, raw revision, remaining range, policy evidence, and limits. Do not add a
-file, config, selection, or limit override. A final page has no token. For
+Agent limits bound the exact compact UTF-8 stdout, including metadata, JSON
+escaping, continuation tokens, and one final LF. When a linear full/`--lines`
+response has `truncated: true` and `continuation`, run
+`uni-edit read --continue TOKEN --agent`; the opaque `uec2` token already binds
+its path, raw revision, remaining range, policy evidence, limits, and compact
+budget scope. Do not add a file, config, selection, or limit override, and do
+not switch between `--agent` and `--json`. A final page has no token. For
 clipped `read --find` optional context or a complete line that cannot fit,
 follow `next_action` and raise `--max-bytes` or `--max-tokens` only when the
 omitted material is required. Never assemble an anchor from partial output.
@@ -281,9 +283,10 @@ removal, the CLI parses that separated value as another option.
 
 The complete line span touched by the match is mandatory. Optional context may
 be reduced by byte/token limits, but a successful result never omits or
-partially returns the match span. If that span alone is oversized,
-`read_budget_exceeded` reports the required metrics and limits. These remain
-decoded-content limits until the final-envelope work in A40.
+partially returns the match span. For `--agent`, the mandatory check includes
+the exact compact metadata and final LF; if that envelope is oversized,
+`read_budget_exceeded` reports both content and final-output requirements.
+Detailed `--json` retains decoded-content limit semantics.
 
 ### Anchor source rules (read before replace or patch)
 
