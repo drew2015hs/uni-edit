@@ -108,7 +108,7 @@ expansion:
 - [x] S3.0.2 unified version, package/license hygiene, and multi-platform tag release pipeline (A33, ADR-0022)
 - [x] S3.0.3 current-document reconciliation and automated consistency checks (A35, ADR-0023)
 
-S3.0、S3.1 与 S3.3.1-S3.3.5 已完成。ADR-0026 批准基于实际使用摩擦推进 S3.3-S3.4；
+S3.0、S3.1、S3.3 与 S3.4.1 已完成。ADR-0026 批准基于实际使用摩擦推进 S3.3-S3.4；
 S3.2/A30 继续等待真实消费者编码需求，不构成阶段阻塞：
 
 - [x] S3.1 bounded agent reads and explicit encoding-detection evidence (A31-A32)
@@ -140,7 +140,13 @@ S3.2/A30 继续等待真实消费者编码需求，不构成阶段阻塞：
     continuation, zero-progress and fixed-envelope failures, mandatory/optional
     find context, long path/config and risk metadata, JSON compatibility, and
     `uec2` budget-scope fail-closed behavior.
-- [ ] S3.4.1 all-preflight batch apply with conditional rollback (A41)
+- [x] S3.4.1 all-preflight batch apply with conditional rollback (A41, ADR-0032)
+  - Acceptance covers explicit version 2 and version 1 compatibility, same-root
+    policy, per-target revision/candidate preflight, canonical/inode/config/root
+    rejection, UTF-8/GBK/UTF-16/BOM/newline/mode preservation, dry-run and
+    compact/detailed/plain output, full reverse rollback, external-change
+    refusal with `partial_commit`, live final revisions, temp cleanup, and
+    honest per-path rather than cross-path atomicity.
 - [ ] S3.4.2 compact shared bootstrap and adapter-specific doctor checks (A42)
 - Deferred proposals (not active backlog): MCP/daemon, audit log, new adapter
   transports, durable crash recovery, and AST-aware operations.

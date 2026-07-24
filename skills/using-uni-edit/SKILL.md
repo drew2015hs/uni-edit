@@ -18,7 +18,8 @@ Choose the narrowest path that gives a unique anchor and enough context.
 | New absent path | one verified `create FILE --content-file - --agent`; no placeholder or prior read |
 | Known line or small range | `read --lines START-END --agent` -> verified hunk-only `patch FILE - --agent`; use `replace` for a short literal |
 | Only an exact anchor is known | `read --find LITERAL --agent` -> verified write; refine or select `--occurrence N` if repeated |
-| Several related edits in one file | collect focused anchors, then run one verified `apply - --agent` |
+| Several related edits in one file | collect focused anchors, then run one verified version 1 `apply - --agent` |
+| Related edits across existing files | focused-read every target, then one version 2 `apply - --agent`; preview first when broad |
 | Context or anchor uniqueness is uncertain | full `read FILE --agent` or multiple line windows -> verified `patch`/`replace`/`apply` |
 
 Escalate to full `read FILE --agent` when a repeated `read --find` result needs wider structural disambiguation, the edit depends on wider structure, focused output reports a material risk, a prior edit shifted line numbers, or the task is a broad refactor. Do not full-read a large file only to fetch a revision.
@@ -405,6 +406,20 @@ uni-edit apply - --agent <<'EOF'
 }
 EOF
 ```
+
+For related existing files under one real config root, focused-read every target
+and use explicit version 2:
+
+```json
+{"version":2,"files":[{"file":"first.txt","expect_hash":"REVISION_1","edits":[...]},{"file":"second.txt","expect_hash":"REVISION_2","edits":[...]}]}
+```
+
+The batch validates every target and candidate before its first replacement.
+It commits atomically per path, not across paths. Treat `rolled_back` as a
+failed operation with no batch candidate left; stop immediately on
+`partial_commit` and inspect every `recovery_required` path and reported live
+revision. Conditional rollback refuses detected external file versions, but a
+userspace compare followed by replace is not kernel compare-and-swap.
 
 Fallbacks (separate tool calls, never chained with redirects in one Bash):
 

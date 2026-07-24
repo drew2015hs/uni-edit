@@ -250,18 +250,29 @@ def main(argv: list[str] | None = None) -> int:
                     dry_run=dry_run,
                     max_diff_lines=args.max_diff_lines,
                 )
-            emit(
-                result,
-                args.json,
-                render_preview_result if dry_run else render_write_result,
-                as_agent=args.agent,
-                agent_payload=(
+            is_batch = result.get("batch") is True
+            renderer = (
+                render_batch_apply_result
+                if is_batch
+                else (render_preview_result if dry_run else render_write_result)
+            )
+            agent_payload = (
+                agent_batch_apply_result(result, preview=dry_run)
+                if is_batch
+                else (
                     agent_preview_result(result)
                     if dry_run
                     else agent_write_result(result)
-                ),
+                )
             )
-            return 0 if dry_run else write_result_exit_code(result)
+            emit(
+                result,
+                args.json,
+                renderer,
+                as_agent=args.agent,
+                agent_payload=agent_payload,
+            )
+            return write_result_exit_code(result) if is_batch or not dry_run else 0
 
         if args.command == "init":
             if not args.scan:
@@ -1057,6 +1068,46 @@ def agent_preview_result(payload: dict[str, object]) -> dict[str, object]:
     }
 
 
+def agent_batch_apply_result(
+    payload: dict[str, object],
+    *,
+    preview: bool,
+) -> dict[str, object]:
+    files = cast(list[dict[str, object]], payload["files"])
+    compact_files: list[dict[str, object]] = []
+    for item in files:
+        compact: dict[str, object] = {
+            "path": item.get("relative_path", item["path"]),
+            "status": item["status"],
+            "changed": item["changed"],
+            "revision": item.get("after_sha256"),
+            "candidate_revision": item["candidate_sha256"],
+            "matches": item["match_count"],
+        }
+        if preview:
+            compact["diff"] = item.get("diff", "")
+            compact["diff_lines"] = item.get("diff_line_count", 0)
+            compact["truncated"] = item.get("truncated", False)
+        if item.get("error"):
+            compact["error"] = item["error"]
+        compact_files.append(compact)
+
+    result: dict[str, object] = {
+        "ok": payload["ok"],
+        "batch": True,
+        "status": payload["status"],
+        "preview": preview,
+        "atomic_visibility": payload["atomic_visibility"],
+        "count": payload["count"],
+        "changed": payload["changed_count"],
+        "files": compact_files,
+    }
+    for key in ("error", "message", "recovery_required"):
+        if key in payload:
+            result[key] = payload[key]
+    return result
+
+
 def agent_diff_result(payload: dict[str, object]) -> dict[str, object]:
     return {
         "ok": payload["ok"],
@@ -1375,6 +1426,38 @@ def render_write_result(payload: dict[str, object]) -> str:
     return "\n".join(lines)
 
 
+def render_batch_apply_result(payload: dict[str, object]) -> str:
+    lines = [
+        f"ok: {payload['ok']}",
+        f"status: {payload['status']}",
+        f"atomic_visibility: {payload['atomic_visibility']}",
+        f"root: {payload['root']}",
+        f"config_path: {payload['config_path']}",
+        f"count: {payload['count']}",
+        f"changed_count: {payload['changed_count']}",
+    ]
+    if payload.get("error"):
+        lines.append(f"error: {payload['error']}")
+    if payload.get("message"):
+        lines.append(f"message: {payload['message']}")
+    files = cast(list[dict[str, object]], payload["files"])
+    for item in files:
+        label = item.get("relative_path", item.get("path", "<unknown>"))
+        lines.append(
+            f"file: {label} status={item['status']} changed={item['changed']} "
+            f"revision={item.get('after_sha256')}"
+        )
+        if item.get("error"):
+            lines.append(f"file_error[{label}]: {item['error']}")
+        diff = item.get("diff")
+        if isinstance(diff, str) and diff:
+            lines.append(f"diff[{label}]:")
+            lines.append(diff)
+    for path in cast(list[object], payload.get("recovery_required", [])):
+        lines.append(f"recovery_required: {path}")
+    return "\n".join(lines)
+
+
 def render_verify_result(payload: dict[str, object]) -> str:
     lines = [f"ok: {payload['ok']}"]
     if "files" in payload:
@@ -1406,6 +1489,8 @@ def _path_or_none(value: str | None) -> Path | None:
 
 
 def write_result_exit_code(result: dict[str, object]) -> int:
+    if result.get("ok") is False:
+        return 1
     verified = result.get("verified")
     if isinstance(verified, dict) and verified.get("ok") is False:
         return 1

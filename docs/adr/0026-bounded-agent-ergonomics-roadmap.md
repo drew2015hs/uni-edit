@@ -83,11 +83,13 @@ project heuristic, not a model tokenizer or billing value.
 
 Batch apply does not claim cross-path atomic visibility. All targets preflight
 before the first write; a caught mid-commit failure triggers reverse
-conditional rollback. Rollback never overwrites bytes changed by another
-process. Results explicitly distinguish `committed`, `rolled_back`, and
-`partial_commit`. Process crashes, power loss, durable recovery journals, file
-creation/deletion, and external observers seeing intermediate states are out of
-scope for the first batch version.
+conditional rollback. Rollback refuses a detected external file version and
+never intentionally overwrites it. As ADR-0032 clarifies, userspace
+compare-then-replace is an optimistic check, not kernel compare-and-swap, so it
+cannot eliminate the final narrow race interval. Results explicitly distinguish
+`committed`, `rolled_back`, and `partial_commit`. Process crashes, power loss,
+durable recovery journals, file creation/deletion, and external observers seeing
+intermediate states are out of scope for the first batch version.
 
 Adapter work is limited to existing integrations. It does not approve MCP,
 daemon operation, network services, typed transports, or new write semantics.

@@ -39,6 +39,7 @@ from uni_edit.cli import (
     agent_read_result_metrics,
     compact_json_line_metrics,
     render_compact_json_line,
+    write_result_exit_code,
 )
 from uni_edit.config import glob_matches
 from uni_edit.diagnostics import diagnose_adapter
@@ -1670,6 +1671,576 @@ class UniEditTests(unittest.TestCase):
                 apply_spec_text(json.dumps(invalid_spec))
             self.assertEqual(context.exception.code, "invalid_spec")
             self.assertEqual(invalid_path.read_text(encoding="utf-8"), "alpha\n")
+
+    def test_batch_apply_previews_then_commits_mixed_profiles(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / ".uni-edit.toml").write_text(
+                "\n".join(
+                    [
+                        "[defaults]",
+                        'encoding = "utf-8"',
+                        'newline = "preserve"',
+                        "managed = true",
+                        "",
+                        "[[rules]]",
+                        'glob = "legacy.txt"',
+                        'encoding = "gbk"',
+                        'newline = "require-crlf"',
+                        "",
+                        "[[rules]]",
+                        'glob = "utf16.txt"',
+                        'encoding = "utf-16-le"',
+                        'newline = "require-crlf"',
+                        "",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            utf8 = root / "utf8.txt"
+            legacy = root / "legacy.txt"
+            utf16 = root / "utf16.txt"
+            utf8.write_bytes(b"before\n")
+            legacy.write_bytes("修改前\r\n".encode("gbk"))
+            utf16.write_bytes(b"\xff\xfe" + "before\r\n".encode("utf-16-le"))
+            utf8.chmod(0o640)
+            originals = {path: path.read_bytes() for path in (utf8, legacy, utf16)}
+            spec = {
+                "version": 2,
+                "files": [
+                    {
+                        "file": "utf8.txt",
+                        "expect_hash": read_file(utf8)["sha256"],
+                        "edits": [{"old": "before", "new": "after"}],
+                    },
+                    {
+                        "file": "legacy.txt",
+                        "expect_hash": read_file(legacy)["sha256"],
+                        "edits": [{"old": "修改前", "new": "修改后"}],
+                    },
+                    {
+                        "file": "utf16.txt",
+                        "expect_hash": read_file(utf16)["sha256"],
+                        "edits": [{"old": "before", "new": "after"}],
+                    },
+                ],
+            }
+
+            preview = apply_spec_text(
+                json.dumps(spec),
+                base_dir=root,
+                dry_run=True,
+            )
+
+            self.assertTrue(preview["ok"])
+            self.assertEqual(preview["status"], "preflighted")
+            self.assertTrue(preview["preview"])
+            self.assertEqual(preview["atomic_visibility"], "per_file_only")
+            self.assertEqual(preview["changed_count"], 3)
+            self.assertTrue(all(item["diff"] for item in preview["files"]))
+            self.assertEqual(
+                {path: path.read_bytes() for path in originals},
+                originals,
+            )
+
+            result = apply_spec_text(
+                json.dumps(spec),
+                base_dir=root,
+                auto_verify=True,
+            )
+
+            self.assertTrue(result["ok"])
+            self.assertEqual(result["status"], "committed")
+            self.assertEqual(result["atomic_visibility"], "per_file_only")
+            self.assertEqual(
+                [item["status"] for item in result["files"]],
+                ["committed", "committed", "committed"],
+            )
+            self.assertTrue(result["verified"]["ok"])
+            self.assertEqual(utf8.read_bytes(), b"after\n")
+            self.assertEqual(legacy.read_bytes(), "修改后\r\n".encode("gbk"))
+            self.assertEqual(
+                utf16.read_bytes(),
+                b"\xff\xfe" + "after\r\n".encode("utf-16-le"),
+            )
+            self.assertEqual(utf8.stat().st_mode & 0o777, 0o640)
+            self.assertEqual(list(root.glob(".*.tmp")), [])
+
+    def test_batch_apply_preflight_failures_leave_every_target_unchanged(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / ".uni-edit.toml").write_text(
+                '[defaults]\nencoding = "utf-8"\nnewline = "preserve"\nmanaged = true\n',
+                encoding="utf-8",
+            )
+            first = root / "first.txt"
+            second = root / "second.txt"
+            first.write_bytes(b"first before\n")
+            second.write_bytes(b"second before\n")
+            originals = {first: first.read_bytes(), second: second.read_bytes()}
+            base_spec = {
+                "version": 2,
+                "files": [
+                    {
+                        "file": "first.txt",
+                        "expect_hash": read_file(first)["sha256"],
+                        "edits": [{"old": "before", "new": "after"}],
+                    },
+                    {
+                        "file": "second.txt",
+                        "expect_hash": read_file(second)["sha256"],
+                        "edits": [{"old": "before", "new": "after"}],
+                    },
+                ],
+            }
+
+            stale_spec = json.loads(json.dumps(base_spec))
+            stale_spec["files"][1]["expect_hash"] = "0" * 64
+            with self.assertRaises(UniEditError) as stale_context:
+                apply_spec_text(json.dumps(stale_spec), base_dir=root)
+            self.assertEqual(stale_context.exception.code, "hash_mismatch")
+            self.assertEqual(
+                {path: path.read_bytes() for path in originals},
+                originals,
+            )
+
+            invalid_candidate = json.loads(json.dumps(base_spec))
+            invalid_candidate["files"][1]["edits"][0]["new"] = "\x00"
+            with self.assertRaises(UniEditError) as candidate_context:
+                apply_spec_text(json.dumps(invalid_candidate), base_dir=root)
+            self.assertEqual(
+                candidate_context.exception.code,
+                "candidate_verification_failed",
+            )
+            self.assertEqual(
+                {path: path.read_bytes() for path in originals},
+                originals,
+            )
+            self.assertEqual(list(root.glob(".*.tmp")), [])
+
+    def test_batch_apply_rejects_duplicate_scope_and_metadata_targets(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            parent = Path(temp_dir)
+            first_root = parent / "first"
+            second_root = parent / "second"
+            first_root.mkdir()
+            second_root.mkdir()
+            config_text = (
+                '[defaults]\nencoding = "utf-8"\n'
+                'newline = "preserve"\nmanaged = true\n'
+            )
+            first_config = first_root / ".uni-edit.toml"
+            second_config = second_root / ".uni-edit.toml"
+            first_config.write_text(config_text, encoding="utf-8")
+            second_config.write_text(config_text, encoding="utf-8")
+            first = first_root / "first.txt"
+            second = second_root / "second.txt"
+            first.write_bytes(b"before\n")
+            second.write_bytes(b"before\n")
+
+            entry = {
+                "file": str(first),
+                "expect_hash": read_file(first)["sha256"],
+                "edits": [{"old": "before", "new": "after"}],
+            }
+            duplicate = {"version": 2, "files": [entry, dict(entry)]}
+            with self.assertRaises(UniEditError) as duplicate_context:
+                apply_spec_text(json.dumps(duplicate))
+            self.assertEqual(
+                duplicate_context.exception.code,
+                "duplicate_batch_target",
+            )
+
+            cross_root = {
+                "version": 2,
+                "files": [
+                    entry,
+                    {
+                        "file": str(second),
+                        "expect_hash": read_file(second)["sha256"],
+                        "edits": [{"old": "before", "new": "after"}],
+                    },
+                ],
+            }
+            with self.assertRaises(UniEditError) as root_context:
+                apply_spec_text(json.dumps(cross_root))
+            self.assertEqual(root_context.exception.code, "batch_cross_root")
+
+            config_target = {
+                "version": 2,
+                "files": [
+                    {
+                        "file": str(first_config),
+                        "expect_hash": hashlib.sha256(first_config.read_bytes()).hexdigest(),
+                        "edits": [{"old": "[defaults]", "new": "[default]"}],
+                    }
+                ],
+            }
+            with self.assertRaises(UniEditError) as config_context:
+                apply_spec_text(json.dumps(config_target))
+            self.assertEqual(config_context.exception.code, "batch_config_target")
+
+            unmanaged_root = parent / "unconfigured"
+            unmanaged_root.mkdir()
+            unmanaged = unmanaged_root / "plain.txt"
+            unmanaged.write_bytes(b"before\n")
+            no_config = {
+                "version": 2,
+                "files": [
+                    {
+                        "file": str(unmanaged),
+                        "expect_hash": hashlib.sha256(unmanaged.read_bytes()).hexdigest(),
+                        "edits": [{"old": "before", "new": "after"}],
+                    }
+                ],
+            }
+            with self.assertRaises(UniEditError) as config_required:
+                apply_spec_text(json.dumps(no_config))
+            self.assertEqual(config_required.exception.code, "batch_config_required")
+
+            alias = first_root / "alias.txt"
+            os.link(first, alias)
+            hard_link = {"version": 2, "files": [entry]}
+            with self.assertRaises(UniEditError) as metadata_context:
+                apply_spec_text(json.dumps(hard_link))
+            self.assertEqual(metadata_context.exception.code, "unsupported_metadata")
+            self.assertEqual(first.read_bytes(), b"before\n")
+            self.assertEqual(second.read_bytes(), b"before\n")
+
+    def test_batch_apply_rolls_back_a_caught_mid_commit_failure(self) -> None:
+        import uni_edit.core as core_module
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / ".uni-edit.toml").write_text(
+                '[defaults]\nencoding = "utf-8"\nnewline = "preserve"\nmanaged = true\n',
+                encoding="utf-8",
+            )
+            first = root / "first.txt"
+            second = root / "second.txt"
+            first.write_bytes(b"first before\n")
+            second.write_bytes(b"second before\n")
+            originals = {first: first.read_bytes(), second: second.read_bytes()}
+            spec = {
+                "version": 2,
+                "files": [
+                    {
+                        "file": str(path),
+                        "expect_hash": read_file(path)["sha256"],
+                        "edits": [{"old": "before", "new": "after"}],
+                    }
+                    for path in (first, second)
+                ],
+            }
+            real_replace = core_module.replace_staged_batch_file
+            commit_calls = 0
+
+            def fail_second_commit(
+                staged: Path,
+                target: Path,
+                *,
+                purpose: str,
+            ) -> None:
+                nonlocal commit_calls
+                if purpose == "commit":
+                    commit_calls += 1
+                    if commit_calls == 2:
+                        raise UniEditError(
+                            "injected second commit failure",
+                            code="batch_commit_failed",
+                        )
+                real_replace(staged, target, purpose=purpose)
+
+            with mock.patch.object(
+                core_module,
+                "replace_staged_batch_file",
+                side_effect=fail_second_commit,
+            ):
+                result = apply_spec_text(json.dumps(spec))
+
+            self.assertFalse(result["ok"])
+            self.assertEqual(result["status"], "rolled_back")
+            self.assertEqual(
+                [item["status"] for item in result["files"]],
+                ["rolled_back", "not_committed"],
+            )
+            self.assertEqual(
+                {path: path.read_bytes() for path in originals},
+                originals,
+            )
+            self.assertEqual(list(root.glob(".*.tmp")), [])
+
+    def test_batch_rollback_refuses_to_overwrite_an_external_change(self) -> None:
+        import uni_edit.core as core_module
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / ".uni-edit.toml").write_text(
+                '[defaults]\nencoding = "utf-8"\nnewline = "preserve"\nmanaged = true\n',
+                encoding="utf-8",
+            )
+            first = root / "first.txt"
+            second = root / "second.txt"
+            first.write_bytes(b"first before\n")
+            second.write_bytes(b"second before\n")
+            spec = {
+                "version": 2,
+                "files": [
+                    {
+                        "file": str(path),
+                        "expect_hash": read_file(path)["sha256"],
+                        "edits": [{"old": "before", "new": "after"}],
+                    }
+                    for path in (first, second)
+                ],
+            }
+            real_replace = core_module.replace_staged_batch_file
+            commit_calls = 0
+
+            def inject_external_change(
+                staged: Path,
+                target: Path,
+                *,
+                purpose: str,
+            ) -> None:
+                nonlocal commit_calls
+                if purpose == "commit":
+                    commit_calls += 1
+                    if commit_calls == 2:
+                        first.write_bytes(b"external owner\n")
+                        raise UniEditError(
+                            "injected second commit failure",
+                            code="batch_commit_failed",
+                        )
+                real_replace(staged, target, purpose=purpose)
+
+            with mock.patch.object(
+                core_module,
+                "replace_staged_batch_file",
+                side_effect=inject_external_change,
+            ):
+                result = apply_spec_text(json.dumps(spec))
+
+            self.assertFalse(result["ok"])
+            self.assertEqual(result["status"], "partial_commit")
+            self.assertEqual(result["files"][0]["status"], "rollback_refused")
+            self.assertEqual(result["recovery_required"], [str(first.resolve())])
+            self.assertEqual(first.read_bytes(), b"external owner\n")
+            self.assertEqual(second.read_bytes(), b"second before\n")
+            self.assertEqual(list(root.glob(".*.tmp")), [])
+
+    def test_batch_apply_barrier_detects_a_race_before_the_first_commit(self) -> None:
+        import uni_edit.core as core_module
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / ".uni-edit.toml").write_text(
+                '[defaults]\nencoding = "utf-8"\nnewline = "preserve"\nmanaged = true\n',
+                encoding="utf-8",
+            )
+            first = root / "first.txt"
+            second = root / "second.txt"
+            first.write_bytes(b"first before\n")
+            second.write_bytes(b"second before\n")
+            originals = {first: first.read_bytes(), second: second.read_bytes()}
+            spec = {
+                "version": 2,
+                "files": [
+                    {
+                        "file": str(path),
+                        "expect_hash": read_file(path)["sha256"],
+                        "edits": [{"old": "before", "new": "after"}],
+                    }
+                    for path in (first, second)
+                ],
+            }
+            real_stage = core_module.stage_batch_temp
+            real_replace = core_module.replace_staged_batch_file
+            stage_calls = 0
+
+            def race_after_staging(
+                path: Path,
+                data: bytes,
+                expected_stat: os.stat_result | None,
+                *,
+                purpose: str,
+            ) -> Path:
+                nonlocal stage_calls
+                staged = real_stage(
+                    path,
+                    data,
+                    expected_stat,
+                    purpose=purpose,
+                )
+                stage_calls += 1
+                if stage_calls == 4:
+                    current = second.stat()
+                    os.utime(
+                        second,
+                        ns=(current.st_atime_ns, current.st_mtime_ns + 2_000_000_000),
+                    )
+                return staged
+
+            with (
+                mock.patch.object(
+                    core_module,
+                    "stage_batch_temp",
+                    side_effect=race_after_staging,
+                ),
+                mock.patch.object(
+                    core_module,
+                    "replace_staged_batch_file",
+                    wraps=real_replace,
+                ) as replace_staged,
+            ):
+                result = apply_spec_text(json.dumps(spec))
+
+            self.assertFalse(result["ok"])
+            self.assertEqual(result["status"], "rolled_back")
+            replace_staged.assert_not_called()
+            self.assertEqual(
+                {path: path.read_bytes() for path in originals},
+                originals,
+            )
+            self.assertEqual(list(root.glob(".*.tmp")), [])
+
+    def test_batch_apply_preserves_an_external_change_to_an_uncommitted_target(self) -> None:
+        import uni_edit.core as core_module
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / ".uni-edit.toml").write_text(
+                '[defaults]\nencoding = "utf-8"\nnewline = "preserve"\nmanaged = true\n',
+                encoding="utf-8",
+            )
+            first = root / "first.txt"
+            second = root / "second.txt"
+            first.write_bytes(b"first before\n")
+            second.write_bytes(b"second before\n")
+            spec = {
+                "version": 2,
+                "files": [
+                    {
+                        "file": str(path),
+                        "expect_hash": read_file(path)["sha256"],
+                        "edits": [{"old": "before", "new": "after"}],
+                    }
+                    for path in (first, second)
+                ],
+            }
+            real_replace = core_module.replace_staged_batch_file
+            commit_calls = 0
+
+            def change_uncommitted_target(
+                staged: Path,
+                target: Path,
+                *,
+                purpose: str,
+            ) -> None:
+                nonlocal commit_calls
+                if purpose == "commit":
+                    commit_calls += 1
+                    if commit_calls == 2:
+                        second.write_bytes(b"external second\n")
+                        raise UniEditError(
+                            "injected pre-replace failure",
+                            code="batch_commit_failed",
+                        )
+                real_replace(staged, target, purpose=purpose)
+
+            with mock.patch.object(
+                core_module,
+                "replace_staged_batch_file",
+                side_effect=change_uncommitted_target,
+            ):
+                result = apply_spec_text(json.dumps(spec))
+
+            self.assertFalse(result["ok"])
+            self.assertEqual(result["status"], "rolled_back")
+            self.assertEqual(first.read_bytes(), b"first before\n")
+            self.assertEqual(second.read_bytes(), b"external second\n")
+            self.assertEqual(result["files"][1]["status"], "not_committed")
+            self.assertEqual(
+                result["files"][1]["after_sha256"],
+                hashlib.sha256(b"external second\n").hexdigest(),
+            )
+            self.assertNotIn("recovery_required", result)
+            self.assertEqual(list(root.glob(".*.tmp")), [])
+
+    def test_batch_post_write_verification_failure_rolls_back(self) -> None:
+        import uni_edit.core as core_module
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / ".uni-edit.toml").write_text(
+                '[defaults]\nencoding = "utf-8"\nnewline = "preserve"\nmanaged = true\n',
+                encoding="utf-8",
+            )
+            first = root / "first.txt"
+            second = root / "second.txt"
+            first.write_bytes(b"first before\n")
+            second.write_bytes(b"second before\n")
+            spec = {
+                "version": 2,
+                "files": [
+                    {
+                        "file": str(path),
+                        "expect_hash": read_file(path)["sha256"],
+                        "edits": [{"old": "before", "new": "after"}],
+                    }
+                    for path in (first, second)
+                ],
+            }
+            real_verify = core_module.verify_file
+            verify_calls = 0
+
+            def fail_second_verify(
+                path: Path,
+                config_path: Path | None = None,
+            ) -> dict[str, object]:
+                nonlocal verify_calls
+                verify_calls += 1
+                if verify_calls == 2:
+                    return {"ok": False, "issues": ["injected verification failure"]}
+                return real_verify(path, config_path=config_path)
+
+            with mock.patch.object(
+                core_module,
+                "verify_file",
+                side_effect=fail_second_verify,
+            ):
+                result = apply_spec_text(json.dumps(spec), auto_verify=True)
+
+            self.assertFalse(result["ok"])
+            self.assertEqual(result["status"], "rolled_back")
+            self.assertEqual(result["error"], "batch_verification_failed")
+            self.assertEqual(first.read_bytes(), b"first before\n")
+            self.assertEqual(second.read_bytes(), b"second before\n")
+            self.assertEqual(
+                [item["status"] for item in result["files"]],
+                ["rolled_back", "rolled_back"],
+            )
+            self.assertEqual(list(root.glob(".*.tmp")), [])
+
+    def test_batch_failure_result_exits_nonzero(self) -> None:
+        self.assertEqual(
+            write_result_exit_code(
+                {"ok": False, "batch": True, "status": "rolled_back"}
+            ),
+            1,
+        )
+        self.assertEqual(
+            write_result_exit_code(
+                {"ok": False, "batch": True, "status": "partial_commit"}
+            ),
+            1,
+        )
+        self.assertEqual(
+            write_result_exit_code(
+                {"ok": True, "batch": True, "status": "committed"}
+            ),
+            0,
+        )
 
     def test_path_policy_is_byte_independent_and_supports_exclusions(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

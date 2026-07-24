@@ -149,6 +149,24 @@ class LoadedFile:
     stat_result: os.stat_result | None = None
 
 
+@dataclass(slots=True)
+class BatchApplyPlan:
+    index: int
+    loaded: LoadedFile
+    updated_text: str
+    output_bytes: bytes
+    candidate: LoadedFile
+    match_count: int
+    forward_temp: Path | None = None
+    rollback_temp: Path | None = None
+    committed_stat: os.stat_result | None = None
+    replaced: bool = False
+    status: str = "pending"
+    error: str | None = None
+    result_sha256: str | None = None
+    verification: dict[str, object] | None = None
+
+
 @dataclass(frozen=True, slots=True)
 class ReadContinuation:
     path: Path
@@ -1211,6 +1229,19 @@ def apply_spec_text(
     if not isinstance(spec, dict):
         raise UniEditError("apply spec must be a JSON object", code="invalid_spec")
 
+    version = spec.get("version", 1)
+    if isinstance(version, bool) or not isinstance(version, int) or version not in {1, 2}:
+        raise UniEditError("apply spec 'version' must be 1 or 2", code="invalid_spec")
+    if version == 2:
+        return apply_batch_spec_object(
+            spec,
+            config_path=config_path,
+            base_dir=base_dir,
+            auto_verify=auto_verify,
+            dry_run=dry_run,
+            max_diff_lines=max_diff_lines,
+        )
+
     file_field, edits = validate_apply_spec_schema(spec)
 
     file_path = Path(file_field)
@@ -1220,27 +1251,8 @@ def apply_spec_text(
     loaded = load_file(file_path, config_path=config_path)
     check_expected_hash(loaded, spec.get("expect_hash"), file_path, require_hash=require_hash)
     ensure_write_safe(loaded)
+    text, total_matches, last_used_old = prepare_structured_apply_text(loaded, edits)
 
-    target_newline = resolve_write_newline(loaded.rule.newline, loaded.profile.dominant_newline)
-    write_bom = resolve_write_bom(loaded.rule.encoding, loaded.profile.bom)
-    text = loaded.text
-    total_matches = 0
-    last_used_old = ""
-    for index, edit in enumerate(edits, start=1):
-        if not isinstance(edit, dict):
-            raise UniEditError(f"edit #{index} must be an object", code="invalid_spec")
-        text, match_count, used_old = apply_structured_edit(
-            text,
-            edit,
-            index=index,
-            target_newline=target_newline,
-            encoding=loaded.profile.encoding,
-            bom=write_bom,
-        )
-        total_matches += match_count
-        last_used_old = used_old
-
-    text = apply_newline_write_policy(loaded.rule.newline, text)
     if dry_run:
         return preview_candidate(
             loaded,
@@ -1253,6 +1265,29 @@ def apply_spec_text(
     if auto_verify:
         enrich_write_result(result, file_path, config_path)
     return result
+
+
+def prepare_structured_apply_text(
+    loaded: LoadedFile,
+    edits: list[dict[str, object]],
+) -> tuple[str, int, str]:
+    target_newline = resolve_write_newline(loaded.rule.newline, loaded.profile.dominant_newline)
+    write_bom = resolve_write_bom(loaded.rule.encoding, loaded.profile.bom)
+    text = loaded.text
+    total_matches = 0
+    last_used_old = ""
+    for index, edit in enumerate(edits, start=1):
+        text, match_count, used_old = apply_structured_edit(
+            text,
+            edit,
+            index=index,
+            target_newline=target_newline,
+            encoding=loaded.profile.encoding,
+            bom=write_bom,
+        )
+        total_matches += match_count
+        last_used_old = used_old
+    return apply_newline_write_policy(loaded.rule.newline, text), total_matches, last_used_old
 
 
 def validate_apply_spec_schema(
@@ -1289,6 +1324,529 @@ def validate_apply_spec_schema(
         edits.append(edit_value)
 
     return file_field, edits
+
+
+def validate_batch_apply_spec_schema(
+    spec: dict[str, object],
+) -> list[dict[str, object]]:
+    _reject_unknown_spec_keys(spec, frozenset({"version", "files"}), "batch apply spec")
+    if spec.get("version") != 2:
+        raise UniEditError("batch apply spec 'version' must be 2", code="invalid_spec")
+
+    files_value = spec.get("files")
+    if not isinstance(files_value, list) or not files_value:
+        raise UniEditError(
+            "batch apply spec requires a non-empty 'files' array",
+            code="invalid_spec",
+        )
+
+    files: list[dict[str, object]] = []
+    allowed_file_keys = frozenset({"file", "expect_hash", "edits"})
+    for file_index, file_value in enumerate(files_value, start=1):
+        if not isinstance(file_value, dict):
+            raise UniEditError(
+                f"batch file #{file_index} must be an object",
+                code="invalid_spec",
+            )
+        _reject_unknown_spec_keys(file_value, allowed_file_keys, f"batch file #{file_index}")
+
+        file_field = file_value.get("file")
+        if not isinstance(file_field, str) or not file_field.strip():
+            raise UniEditError(
+                f"batch file #{file_index} requires a non-empty 'file' field",
+                code="invalid_spec",
+            )
+
+        expect_hash = file_value.get("expect_hash")
+        if not isinstance(expect_hash, str) or not valid_digest(expect_hash):
+            raise UniEditError(
+                f"batch file #{file_index} requires a lowercase SHA-256 'expect_hash'",
+                code="invalid_spec",
+            )
+
+        edits_value = file_value.get("edits")
+        if not isinstance(edits_value, list) or not edits_value:
+            raise UniEditError(
+                f"batch file #{file_index} requires a non-empty 'edits' array",
+                code="invalid_spec",
+            )
+
+        edits: list[dict[str, object]] = []
+        for edit_index, edit_value in enumerate(edits_value, start=1):
+            if not isinstance(edit_value, dict):
+                raise UniEditError(
+                    f"batch file #{file_index} edit #{edit_index} must be an object",
+                    code="invalid_spec",
+                )
+            try:
+                _validate_edit_schema(edit_value, edit_index)
+            except UniEditError as error:
+                raise UniEditError(
+                    f"batch file #{file_index}: {error}",
+                    code=error.code,
+                    details=error.details,
+                ) from error
+            edits.append(edit_value)
+
+        files.append(
+            {
+                "file": file_field,
+                "expect_hash": expect_hash,
+                "edits": edits,
+            }
+        )
+    return files
+
+
+def apply_batch_spec_object(
+    spec: dict[str, object],
+    *,
+    config_path: Path | None,
+    base_dir: Path | None,
+    auto_verify: bool,
+    dry_run: bool,
+    max_diff_lines: int,
+) -> dict[str, object]:
+    file_specs = validate_batch_apply_spec_schema(spec)
+    resolved_base = (base_dir or Path.cwd()).resolve()
+    canonical_targets: set[Path] = set()
+    inode_targets: dict[tuple[int, int], Path] = {}
+    plans: list[BatchApplyPlan] = []
+    batch_root: Path | None = None
+    batch_config: Path | None = None
+
+    for index, file_spec in enumerate(file_specs, start=1):
+        file_field = file_spec["file"]
+        expect_hash = file_spec["expect_hash"]
+        edits_value = file_spec["edits"]
+        if (
+            not isinstance(file_field, str)
+            or not isinstance(expect_hash, str)
+            or not isinstance(edits_value, list)
+        ):
+            raise UniEditError(f"invalid batch file #{index}", code="invalid_spec")
+
+        file_path = Path(file_field)
+        if not file_path.is_absolute():
+            file_path = (resolved_base / file_path).resolve()
+        else:
+            file_path = file_path.expanduser().resolve()
+        if file_path in canonical_targets:
+            raise UniEditError(
+                f"duplicate canonical batch target: {file_path}",
+                code="duplicate_batch_target",
+            )
+        canonical_targets.add(file_path)
+
+        loaded = load_file(file_path, config_path=config_path)
+        configured_path = loaded.config.config_path
+        if configured_path is None:
+            raise UniEditError(
+                f"batch apply requires a discovered or explicit config for {file_path}",
+                code="batch_config_required",
+            )
+        resolved_config = configured_path.resolve()
+        resolved_root = loaded.config.root_dir.resolve()
+        if loaded.path == resolved_config:
+            raise UniEditError(
+                f"batch apply cannot target its config file: {loaded.path}",
+                code="batch_config_target",
+            )
+        if batch_config is None:
+            batch_config = resolved_config
+            batch_root = resolved_root
+        elif batch_config != resolved_config or batch_root != resolved_root:
+            raise UniEditError(
+                f"batch targets must share one config root: {loaded.path}",
+                code="batch_cross_root",
+            )
+
+        file_stat = loaded.stat_result
+        if file_stat is None:
+            raise UniEditError(
+                f"missing file snapshot for {loaded.path}",
+                code="concurrent_modification",
+            )
+        inode_key = (file_stat.st_dev, file_stat.st_ino)
+        alias = inode_targets.get(inode_key)
+        if alias is not None:
+            raise UniEditError(
+                f"duplicate inode batch targets: {alias} and {loaded.path}",
+                code="duplicate_batch_target",
+            )
+        inode_targets[inode_key] = loaded.path
+
+        check_expected_hash(loaded, expect_hash, file_path, require_hash=True)
+        ensure_write_safe(loaded)
+        edits = [edit for edit in edits_value if isinstance(edit, dict)]
+        if len(edits) != len(edits_value):
+            raise UniEditError(f"invalid edits for batch file #{index}", code="invalid_spec")
+        updated_text, match_count, _used_old = prepare_structured_apply_text(loaded, edits)
+        output_bytes, candidate = prepare_candidate(loaded, updated_text)
+        plans.append(
+            BatchApplyPlan(
+                index=index,
+                loaded=loaded,
+                updated_text=updated_text,
+                output_bytes=output_bytes,
+                candidate=candidate,
+                match_count=match_count,
+                status="preflighted",
+                result_sha256=loaded.profile.sha256,
+            )
+        )
+
+    if batch_root is None or batch_config is None:
+        raise UniEditError("batch apply has no targets", code="invalid_spec")
+    if dry_run:
+        return batch_apply_result(
+            plans,
+            root=batch_root,
+            config_path=batch_config,
+            ok=True,
+            status="preflighted",
+            max_diff_lines=max_diff_lines,
+            preview=True,
+        )
+    return commit_batch_apply(
+        plans,
+        root=batch_root,
+        config_path=batch_config,
+        auto_verify=auto_verify,
+    )
+
+
+def commit_batch_apply(
+    plans: list[BatchApplyPlan],
+    *,
+    root: Path,
+    config_path: Path,
+    auto_verify: bool,
+) -> dict[str, object]:
+    changed_plans = [plan for plan in plans if plan.output_bytes != plan.loaded.raw]
+    try:
+        for plan in changed_plans:
+            plan.forward_temp = stage_batch_temp(
+                plan.loaded.path,
+                plan.output_bytes,
+                plan.loaded.stat_result,
+                purpose="candidate",
+            )
+            plan.rollback_temp = stage_batch_temp(
+                plan.loaded.path,
+                plan.loaded.raw,
+                plan.loaded.stat_result,
+                purpose="rollback",
+            )
+    except Exception as error:
+        cleanup_batch_temps(plans)
+        if isinstance(error, UniEditError):
+            raise
+        raise UniEditError(
+            f"cannot stage batch apply: {error}",
+            code="batch_stage_failed",
+        ) from error
+
+    active_plan: BatchApplyPlan | None = None
+    try:
+        for plan in plans:
+            active_plan = plan
+            assert_path_unchanged(
+                plan.loaded.path,
+                plan.loaded.raw,
+                plan.loaded.stat_result,
+            )
+
+        for plan in plans:
+            active_plan = plan
+            if plan.output_bytes == plan.loaded.raw:
+                plan.status = "unchanged"
+                continue
+            if plan.forward_temp is None:
+                raise UniEditError(
+                    f"missing staged candidate for {plan.loaded.path}",
+                    code="batch_stage_failed",
+                )
+            plan.status = "committing"
+            assert_path_unchanged(
+                plan.loaded.path,
+                plan.loaded.raw,
+                plan.loaded.stat_result,
+            )
+            replace_staged_batch_file(
+                plan.forward_temp,
+                plan.loaded.path,
+                purpose="commit",
+            )
+            plan.forward_temp = None
+            plan.replaced = True
+            refreshed = load_file(plan.loaded.path, config_path=config_path)
+            plan.committed_stat = refreshed.stat_result
+            plan.result_sha256 = refreshed.profile.sha256
+            if refreshed.raw != plan.output_bytes:
+                raise UniEditError(
+                    f"file changed while completing batch write: {plan.loaded.path}",
+                    code="concurrent_modification",
+                )
+            plan.status = "committed"
+
+        for plan in plans:
+            active_plan = plan
+            if plan.replaced:
+                assert_path_unchanged(
+                    plan.loaded.path,
+                    plan.output_bytes,
+                    plan.committed_stat,
+                )
+            else:
+                assert_path_unchanged(
+                    plan.loaded.path,
+                    plan.loaded.raw,
+                    plan.loaded.stat_result,
+                )
+
+        if auto_verify:
+            for plan in changed_plans:
+                active_plan = plan
+                verification = verify_file(plan.loaded.path, config_path=config_path)
+                plan.verification = {
+                    "ok": verification["ok"],
+                    "issues": verification["issues"],
+                }
+                assert_path_unchanged(
+                    plan.loaded.path,
+                    plan.output_bytes,
+                    plan.committed_stat,
+                )
+                if verification["ok"] is not True:
+                    raise UniEditError(
+                        f"post-write verification failed for {plan.loaded.path}",
+                        code="batch_verification_failed",
+                    )
+
+        for plan in plans:
+            active_plan = plan
+            if plan.replaced:
+                assert_path_unchanged(
+                    plan.loaded.path,
+                    plan.output_bytes,
+                    plan.committed_stat,
+                )
+            else:
+                assert_path_unchanged(
+                    plan.loaded.path,
+                    plan.loaded.raw,
+                    plan.loaded.stat_result,
+                )
+    except Exception as error:
+        if active_plan is not None and active_plan.error is None:
+            active_plan.error = str(error)
+        return rollback_batch_apply(
+            plans,
+            root=root,
+            config_path=config_path,
+            failure=error,
+        )
+
+    cleanup_batch_temps(plans)
+    return batch_apply_result(
+        plans,
+        root=root,
+        config_path=config_path,
+        ok=True,
+        status="committed",
+    )
+
+
+def rollback_batch_apply(
+    plans: list[BatchApplyPlan],
+    *,
+    root: Path,
+    config_path: Path,
+    failure: Exception,
+) -> dict[str, object]:
+    rollback_incomplete = False
+    for plan in reversed(plans):
+        if not plan.replaced:
+            if plan.output_bytes != plan.loaded.raw and plan.status != "unchanged":
+                plan.status = "not_committed"
+            refresh_batch_result_hash(plan)
+            if (
+                plan.output_bytes == plan.loaded.raw
+                and plan.result_sha256 != plan.loaded.profile.sha256
+            ):
+                plan.status = "external_change"
+            continue
+        if plan.rollback_temp is None or plan.committed_stat is None:
+            plan.status = "rollback_refused"
+            plan.error = plan.error or "candidate state could not be proven before rollback"
+            refresh_batch_result_hash(plan)
+            rollback_incomplete = True
+            continue
+        try:
+            assert_path_unchanged(
+                plan.loaded.path,
+                plan.output_bytes,
+                plan.committed_stat,
+            )
+            replace_staged_batch_file(
+                plan.rollback_temp,
+                plan.loaded.path,
+                purpose="rollback",
+            )
+            plan.rollback_temp = None
+            plan.replaced = False
+            restored = load_file(plan.loaded.path, config_path=config_path)
+            if restored.raw != plan.loaded.raw:
+                raise UniEditError(
+                    f"rollback verification failed for {plan.loaded.path}",
+                    code="batch_rollback_failed",
+                )
+            plan.result_sha256 = restored.profile.sha256
+            plan.status = "rolled_back"
+        except Exception as rollback_error:
+            plan.status = "rollback_refused"
+            plan.error = str(rollback_error)
+            refresh_batch_result_hash(plan)
+            rollback_incomplete = True
+
+    cleanup_batch_temps(plans)
+    failure_code = failure.code if isinstance(failure, UniEditError) else "batch_commit_failed"
+    return batch_apply_result(
+        plans,
+        root=root,
+        config_path=config_path,
+        ok=False,
+        status="partial_commit" if rollback_incomplete else "rolled_back",
+        error_code=failure_code,
+        message=str(failure),
+    )
+
+
+def refresh_batch_result_hash(plan: BatchApplyPlan) -> None:
+    try:
+        current_raw, _current_stat = read_path_snapshot(plan.loaded.path)
+    except UniEditError:
+        plan.result_sha256 = None
+    else:
+        plan.result_sha256 = sha256_hex(current_raw)
+
+
+def batch_apply_result(
+    plans: list[BatchApplyPlan],
+    *,
+    root: Path,
+    config_path: Path,
+    ok: bool,
+    status: str,
+    preview: bool = False,
+    max_diff_lines: int = DEFAULT_MAX_DIFF_LINES,
+    error_code: str | None = None,
+    message: str | None = None,
+) -> dict[str, object]:
+    files = [
+        batch_apply_file_result(
+            plan,
+            root=root,
+            preview=preview,
+            max_diff_lines=max_diff_lines,
+        )
+        for plan in plans
+    ]
+    result: dict[str, object] = {
+        "ok": ok,
+        "batch": True,
+        "status": status,
+        "preview": preview,
+        "atomic_visibility": "per_file_only",
+        "root": display_path(root),
+        "config_path": display_path(config_path),
+        "count": len(plans),
+        "changed_count": sum(plan.output_bytes != plan.loaded.raw for plan in plans),
+        "files": files,
+    }
+    verifications = [plan.verification for plan in plans if plan.verification is not None]
+    if verifications:
+        verification_issues: list[str] = []
+        for item in verifications:
+            issues = item.get("issues")
+            if isinstance(issues, list):
+                verification_issues.extend(
+                    issue for issue in issues if isinstance(issue, str)
+                )
+        result["verified"] = {
+            "ok": all(item.get("ok") is True for item in verifications),
+            "issues": verification_issues,
+        }
+    recovery_required = [
+        display_path(plan.loaded.path)
+        for plan in plans
+        if plan.status == "rollback_refused"
+    ]
+    if recovery_required:
+        result["recovery_required"] = recovery_required
+    if error_code is not None:
+        result["error"] = error_code
+    if message is not None:
+        result["message"] = message
+    return result
+
+
+def batch_apply_file_result(
+    plan: BatchApplyPlan,
+    *,
+    root: Path,
+    preview: bool,
+    max_diff_lines: int,
+) -> dict[str, object]:
+    try:
+        relative_path = plan.loaded.path.relative_to(root)
+    except ValueError:
+        relative_path = plan.loaded.path
+    result: dict[str, object] = {
+        "index": plan.index,
+        "path": display_path(plan.loaded.path),
+        "relative_path": display_path(relative_path),
+        "status": plan.status,
+        "changed": plan.output_bytes != plan.loaded.raw,
+        "before_sha256": plan.loaded.profile.sha256,
+        "candidate_sha256": plan.candidate.profile.sha256,
+        "after_sha256": plan.result_sha256,
+        "match_count": plan.match_count,
+        "profile": plan.candidate.profile.to_dict(),
+    }
+    if plan.error is not None:
+        result["error"] = plan.error
+    if plan.verification is not None:
+        result["verified"] = plan.verification
+    if preview:
+        result["profile_changes"] = profile_change_details(
+            plan.loaded.profile,
+            plan.candidate.profile,
+        )
+        result.update(
+            decoded_diff(
+                plan.loaded.text,
+                plan.candidate.text,
+                from_label=f"a/{display_path(relative_path)}",
+                to_label=f"b/{display_path(relative_path)}",
+                max_lines=max_diff_lines,
+            )
+        )
+    return result
+
+
+def cleanup_batch_temps(plans: list[BatchApplyPlan]) -> None:
+    for plan in plans:
+        for attribute in ("forward_temp", "rollback_temp"):
+            temp_path = getattr(plan, attribute)
+            if not isinstance(temp_path, Path):
+                continue
+            try:
+                temp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            setattr(plan, attribute, None)
 
 
 def _validate_edit_schema(edit: dict[str, object], index: int) -> None:
@@ -3320,6 +3878,66 @@ def finalize_write(
         "matched_text": used_old,
         "profile": candidate.profile.to_dict(),
     }
+
+
+def stage_batch_temp(
+    path: Path,
+    data: bytes,
+    expected_stat: os.stat_result | None,
+    *,
+    purpose: str,
+) -> Path:
+    if expected_stat is None:
+        raise UniEditError(
+            f"missing file snapshot for {path}",
+            code="concurrent_modification",
+        )
+    ensure_supported_metadata(path, expected_stat)
+    try:
+        fd, temp_name = tempfile.mkstemp(
+            prefix=f".{path.name}.{purpose}.",
+            suffix=".tmp",
+            dir=path.parent,
+        )
+    except OSError as error:
+        raise UniEditError(
+            f"cannot stage {purpose} for {path}: {error}",
+            code="batch_stage_failed",
+        ) from error
+
+    temp_path = Path(temp_name)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        preserve_metadata(path, temp_path, expected_stat)
+    except Exception as error:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        try:
+            temp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        if isinstance(error, UniEditError):
+            raise
+        raise UniEditError(
+            f"cannot stage {purpose} for {path}: {error}",
+            code="batch_stage_failed",
+        ) from error
+    return temp_path
+
+
+def replace_staged_batch_file(staged: Path, target: Path, *, purpose: str) -> None:
+    try:
+        os.replace(staged, target)
+    except OSError as error:
+        raise UniEditError(
+            f"cannot {purpose} batch target {target}: {error}",
+            code="batch_commit_failed" if purpose == "commit" else "batch_rollback_failed",
+        ) from error
 
 
 def write_atomic(

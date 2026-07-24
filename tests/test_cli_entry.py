@@ -1030,6 +1030,81 @@ class CliEntryTests(unittest.TestCase):
 
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(path.read_text(encoding="utf-8"), "one\n2\n")
+    def test_cli_batch_apply_agent_json_and_plain_outputs(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / ".uni-edit.toml").write_text(
+                '[defaults]\nencoding = "utf-8"\nnewline = "preserve"\nmanaged = true\n',
+                encoding="utf-8",
+            )
+            first = root / "first.txt"
+            second = root / "second.txt"
+            spec_path = root / "batch.json"
+
+            def reset_spec() -> dict[str, object]:
+                first.write_bytes(b"first before\n")
+                second.write_bytes(b"second before\n")
+                spec: dict[str, object] = {
+                    "version": 2,
+                    "files": [
+                        {
+                            "file": path.name,
+                            "expect_hash": hashlib.sha256(path.read_bytes()).hexdigest(),
+                            "edits": [{"old": "before", "new": "after"}],
+                        }
+                        for path in (first, second)
+                    ],
+                }
+                spec_path.write_text(json.dumps(spec), encoding="utf-8")
+                return spec
+
+            stdin_spec = reset_spec()
+            preview = self.run_cli(
+                "preview",
+                "-",
+                "--agent",
+                cwd=root,
+                input_text=json.dumps(stdin_spec),
+            )
+
+            self.assertEqual(preview.returncode, 0, preview.stderr)
+            preview_payload = json.loads(preview.stdout)
+            self.assertTrue(preview_payload["batch"])
+            self.assertEqual(preview_payload["status"], "preflighted")
+            self.assertEqual(
+                preview_payload["atomic_visibility"],
+                "per_file_only",
+            )
+            self.assertEqual(preview_payload["changed"], 2)
+            self.assertEqual(len(preview_payload["files"]), 2)
+            self.assertIn("diff", preview_payload["files"][0])
+            self.assertNotIn("profile", preview.stdout)
+            self.assertEqual(preview.stdout.count("\n"), 1)
+            self.assertEqual(first.read_bytes(), b"first before\n")
+            self.assertEqual(second.read_bytes(), b"second before\n")
+
+            reset_spec()
+            detailed = self.run_cli("apply", str(spec_path), "--json", cwd=root)
+
+            self.assertEqual(detailed.returncode, 0, detailed.stderr)
+            detailed_payload = json.loads(detailed.stdout)
+            self.assertTrue(detailed_payload["ok"])
+            self.assertEqual(detailed_payload["status"], "committed")
+            self.assertEqual(detailed_payload["changed_count"], 2)
+            self.assertIn("profile", detailed_payload["files"][0])
+            self.assertTrue(detailed_payload["verified"]["ok"])
+            self.assertEqual(first.read_bytes(), b"first after\n")
+            self.assertEqual(second.read_bytes(), b"second after\n")
+
+            reset_spec()
+            plain = self.run_cli("apply", str(spec_path), cwd=root)
+
+            self.assertEqual(plain.returncode, 0, plain.stderr)
+            self.assertIn("status: committed", plain.stdout)
+            self.assertIn("atomic_visibility: per_file_only", plain.stdout)
+            self.assertIn("file: first.txt status=committed", plain.stdout)
+            self.assertIn("file: second.txt status=committed", plain.stdout)
+
     def test_cli_inspect_field_sha256(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)

@@ -105,6 +105,11 @@ Structured edits:
 ./uni-edit apply /tmp/edit-spec.json --agent
 ```
 
+For related existing files under one real config root, use an explicit version
+2 spec with one fresh `expect_hash` per file. The batch preflights every target
+before the first replacement. Stop on `partial_commit` and inspect each
+`recovery_required` path; the operation is atomic per path, not across paths.
+
 ## Backup note
 
 The pre-change agent guidance files for the 2026-06-25 workflow simplification are stored under `docs/backups/agent-guidance-2026-06-25/`.

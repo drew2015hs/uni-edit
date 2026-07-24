@@ -556,6 +556,7 @@ flowchart TB
 | 15 | 聚焦 literal read | `read --find` 在 **exact decoded snapshot** 上查找，歧义位置有界，重复匹配必须显式 `--occurrence`（ADR-0029） |
 | 16 | 截断续读 | 线性截断使用 `read --continue TOKEN --agent`；`uec2` token 绑定 canonical path、raw revision、剩余实际范围、effective policy/config mode、limits 与 budget scope（ADR-0030/0031） |
 | 17 | agent 输出预算 | 64 KiB / 8192 默认限制覆盖 exact compact UTF-8 stdout、全部 metadata/token 与唯一末尾 LF；详细 JSON 保留 content 语义（ADR-0031） |
+| 18 | 既有文件 batch | explicit version 2、同一 real config root、每文件 read revision、all-target preflight、per-path ordered replace 与 reverse conditional rollback；结果明确 `committed` / `rolled_back` / `partial_commit`，不宣称 cross-path/kernel-CAS/crash atomicity（ADR-0032） |
 
 ### 受管文件判定（策略 1）
 
@@ -684,6 +685,7 @@ consumer-repo-b 实测：编码保护有效，但 agent 效率与 PostToolUse �
 | Windows 找不到 Bash 时静默放行 | `run-hook.cmd` 明确报错并返回非零；`doctor` 同时检查完整 hook bundle 与可执行能力 |
 | 新仓库复制宽配置导致所有文本进入工作流 | consumer template 改为 `managed = false`；`init --scan` 提供待审核的精确风险规则 |
 | legacy 文件难以安全 review | `diff` 解码 Git 基线；`preview` / `apply --dry-run` / `patch --dry-run` 做不落盘 candidate 检查，默认限制 120 行 |
+| 多文件逐一 apply 到后段才发现 stale/invalid target | version 2 batch 在首次替换前预检全部 revision/candidate；提交失败只条件回滚本 batch candidate，检测到 external version 则保留并报告 recovery |
 | `newline = lf/crlf` 是否迁移全文件不清楚 | 旧短值明确等同 `require-*`；只有显式 `migrate-*` 才规范化完整 candidate |
 
 强约束目前仅指 **Claude Code 成功加载且能执行这些 hooks** 的场景。

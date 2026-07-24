@@ -264,6 +264,33 @@ spec 不依赖调用者从哪个目录执行，同时 stdin 的临时请求保�
 }
 ```
 
+版本 2 把 `file`/`expect_hash`/`edits` 移入非空 `files` 数组，用于同一真实
+config root 内的既有文件批量编辑。每个目标都必须提供 canonical lowercase
+SHA-256 revision；config 文件本身、canonical/symlink 重复、hard link、
+cross-root、无 config、unsupported metadata、stale hash 与非法 candidate
+均在首次替换前拒绝。
+
+批量执行阶段为：
+
+```text
+all schema/path/revision/candidate preflight
+→ stage every candidate and rollback image
+→ all-original snapshot barrier
+→ per-path replacements in spec order
+→ reload / byte comparison / verify / final barrier
+→ success, or reverse conditional rollback
+```
+
+每个 `os.replace` 只对单一路径原子，其他进程可以观察中间顺序，不存在
+cross-path atomic visibility。捕获到提交失败后，只在当前 bytes 与 file
+version 仍等于本 batch candidate 时逆序恢复；检测到 external version 则保留
+现场，结果为 `partial_commit` 并列出 `recovery_required`。全部 candidate
+消失时为 `rolled_back`，全部写入并复验后为 `committed`。
+
+snapshot comparison + replace 是 userspace optimistic check，不是 kernel
+compare-and-swap，无法消除最后的窄 race interval。首版也不提供 crash/power
+loss journal、create/delete/rename 或 config 变更。完整合同见 ADR-0032。
+
 ### preview / diff
 
 `preview SPEC` 与 `apply SPEC --dry-run` 复用真实写入的 schema、revision、

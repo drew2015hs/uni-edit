@@ -267,6 +267,42 @@ EOF
 }
 ```
 
+Use explicit version 2 for an existing-file batch:
+
+```json
+{
+  "version": 2,
+  "files": [
+    {
+      "file": "src/first.txt",
+      "expect_hash": "sha256-from-read",
+      "edits": [{"old": "before", "new": "after"}]
+    },
+    {
+      "file": "legacy/second.txt",
+      "expect_hash": "sha256-from-read",
+      "edits": [{"old": "before", "new": "after"}]
+    }
+  ]
+}
+```
+
+Every version 2 target must already exist under one real config root and carry
+its own lowercase SHA-256 read proof. The config file itself, canonical
+duplicates, hard links, cross-root targets, unsupported metadata, stale
+revisions, and invalid candidates are rejected before the first replacement.
+All candidates and rollback bytes are staged before a final original-snapshot
+barrier.
+
+Commit uses one atomic replacement per changed path in spec order; it is not a
+cross-path atomic transaction. A caught mid-commit failure conditionally rolls
+back replaced files in reverse order only while their observed bytes and file
+version still match this batch's candidate. Results report `committed`,
+`rolled_back`, or `partial_commit`; detected external changes are retained and
+listed for recovery. Process crashes and the final userspace
+compare-then-replace race are outside this first version's guarantees. See
+[ADR-0032](docs/adr/0032-all-preflight-batch-apply.md).
+
 For a file-backed spec, relative `file` paths resolve from the spec file's
 directory. For `apply -`, they resolve from the current working directory.
 
@@ -421,10 +457,12 @@ only while it still matches the version created by this operation; an external
 replacement is retained. This is overwrite safety, not crash recovery or
 cross-process invisible publication.
 
-Existing-file writes snapshot bytes plus file identity/version data when loading. After
-the temporary file is flushed, it compares that snapshot again immediately
-before atomic replacement. An observed concurrent change fails with
-`concurrent_modification` instead of being overwritten.
+Existing-file writes snapshot bytes plus file identity/version data when loading.
+After the temporary file is flushed, they compare that snapshot again
+immediately before atomic replacement and reload immediately afterward. An
+observed change fails with `concurrent_modification`. This userspace
+compare-then-replace sequence is not kernel compare-and-swap: it reduces and
+detects races but cannot eliminate the narrow interval before replacement.
 
 Atomic replacement preserves mode and attempts to preserve owner/group and
 extended attributes when the Python runtime exposes the required APIs.
@@ -475,8 +513,9 @@ It also supports `utf-8-sig` configuration, ambiguity reporting for UTF-8/GBK
 candidates, explicit preserve/require/migrate newline policy, structured
 insertion/span edits, byte-span replacement, bounded decoded diff/preview,
 exclusive verified creation, revision-bound zero-fuzz unified patching,
-preflight-validated atomic replacement, and
-`verify --changed`. It does not yet implement AST-aware edits or an MCP server.
+preflight-validated per-file atomic replacement, all-preflight same-root batch
+apply with conditional rollback, and `verify --changed`. It does not yet
+implement AST-aware edits, durable batch recovery, or an MCP server.
 
 ## Quality and releases
 

@@ -137,7 +137,7 @@ Statuses are `open`, `in_progress`, `done`, or `accepted`. Priorities are P0 (tr
 | A38 | P1 | done | When only an anchor is known, agents must run `rg`, translate line numbers, and then issue a focused read. | ADR-0029: `read --find` performs exact decoded-view literal search, returns bounded context plus the raw full-file revision, fails closed on zero/repeated matches, preserves the complete match span under byte/token budgets, and scans only bounded selected-window line spans with shared CR/LF semantics. |
 | A39 | P1 | done | Truncated reads expose a next line but require callers to reconstruct the path, range, revision, and limits manually. | ADR-0030: progressing linear truncations return a versioned shell-safe continuation bound to canonical path, raw revision, remaining actual range, semantic effective policy, config mode, and budgets; malformed, oversized, stale, path-drifted, or policy-drifted tokens fail closed. |
 | A40 | P1 | done | Agent read budgets counted decoded content but omitted JSON objects, escaping, metadata, continuation tokens, and the final newline; actual stdout could exceed the advertised limit. | ADR-0031: agent limits now measure the exact compact UTF-8 stdout plus one LF, select a maximal complete-line prefix, fail explicitly on fixed/mandatory envelopes, preserve JSON content semantics, and bind `uec2` continuations to their compact/content budget scope. |
-| A41 | P2 | open | Cross-file work has no all-preflight operation or conditional rollback after a mid-commit failure. | Add an existing-file batch apply with full preflight, per-file atomic replacement, reverse conditional rollback, and honest committed/rolled-back/partial states; do not claim cross-path atomic visibility. |
+| A41 | P2 | done | Cross-file work had no all-preflight operation or conditional rollback after a mid-commit failure. | ADR-0032: explicit version 2 batches preflight every same-config existing target and candidate, stage forward/rollback images before one barrier, commit atomically per path, reverse-roll back only proven candidate versions, preserve detected external changes, and report committed/rolled-back/partial states without claiming cross-path or crash atomicity. |
 | A42 | P1 | open | OpenCode injects the full skill on every session, and adapter doctor checks reuse Claude artifacts for unrelated hosts. | Share a sub-1KB bootstrap, keep detailed guidance on demand, and make adapter diagnostics platform-specific without overstating enforcement. |
 
 ## Stage 1 - trustworthy write boundary
@@ -323,10 +323,14 @@ With S3.0 and S3.1 complete, the active ordering is:
     enforcement, maximal complete-line selection, fixed-envelope and
     mandatory-span failures, scope-bound `uec2` continuation, and unchanged
     detailed JSON content budgets;
-- S3.4 bounded workflow expansion (A41-A42) is approved under ADR-0026:
-  - S3.4.1 all-preflight batch apply with conditional rollback, explicitly not
-    cross-path or crash atomic;
-  - S3.4.2 compact shared bootstrap and adapter-specific diagnostics;
+- S3.4 bounded workflow expansion is in progress under ADR-0026:
+  - S3.4.1 closed A41 under ADR-0032 with explicit version 2 same-root batches,
+    all-target revision/candidate preflight, staged forward/rollback images,
+    per-path ordered commit, reverse conditional rollback, live result hashes,
+    and explicit `committed`/`rolled_back`/`partial_commit` states without
+    cross-path, kernel-CAS, or crash-atomic claims;
+  - S3.4.2 remains approved for compact shared bootstrap and adapter-specific
+    diagnostics;
 - MCP or a persistent daemon (separate proposal, not active backlog);
 - enterprise audit/event log (separate proposal, not active backlog);
 - new adapter transports beyond the existing hosts (separate proposal, not
