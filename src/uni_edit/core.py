@@ -54,7 +54,7 @@ NEWLINE_CHARS = {
 DEFAULT_MAX_DIFF_LINES = 120
 DEFAULT_AGENT_MAX_READ_BYTES = 64 * 1024
 DEFAULT_AGENT_MAX_READ_TOKENS = 8192
-DEFAULT_FIND_CONTEXT_LINES = 2
+DEFAULT_FIND_CONTEXT_LINES = 4
 MAX_FIND_CONTEXT_LINES = 50
 MAX_FIND_LITERAL_BYTES = 16 * 1024
 MAX_FIND_MATCH_LOCATIONS = 8
@@ -3498,7 +3498,11 @@ def estimate_read_tokens(text: str) -> int:
 
 
 def estimate_read_tokens_from_counts(*, byte_count: int, char_count: int) -> int:
-    return max(char_count, (byte_count + 3) // 4)
+    # ADR-0035: deterministic blend that stays ~bytes/4 for ASCII-dominant
+    # text and ~one token per code point for multi-byte scripts, using only
+    # the existing (byte_count, char_count) pair so continuation budgeting
+    # and the exact-envelope meter are unchanged.
+    return max(1, (3 * byte_count - char_count + 7) // 8) if byte_count else 0
 
 
 def validate_read_limits(*, max_bytes: int | None, max_tokens: int | None) -> None:
@@ -3605,7 +3609,10 @@ def limit_read_text(
         line_bytes = len(line.encode("utf-8"))
         candidate_bytes = returned_bytes + line_bytes
         candidate_chars = returned_chars + len(line)
-        candidate_tokens = max(candidate_chars, (candidate_bytes + 3) // 4)
+        candidate_tokens = estimate_read_tokens_from_counts(
+            byte_count=candidate_bytes,
+            char_count=candidate_chars,
+        )
         if max_bytes is not None and candidate_bytes > max_bytes:
             break
         if max_tokens is not None and candidate_tokens > max_tokens:
@@ -3615,7 +3622,10 @@ def limit_read_text(
         returned_chars = candidate_chars
 
     returned_text = "".join(returned)
-    returned_tokens = max(returned_chars, (returned_bytes + 3) // 4)
+    returned_tokens = estimate_read_tokens_from_counts(
+        byte_count=returned_bytes,
+        char_count=returned_chars,
+    )
     returned_line_count = len(returned)
     return (
         returned_text,

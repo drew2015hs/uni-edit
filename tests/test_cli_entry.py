@@ -195,7 +195,7 @@ class CliEntryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             path = root / "large.txt"
-            path.write_text("line\n" * 3000, encoding="utf-8")
+            path.write_text("line\n" * 9000, encoding="utf-8")
 
             result = self.run_cli("read", str(path), "--agent")
 
@@ -208,10 +208,10 @@ class CliEntryTests(unittest.TestCase):
             result_bytes = result.stdout.encode("utf-8")
             self.assertLessEqual(len(result_bytes), 64 * 1024)
             self.assertLessEqual(
-                max(len(result.stdout), (len(result_bytes) + 3) // 4),
+                max(1, (3 * len(result_bytes) - len(result.stdout) + 7) // 8),
                 8192,
             )
-            self.assertEqual(payload["total"]["lines"], 3000)
+            self.assertEqual(payload["total"]["lines"], 9000)
             self.assertEqual(payload["next_line"], payload["returned"]["lines"] + 1)
             self.assertTrue(payload["text"].endswith("\n"))
             self.assertIn("continuation", payload)
@@ -224,7 +224,7 @@ class CliEntryTests(unittest.TestCase):
             detailed = self.run_cli("read", str(path), "--json")
             detailed_payload = json.loads(detailed.stdout)
             self.assertEqual(detailed.returncode, 0, detailed.stderr)
-            self.assertEqual(detailed_payload["text"], "line\n" * 3000)
+            self.assertEqual(detailed_payload["text"], "line\n" * 9000)
             self.assertNotIn("truncated", detailed_payload)
 
             expected_line = payload["next_line"]
@@ -242,7 +242,7 @@ class CliEntryTests(unittest.TestCase):
                 follow_up_bytes = follow_up.stdout.encode("utf-8")
                 self.assertLessEqual(len(follow_up_bytes), 64 * 1024)
                 self.assertLessEqual(
-                    max(len(follow_up.stdout), (len(follow_up_bytes) + 3) // 4),
+                    max(1, (3 * len(follow_up_bytes) - len(follow_up.stdout) + 7) // 8),
                     8192,
                 )
                 follow_up_payload = json.loads(follow_up.stdout)
@@ -253,7 +253,7 @@ class CliEntryTests(unittest.TestCase):
                 page_count += 1
                 self.assertLess(page_count, 10)
 
-            self.assertEqual(expected_line, 3001)
+            self.assertEqual(expected_line, 9001)
             self.assertNotIn("truncated", last_payload)
 
     def test_cli_read_limits_are_configurable_in_structured_output(self) -> None:
@@ -334,7 +334,7 @@ class CliEntryTests(unittest.TestCase):
             self.assertEqual(raw.stdout.count(b"\n"), 1)
             self.assertFalse(raw.stdout.endswith(b"\r\n"))
             raw_text = raw.stdout.decode("utf-8")
-            estimated_tokens = max(len(raw_text), (len(raw.stdout) + 3) // 4)
+            estimated_tokens = max(1, (3 * len(raw.stdout) - len(raw_text) + 7) // 8)
             self.assertLessEqual(len(raw.stdout), 64 * 1024)
             self.assertLessEqual(estimated_tokens, 8192)
 

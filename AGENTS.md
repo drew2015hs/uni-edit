@@ -76,7 +76,18 @@ new content
 EOF
 ```
 
-Single replacement:
+Single replacement (inline for a short single-line fragment):
+
+```bash
+./uni-edit replace path/to/file \
+  --old 'before text' \
+  --new 'after text' \
+  --expect-hash SHA256 \
+  --agent
+```
+
+Use `--old-file` / `--new-file` staged under `/tmp` for multi-line or
+quoting-sensitive fragments:
 
 ```bash
 ./uni-edit replace path/to/file \

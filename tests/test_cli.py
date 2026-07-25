@@ -1138,11 +1138,11 @@ class UniEditTests(unittest.TestCase):
             self.assertEqual(read_limit["limited_by"], ["max_bytes"])
             self.assertEqual(
                 read_limit["returned"],
-                {"bytes": 4, "estimated_tokens": 4, "lines": 1},
+                {"bytes": 4, "estimated_tokens": 1, "lines": 1},
             )
             self.assertEqual(
                 read_limit["total"],
-                {"bytes": 17, "estimated_tokens": 17, "lines": 3},
+                {"bytes": 17, "estimated_tokens": 5, "lines": 3},
             )
             self.assertEqual(read_limit["next_line"], 2)
 
@@ -1374,7 +1374,7 @@ class UniEditTests(unittest.TestCase):
             self.assertEqual(oversized.exception.code, "read_budget_exceeded")
             self.assertEqual(
                 oversized.exception.details["required"],
-                {"bytes": 7, "estimated_tokens": 7, "lines": 1},
+                {"bytes": 7, "estimated_tokens": 2, "lines": 1},
             )
             self.assertEqual(oversized.exception.details["limited_by"], ["max_bytes"])
 
@@ -1383,7 +1383,7 @@ class UniEditTests(unittest.TestCase):
                 find_literal="anchor",
                 context_lines=1,
                 max_bytes=100,
-                max_tokens=7,
+                max_tokens=5,
             )
             self.assertEqual(
                 token_clipped["lines"],
@@ -1405,12 +1405,12 @@ class UniEditTests(unittest.TestCase):
                     find_literal="anchor",
                     context_lines=1,
                     max_bytes=100,
-                    max_tokens=6,
+                    max_tokens=1,
                 )
             self.assertEqual(token_oversized.exception.code, "read_budget_exceeded")
             self.assertEqual(
                 token_oversized.exception.details["required"],
-                {"bytes": 7, "estimated_tokens": 7, "lines": 1},
+                {"bytes": 7, "estimated_tokens": 2, "lines": 1},
             )
             self.assertEqual(
                 token_oversized.exception.details["limited_by"],
@@ -3294,7 +3294,7 @@ class UniEditTests(unittest.TestCase):
         self.assertEqual(byte_count, len(rendered))
         self.assertEqual(
             token_count,
-            max(len(rendered.decode("utf-8")), (len(rendered) + 3) // 4),
+            max(1, (3 * len(rendered) - len(rendered.decode("utf-8")) + 7) // 8),
         )
 
     def test_agent_linear_envelope_is_exact_maximal_and_resumable(self) -> None:

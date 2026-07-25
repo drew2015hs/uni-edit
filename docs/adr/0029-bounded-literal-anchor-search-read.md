@@ -4,6 +4,9 @@
 
 Accepted (2026-07-24)
 
+Amended by ADR-0035 (2026-07-25): the default `--context` is now four
+complete lines per side.
+
 ## Context
 
 The normal existing-file workflow is intentionally two calls: read the smallest

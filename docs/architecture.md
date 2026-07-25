@@ -133,7 +133,8 @@ JSON 的兼容行为。CLI 的 `read --agent` 默认施加 64 KiB 与 8192 估�
 仍按 decoded content 计量；`--max-bytes` / `--max-tokens` 可显式调整。
 
 token 数是确定性启发式值
-`max(字符数, ceil(UTF-8 字节数 / 4))`，用于控制上下文规模，不等同于任何
+`max(1, ceil((3 × UTF-8 字节数 − 字符数) / 8))`（ASCII 近似字节数/4，多字节
+文字近似每字符 1 token；见 ADR-0035），用于控制上下文规模，不等同于任何
 特定模型的 tokenizer。agent 路径对最终序列化结果计量，JSON 路径对 decoded
 content 计量；两者都不改变完整文件的 revision。
 

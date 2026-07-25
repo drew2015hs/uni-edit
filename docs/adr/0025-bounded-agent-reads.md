@@ -4,6 +4,9 @@
 
 Accepted (2026-07-24)
 
+Amended by ADR-0035 (2026-07-25): the token heuristic is now
+`max(1, ceil((3 * UTF-8 bytes - code points) / 8))`.
+
 ## Context
 
 Audit item A32 found that a full `read --agent` could put an arbitrarily large

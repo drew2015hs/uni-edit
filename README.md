@@ -33,7 +33,7 @@ Use the `revision` returned by the read as `expect_hash`:
 ```bash
 ./uni-edit read path/to/file --lines 10-20 --agent
 ./uni-edit apply - --agent <<'EOF'
-{"file":"path/to/file","expect_hash":"REVISION_FROM_READ","edits":[...]}
+{"file":"path/to/file","expect_hash":"REVISION_FROM_READ","edits":[{"type":"replace","old":"before\n","new":"after\n"}]}
 EOF
 ```
 
@@ -135,7 +135,7 @@ The literal must be non-empty, contain no NUL, and encode to at most 16 KiB of
 UTF-8. For a literal whose first character is `-`, attach the value to the
 option, for example `--find=--dry-run`; the separated form
 `--find '--dry-run'` is parsed as another option by the CLI.
-`--context` defaults to two complete lines on each side and is limited to 50.
+`--context` defaults to four complete lines on each side and is limited to 50.
 The compact result adds the total `matches`, selected 1-based line/column span,
 actual context, exact complete `lines`, and the raw full-file `revision`.
 
@@ -195,7 +195,9 @@ trailing newline state remain exact unless `--newline lf|crlf|cr` is supplied.
 
 Safely replaces one text fragment. By default it fails if the target matches
 more than once. Every presentation mode performs candidate validation and
-post-write verification; `--agent` returns a compact verified result.
+post-write verification; `--agent` returns a compact verified result. A short
+single-line fragment may be passed inline with `--old` / `--new`; use
+`--old-file` / `--new-file` for multi-line or quoting-sensitive content.
 
 ### `patch`
 
@@ -242,7 +244,7 @@ Read spec from a file path or stdin (`apply -`):
 
 ```bash
 uni-edit apply - --agent <<'EOF'
-{"file":"path/to/file","expect_hash":"sha256-here","edits":[...]}
+{"file":"path/to/file","expect_hash":"sha256-here","edits":[{"type":"replace","old":"before\n","new":"after\n"}]}
 EOF
 ```
 

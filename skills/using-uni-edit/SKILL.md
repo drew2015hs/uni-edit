@@ -285,7 +285,7 @@ The literal must be non-empty, NUL-free, and at most 16 KiB when UTF-8 encoded.
 When it begins with `-`, use the attached option form, such as
 `--find=--dry-run`. Do not write `--find '--dry-run'`: after shell quote
 removal, the CLI parses that separated value as another option.
-`--context N` defaults to two lines per side and accepts 0-50.
+`--context N` defaults to four lines per side and accepts 0-50.
 
 The complete line span touched by the match is mandatory. Optional context may
 be reduced by byte/token limits, but a successful result never omits or

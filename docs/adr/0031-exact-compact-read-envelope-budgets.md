@@ -4,6 +4,9 @@
 
 Accepted (2026-07-24)
 
+Amended by ADR-0035 (2026-07-25): the token heuristic is now
+`max(1, ceil((3 * UTF-8 bytes - code points) / 8))`; envelope semantics are unchanged.
+
 ## Context
 
 ADR-0025 bounded decoded read content, and ADR-0030 added continuation tokens.
