@@ -1,0 +1,100 @@
+{
+ "name": "apply-v2-batch-two-files",
+ "files": {
+  ".uni-edit.toml": "W2RlZmF1bHRzXQplbmNvZGluZyA9ICJ1dGYtOCIKbmV3bGluZSA9ICJwcmVzZXJ2ZSIKbWFuYWdlZCA9IHRydWUK",
+  "one.txt": "Zmlyc3QK",
+  "two.txt": "c2Vjb25kCg=="
+ },
+ "steps": [
+  {
+   "argv": [
+    "read",
+    "one.txt",
+    "--lines",
+    "1-1",
+    "--agent"
+   ],
+   "exit": 0,
+   "stdout": {
+    "json": {
+     "revision": "b640e840b19d378660b32fb51ae18d67dccb4a8596a29e7bd72c1b2ae5928f41",
+     "risks": [],
+     "lines": [
+      {
+       "number": 1,
+       "text": "first\n"
+      }
+     ]
+    }
+   },
+   "stderr": ""
+  },
+  {
+   "argv": [
+    "read",
+    "two.txt",
+    "--lines",
+    "1-1",
+    "--agent"
+   ],
+   "exit": 0,
+   "stdout": {
+    "json": {
+     "revision": "480c2336b410f1ad5f8bf1b28944490255804b65350c527787e74ebdd511e3a4",
+     "risks": [],
+     "lines": [
+      {
+       "number": 1,
+       "text": "second\n"
+      }
+     ]
+    }
+   },
+   "stderr": ""
+  },
+  {
+   "argv": [
+    "apply",
+    "-",
+    "--agent"
+   ],
+   "stdin_b64": "eyJ2ZXJzaW9uIjogMiwgImZpbGVzIjogW3siZmlsZSI6ICJvbmUudHh0IiwgImV4cGVjdF9oYXNoIjogIntzdGVwMC5yZXZpc2lvbn0iLCAiZWRpdHMiOiBbeyJvbGQiOiAiZmlyc3QiLCAibmV3IjogIkZJUlNUIn1dfSwgeyJmaWxlIjogInR3by50eHQiLCAiZXhwZWN0X2hhc2giOiAie3N0ZXAxLnJldmlzaW9ufSIsICJlZGl0cyI6IFt7Im9sZCI6ICJzZWNvbmQiLCAibmV3IjogIlNFQ09ORCJ9XX1dfQ==",
+   "exit": 0,
+   "stdout": {
+    "json": {
+     "ok": true,
+     "batch": true,
+     "status": "committed",
+     "preview": false,
+     "atomic_visibility": "per_file_only",
+     "count": 2,
+     "changed": 2,
+     "files": [
+      {
+       "path": "one.txt",
+       "status": "committed",
+       "changed": true,
+       "revision": "769de7aa90420fc20b613b9dba39e234821b286f19d63b9298583750d6359335",
+       "candidate_revision": "769de7aa90420fc20b613b9dba39e234821b286f19d63b9298583750d6359335",
+       "matches": 1
+      },
+      {
+       "path": "two.txt",
+       "status": "committed",
+       "changed": true,
+       "revision": "c147bbabc3cc254f2914171fa3830faf0e1aa96bdc45a0541e177ec81a57cc5f",
+       "candidate_revision": "c147bbabc3cc254f2914171fa3830faf0e1aa96bdc45a0541e177ec81a57cc5f",
+       "matches": 1
+      }
+     ]
+    }
+   },
+   "stderr": ""
+  }
+ ],
+ "expect_files": {
+  "one.txt": "RklSU1QK",
+  "two.txt": "U0VDT05ECg=="
+ },
+ "expect_missing": []
+}

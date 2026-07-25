@@ -1,0 +1,68 @@
+{
+ "name": "patch-multi-hunk-utf16",
+ "files": {
+  ".uni-edit.toml": "W2RlZmF1bHRzXQplbmNvZGluZyA9ICJ1dGYtOCIKbWFuYWdlZCA9IHRydWUKCltbcnVsZXNdXQpnbG9iID0gIioudTE2IgplbmNvZGluZyA9ICJ1dGYtMTYtbGUiCm1hbmFnZWQgPSB0cnVlCg==",
+  "a.u16": "bwBuAGUADQAKAHQAdwBvAA0ACgB0AGgAcgBlAGUADQAKAA=="
+ },
+ "steps": [
+  {
+   "argv": [
+    "read",
+    "a.u16",
+    "--lines",
+    "1-3",
+    "--agent"
+   ],
+   "exit": 0,
+   "stdout": {
+    "json": {
+     "revision": "fa77988230dd8f95c4a1e003dfb9bb2a39e55ab9fa59570a60889a1e1a1cb58a",
+     "risks": [
+      "encoding:utf-16-le",
+      "newline:crlf"
+     ],
+     "lines": [
+      {
+       "number": 1,
+       "text": "one\r\n"
+      },
+      {
+       "number": 2,
+       "text": "two\r\n"
+      },
+      {
+       "number": 3,
+       "text": "three\r\n"
+      }
+     ]
+    }
+   },
+   "stderr": ""
+  },
+  {
+   "argv": [
+    "patch",
+    "a.u16",
+    "-",
+    "--expect-hash",
+    "{step0.revision}",
+    "--agent"
+   ],
+   "stdin_b64": "QEAgLTEgKzEgQEAKLW9uZQorT05FCkBAIC0zICszIEBACi10aHJlZQorVEhSRUUK",
+   "exit": 0,
+   "stdout": {
+    "json": {
+     "ok": true,
+     "changed": true,
+     "revision": "1eb171248b6587eb6350e655c47b5cc994dfa802be7dc6ee00726743b28a2345",
+     "hunks": 2
+    }
+   },
+   "stderr": ""
+  }
+ ],
+ "expect_files": {
+  "a.u16": "TwBOAEUADQAKAHQAdwBvAA0ACgBUAEgAUgBFAEUADQAKAA=="
+ },
+ "expect_missing": []
+}

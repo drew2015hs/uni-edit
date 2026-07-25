@@ -1,0 +1,61 @@
+{
+ "name": "migrate-lf-normalizes-crlf",
+ "files": {
+  ".uni-edit.toml": "W2RlZmF1bHRzXQplbmNvZGluZyA9ICJ1dGYtOCIKbmV3bGluZSA9ICJtaWdyYXRlLWxmIgptYW5hZ2VkID0gdHJ1ZQo=",
+  "a.txt": "b25lDQp0d28NCg=="
+ },
+ "steps": [
+  {
+   "argv": [
+    "read",
+    "a.txt",
+    "--lines",
+    "1-1",
+    "--agent"
+   ],
+   "exit": 0,
+   "stdout": {
+    "json": {
+     "revision": "6f4792b265fe72790b344fd3ef5294701d9d087bed9fce815c0f4bbad6d2ed87",
+     "risks": [
+      "newline:crlf"
+     ],
+     "lines": [
+      {
+       "number": 1,
+       "text": "one\r\n"
+      }
+     ]
+    }
+   },
+   "stderr": ""
+  },
+  {
+   "argv": [
+    "replace",
+    "a.txt",
+    "--old",
+    "one",
+    "--new",
+    "ONE",
+    "--expect-hash",
+    "{step0.revision}",
+    "--agent"
+   ],
+   "exit": 0,
+   "stdout": {
+    "json": {
+     "ok": true,
+     "changed": true,
+     "revision": "c78a5ec2c28be893afb6225ef05c556ef289bb4b6b76e7fc358c29e791179123",
+     "matches": 1
+    }
+   },
+   "stderr": ""
+  }
+ ],
+ "expect_files": {
+  "a.txt": "T05FCnR3bwo="
+ },
+ "expect_missing": []
+}

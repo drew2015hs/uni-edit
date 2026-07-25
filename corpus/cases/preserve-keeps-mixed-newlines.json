@@ -1,0 +1,61 @@
+{
+ "name": "preserve-keeps-mixed-newlines",
+ "files": {
+  ".uni-edit.toml": "W2RlZmF1bHRzXQplbmNvZGluZyA9ICJ1dGYtOCIKbmV3bGluZSA9ICJwcmVzZXJ2ZSIKbWFuYWdlZCA9IHRydWUK",
+  "a.txt": "b25lDQp0d28KdGhyZWUNCg=="
+ },
+ "steps": [
+  {
+   "argv": [
+    "read",
+    "a.txt",
+    "--lines",
+    "2-2",
+    "--agent"
+   ],
+   "exit": 0,
+   "stdout": {
+    "json": {
+     "revision": "6e9a1608770a75be68801b3d21cccb0f5cf83e40a4705191ed465030a4722f3b",
+     "risks": [
+      "mixed_newlines"
+     ],
+     "lines": [
+      {
+       "number": 2,
+       "text": "two\n"
+      }
+     ]
+    }
+   },
+   "stderr": ""
+  },
+  {
+   "argv": [
+    "replace",
+    "a.txt",
+    "--old",
+    "two",
+    "--new",
+    "TWO",
+    "--expect-hash",
+    "{step0.revision}",
+    "--agent"
+   ],
+   "exit": 0,
+   "stdout": {
+    "json": {
+     "ok": true,
+     "changed": true,
+     "revision": "9bcc61853710340ff23bc84ba05a076e33a68f8948c14a35b6812468c017b3ff",
+     "matches": 1
+    }
+   },
+   "stderr": ""
+  }
+ ],
+ "expect_files": {
+  "a.txt": "b25lDQpUV08KdGhyZWUNCg=="
+ },
+ "expect_missing": []
+}

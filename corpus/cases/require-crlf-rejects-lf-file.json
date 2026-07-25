@@ -1,0 +1,59 @@
+{
+ "name": "require-crlf-rejects-lf-file",
+ "files": {
+  ".uni-edit.toml": "W2RlZmF1bHRzXQplbmNvZGluZyA9ICJ1dGYtOCIKbmV3bGluZSA9ICJyZXF1aXJlLWNybGYiCm1hbmFnZWQgPSB0cnVlCg==",
+  "a.txt": "b25lCnR3bwo="
+ },
+ "steps": [
+  {
+   "argv": [
+    "read",
+    "a.txt",
+    "--lines",
+    "1-1",
+    "--agent"
+   ],
+   "exit": 0,
+   "stdout": {
+    "json": {
+     "revision": "c3f9c8c283a2b1f2f1896f27a01cbe3cddc0c9d93f752e4639035a0f5b36f6e8",
+     "risks": [],
+     "lines": [
+      {
+       "number": 1,
+       "text": "one\n"
+      }
+     ]
+    }
+   },
+   "stderr": ""
+  },
+  {
+   "argv": [
+    "replace",
+    "a.txt",
+    "--old",
+    "one",
+    "--new",
+    "ONE",
+    "--expect-hash",
+    "{step0.revision}",
+    "--agent"
+   ],
+   "exit": 1,
+   "stdout": "",
+   "stderr": {
+    "json": {
+     "ok": false,
+     "error": "candidate_verification_failed",
+     "message": "candidate verification failed: required newline crlf, got lf",
+     "next_action": "Retry with --json and inspect the reported file profile or verification issue."
+    }
+   }
+  }
+ ],
+ "expect_files": {
+  "a.txt": "b25lCnR3bwo="
+ },
+ "expect_missing": []
+}

@@ -1,0 +1,61 @@
+{
+ "name": "read-multiline-find",
+ "files": {
+  ".uni-edit.toml": "W2RlZmF1bHRzXQplbmNvZGluZyA9ICJ1dGYtOCIKbmV3bGluZSA9ICJwcmVzZXJ2ZSIKbWFuYWdlZCA9IHRydWUK",
+  "a.txt": "b25lCnR3bwp0aHJlZQpmb3VyCg=="
+ },
+ "steps": [
+  {
+   "argv": [
+    "read",
+    "a.txt",
+    "--find",
+    "two\nthree",
+    "--context",
+    "1",
+    "--agent"
+   ],
+   "exit": 0,
+   "stdout": {
+    "json": {
+     "revision": "c45d3a272228cc542168164ba961fa622e95260bfd107eb1276940cb5209433e",
+     "risks": [],
+     "matches": 1,
+     "selected": {
+      "occurrence": 1,
+      "line": 2,
+      "column": 1,
+      "end_line": 3,
+      "end_column": 5
+     },
+     "context": {
+      "requested": 1,
+      "before": 1,
+      "after": 1
+     },
+     "lines": [
+      {
+       "number": 1,
+       "text": "one\n"
+      },
+      {
+       "number": 2,
+       "text": "two\n"
+      },
+      {
+       "number": 3,
+       "text": "three\n"
+      },
+      {
+       "number": 4,
+       "text": "four\n"
+      }
+     ]
+    }
+   },
+   "stderr": ""
+  }
+ ],
+ "expect_files": {},
+ "expect_missing": []
+}

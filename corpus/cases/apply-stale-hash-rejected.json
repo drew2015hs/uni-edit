@@ -1,0 +1,31 @@
+{
+ "name": "apply-stale-hash-rejected",
+ "files": {
+  ".uni-edit.toml": "W2RlZmF1bHRzXQplbmNvZGluZyA9ICJ1dGYtOCIKbmV3bGluZSA9ICJwcmVzZXJ2ZSIKbWFuYWdlZCA9IHRydWUK",
+  "a.txt": "YWxwaGEKYmV0YQpnYW1tYQo="
+ },
+ "steps": [
+  {
+   "argv": [
+    "apply",
+    "-",
+    "--agent"
+   ],
+   "stdin_b64": "eyJmaWxlIjogImEudHh0IiwgImV4cGVjdF9oYXNoIjogIjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCAiZWRpdHMiOiBbeyJ0eXBlIjogInJlcGxhY2UiLCAib2xkIjogImJldGFcbiIsICJuZXciOiAiYlxuIn1dfQ==",
+   "exit": 1,
+   "stdout": "",
+   "stderr": {
+    "json": {
+     "ok": false,
+     "error": "hash_mismatch",
+     "message": "hash mismatch for __WS__/a.txt: expected 0000000000000000000000000000000000000000000000000000000000000000, got 4fdbc441ea7b546100e086ac1e4fc5ae6749b7314311c99db05be450eca12996",
+     "next_action": "Re-read the target with read --agent, then retry with its new revision."
+    }
+   }
+  }
+ ],
+ "expect_files": {
+  "a.txt": "YWxwaGEKYmV0YQpnYW1tYQo="
+ },
+ "expect_missing": []
+}

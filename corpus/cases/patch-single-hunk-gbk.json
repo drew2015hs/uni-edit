@@ -1,0 +1,60 @@
+{
+ "name": "patch-single-hunk-gbk",
+ "files": {
+  ".uni-edit.toml": "W2RlZmF1bHRzXQplbmNvZGluZyA9ICJ1dGYtOCIKbmV3bGluZSA9ICJwcmVzZXJ2ZSIKbWFuYWdlZCA9IHRydWUKCltbcnVsZXNdXQpnbG9iID0gIiouY3BwIgplbmNvZGluZyA9ICJnYmsiCm5ld2xpbmUgPSAicHJlc2VydmUiCm1hbmFnZWQgPSB0cnVlCg==",
+  "a.cpp": "Ly8gxeTWw8Sjv+kNCmludCB2YWx1ZSA9IDE7DQppbnQgb3RoZXIgPSAyOw0K"
+ },
+ "steps": [
+  {
+   "argv": [
+    "read",
+    "a.cpp",
+    "--lines",
+    "2-2",
+    "--agent"
+   ],
+   "exit": 0,
+   "stdout": {
+    "json": {
+     "revision": "73b33ebba1bc3b18bc3be48da56ecf2e34c9a17b7c85267c2cad9519bdee8498",
+     "risks": [
+      "encoding:gbk",
+      "newline:crlf"
+     ],
+     "lines": [
+      {
+       "number": 2,
+       "text": "int value = 1;\r\n"
+      }
+     ]
+    }
+   },
+   "stderr": ""
+  },
+  {
+   "argv": [
+    "patch",
+    "a.cpp",
+    "-",
+    "--expect-hash",
+    "{step0.revision}",
+    "--agent"
+   ],
+   "stdin_b64": "QEAgLTIgKzIgQEAKLWludCB2YWx1ZSA9IDE7CitpbnQgdmFsdWUgPSA5OTsK",
+   "exit": 0,
+   "stdout": {
+    "json": {
+     "ok": true,
+     "changed": true,
+     "revision": "d6675a5a8b95062989b9e603eec9f1492a71694811617308f2179f105590ab57",
+     "hunks": 1
+    }
+   },
+   "stderr": ""
+  }
+ ],
+ "expect_files": {
+  "a.cpp": "Ly8gxeTWw8Sjv+kNCmludCB2YWx1ZSA9IDk5Ow0KaW50IG90aGVyID0gMjsNCg=="
+ },
+ "expect_missing": []
+}

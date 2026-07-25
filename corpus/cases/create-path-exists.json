@@ -1,0 +1,33 @@
+{
+ "name": "create-path-exists",
+ "files": {
+  ".uni-edit.toml": "W2RlZmF1bHRzXQplbmNvZGluZyA9ICJ1dGYtOCIKbmV3bGluZSA9ICJwcmVzZXJ2ZSIKbWFuYWdlZCA9IHRydWUK",
+  "fresh.txt": "b2xkCg=="
+ },
+ "steps": [
+  {
+   "argv": [
+    "create",
+    "fresh.txt",
+    "--content-file",
+    "-",
+    "--agent"
+   ],
+   "stdin_b64": "bmV3Cg==",
+   "exit": 1,
+   "stdout": "",
+   "stderr": {
+    "json": {
+     "ok": false,
+     "error": "path_exists",
+     "message": "refusing to overwrite existing path: __WS__/fresh.txt",
+     "next_action": "Choose an absent path for create, or read the existing file and use a verified write command."
+    }
+   }
+  }
+ ],
+ "expect_files": {
+  "fresh.txt": "b2xkCg=="
+ },
+ "expect_missing": []
+}

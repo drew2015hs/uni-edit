@@ -1,0 +1,59 @@
+{
+ "name": "replace-idempotent-noop",
+ "files": {
+  ".uni-edit.toml": "W2RlZmF1bHRzXQplbmNvZGluZyA9ICJ1dGYtOCIKbmV3bGluZSA9ICJwcmVzZXJ2ZSIKbWFuYWdlZCA9IHRydWUK",
+  "a.txt": "YWxwaGEKYmV0YQpnYW1tYQo="
+ },
+ "steps": [
+  {
+   "argv": [
+    "read",
+    "a.txt",
+    "--lines",
+    "1-1",
+    "--agent"
+   ],
+   "exit": 0,
+   "stdout": {
+    "json": {
+     "revision": "4fdbc441ea7b546100e086ac1e4fc5ae6749b7314311c99db05be450eca12996",
+     "risks": [],
+     "lines": [
+      {
+       "number": 1,
+       "text": "alpha\n"
+      }
+     ]
+    }
+   },
+   "stderr": ""
+  },
+  {
+   "argv": [
+    "replace",
+    "a.txt",
+    "--old",
+    "beta",
+    "--new",
+    "beta",
+    "--expect-hash",
+    "{step0.revision}",
+    "--agent"
+   ],
+   "exit": 0,
+   "stdout": {
+    "json": {
+     "ok": true,
+     "changed": false,
+     "revision": "4fdbc441ea7b546100e086ac1e4fc5ae6749b7314311c99db05be450eca12996",
+     "matches": 1
+    }
+   },
+   "stderr": ""
+  }
+ ],
+ "expect_files": {
+  "a.txt": "YWxwaGEKYmV0YQpnYW1tYQo="
+ },
+ "expect_missing": []
+}

@@ -1,0 +1,53 @@
+{
+ "name": "inspect-utf8-bom",
+ "files": {
+  ".uni-edit.toml": "W2RlZmF1bHRzXQplbmNvZGluZyA9ICJ1dGYtOCIKbWFuYWdlZCA9IHRydWUKCltbcnVsZXNdXQpnbG9iID0gIiouc2lnIgplbmNvZGluZyA9ICJ1dGYtOC1zaWciCm1hbmFnZWQgPSB0cnVlCg==",
+  "a.sig": "77u/aGVsbG8K"
+ },
+ "steps": [
+  {
+   "argv": [
+    "inspect",
+    "a.sig",
+    "--json"
+   ],
+   "exit": 0,
+   "stdout": {
+    "json": {
+     "path": "__WS__/a.sig",
+     "sha256": "42c1e65b2c948bb754efb6ac171319d6e97ecb3d9afd4f20bd91b3ded25183c0",
+     "size": 9,
+     "encoding": "utf-8",
+     "encoding_source": "config",
+     "bom": "utf-8",
+     "newline": "lf",
+     "dominant_newline": "lf",
+     "trailing_newline": "lf",
+     "mixed_newlines": false,
+     "newline_counts": {
+      "crlf": 0,
+      "lf": 1,
+      "cr": 0
+     },
+     "text_like": true,
+     "config_path": "__WS__/.uni-edit.toml",
+     "matched_rule": "*.sig",
+     "managed": true,
+     "encoding_candidates": [
+      "utf-8"
+     ],
+     "ambiguous_encoding": false,
+     "encoding_confidence": "certain",
+     "encoding_requires_rule": false,
+     "encoding_evidence": {
+      "method": "configured",
+      "configured_encoding": "utf-8-sig"
+     }
+    }
+   },
+   "stderr": ""
+  }
+ ],
+ "expect_files": {},
+ "expect_missing": []
+}

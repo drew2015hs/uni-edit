@@ -1,0 +1,61 @@
+{
+ "name": "replace-occurrence-two",
+ "files": {
+  ".uni-edit.toml": "W2RlZmF1bHRzXQplbmNvZGluZyA9ICJ1dGYtOCIKbmV3bGluZSA9ICJwcmVzZXJ2ZSIKbWFuYWdlZCA9IHRydWUK",
+  "a.txt": "ZHVwCmR1cAo="
+ },
+ "steps": [
+  {
+   "argv": [
+    "read",
+    "a.txt",
+    "--lines",
+    "1-1",
+    "--agent"
+   ],
+   "exit": 0,
+   "stdout": {
+    "json": {
+     "revision": "824dc26a6c8bcc8760042fc9c3d5bd70800a6c9fef87d7ba8d32cf0c96f092d1",
+     "risks": [],
+     "lines": [
+      {
+       "number": 1,
+       "text": "dup\n"
+      }
+     ]
+    }
+   },
+   "stderr": ""
+  },
+  {
+   "argv": [
+    "replace",
+    "a.txt",
+    "--old",
+    "dup",
+    "--new",
+    "two",
+    "--occurrence",
+    "2",
+    "--expect-hash",
+    "{step0.revision}",
+    "--agent"
+   ],
+   "exit": 0,
+   "stdout": {
+    "json": {
+     "ok": true,
+     "changed": true,
+     "revision": "0f43215e90c276a3ee7d99ec8369290e258422055aaa713089082721b118c5a4",
+     "matches": 2
+    }
+   },
+   "stderr": ""
+  }
+ ],
+ "expect_files": {
+  "a.txt": "ZHVwCnR3bwo="
+ },
+ "expect_missing": []
+}

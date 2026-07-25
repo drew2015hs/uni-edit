@@ -1,0 +1,32 @@
+{
+ "name": "create-parent-missing",
+ "files": {
+  ".uni-edit.toml": "W2RlZmF1bHRzXQplbmNvZGluZyA9ICJ1dGYtOCIKbmV3bGluZSA9ICJwcmVzZXJ2ZSIKbWFuYWdlZCA9IHRydWUK"
+ },
+ "steps": [
+  {
+   "argv": [
+    "create",
+    "sub/fresh.txt",
+    "--content-file",
+    "-",
+    "--agent"
+   ],
+   "stdin_b64": "eAo=",
+   "exit": 1,
+   "stdout": "",
+   "stderr": {
+    "json": {
+     "ok": false,
+     "error": "parent_not_found",
+     "message": "parent directory does not exist: __WS__/sub",
+     "next_action": "Create or select the intended parent directory, then retry create."
+    }
+   }
+  }
+ ],
+ "expect_files": {},
+ "expect_missing": [
+  "sub/fresh.txt"
+ ]
+}

@@ -1,0 +1,54 @@
+{
+ "name": "read-full-json",
+ "files": {
+  ".uni-edit.toml": "W2RlZmF1bHRzXQplbmNvZGluZyA9ICJ1dGYtOCIKbmV3bGluZSA9ICJwcmVzZXJ2ZSIKbWFuYWdlZCA9IHRydWUKCltbcnVsZXNdXQpnbG9iID0gIiouY3BwIgplbmNvZGluZyA9ICJnYmsiCm5ld2xpbmUgPSAicHJlc2VydmUiCm1hbmFnZWQgPSB0cnVlCg==",
+  "a.cpp": "Ly8gxeTWw8Sjv+kNCmludCB2YWx1ZSA9IDE7DQppbnQgb3RoZXIgPSAyOw0K"
+ },
+ "steps": [
+  {
+   "argv": [
+    "read",
+    "a.cpp",
+    "--json"
+   ],
+   "exit": 0,
+   "stdout": {
+    "json": {
+     "path": "__WS__/a.cpp",
+     "sha256": "73b33ebba1bc3b18bc3be48da56ecf2e34c9a17b7c85267c2cad9519bdee8498",
+     "size": 45,
+     "encoding": "gbk",
+     "encoding_source": "config",
+     "bom": "none",
+     "newline": "crlf",
+     "dominant_newline": "crlf",
+     "trailing_newline": "crlf",
+     "mixed_newlines": false,
+     "newline_counts": {
+      "crlf": 3,
+      "lf": 0,
+      "cr": 0
+     },
+     "text_like": true,
+     "config_path": "__WS__/.uni-edit.toml",
+     "matched_rule": "*.cpp",
+     "managed": true,
+     "encoding_candidates": [
+      "gbk"
+     ],
+     "ambiguous_encoding": false,
+     "encoding_confidence": "certain",
+     "encoding_requires_rule": false,
+     "encoding_evidence": {
+      "method": "configured",
+      "configured_encoding": "gbk"
+     },
+     "text": "// 配置模块\r\nint value = 1;\r\nint other = 2;\r\n"
+    }
+   },
+   "stderr": ""
+  }
+ ],
+ "expect_files": {},
+ "expect_missing": []
+}

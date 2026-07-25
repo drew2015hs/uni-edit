@@ -1,0 +1,63 @@
+{
+ "name": "patch-no-final-newline-marker",
+ "files": {
+  ".uni-edit.toml": "W2RlZmF1bHRzXQplbmNvZGluZyA9ICJ1dGYtOCIKbmV3bGluZSA9ICJwcmVzZXJ2ZSIKbWFuYWdlZCA9IHRydWUK",
+  "a.txt": "YWxwaGEKZW5k"
+ },
+ "steps": [
+  {
+   "argv": [
+    "read",
+    "a.txt",
+    "--lines",
+    "1-2",
+    "--agent"
+   ],
+   "exit": 0,
+   "stdout": {
+    "json": {
+     "revision": "495b2dcfcdf95284cc29c23f9c7f3afe52c276c7a82ffa809c2a16fcf4d7f590",
+     "risks": [
+      "no_trailing_newline"
+     ],
+     "lines": [
+      {
+       "number": 1,
+       "text": "alpha\n"
+      },
+      {
+       "number": 2,
+       "text": "end"
+      }
+     ]
+    }
+   },
+   "stderr": ""
+  },
+  {
+   "argv": [
+    "patch",
+    "a.txt",
+    "-",
+    "--expect-hash",
+    "{step0.revision}",
+    "--agent"
+   ],
+   "stdin_b64": "QEAgLTIgKzIgQEAKLWVuZApcIE5vIG5ld2xpbmUgYXQgZW5kIG9mIGZpbGUKK2VuZCEKXCBObyBuZXdsaW5lIGF0IGVuZCBvZiBmaWxlCg==",
+   "exit": 0,
+   "stdout": {
+    "json": {
+     "ok": true,
+     "changed": true,
+     "revision": "c7419f211895ce2e08795d0af6e637678de29c0de9687a413f23be4de5f8f2b1",
+     "hunks": 1
+    }
+   },
+   "stderr": ""
+  }
+ ],
+ "expect_files": {
+  "a.txt": "YWxwaGEKZW5kIQ=="
+ },
+ "expect_missing": []
+}

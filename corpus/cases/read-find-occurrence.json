@@ -1,0 +1,54 @@
+{
+ "name": "read-find-occurrence",
+ "files": {
+  ".uni-edit.toml": "W2RlZmF1bHRzXQplbmNvZGluZyA9ICJ1dGYtOCIKbmV3bGluZSA9ICJwcmVzZXJ2ZSIKbWFuYWdlZCA9IHRydWUKCltbcnVsZXNdXQpnbG9iID0gIiouY3BwIgplbmNvZGluZyA9ICJnYmsiCm5ld2xpbmUgPSAicHJlc2VydmUiCm1hbmFnZWQgPSB0cnVlCg==",
+  "a.cpp": "Ly8gxeTWw8Sjv+kNCmludCB2YWx1ZSA9IDE7DQppbnQgb3RoZXIgPSAyOw0K"
+ },
+ "steps": [
+  {
+   "argv": [
+    "read",
+    "a.cpp",
+    "--find",
+    "int ",
+    "--occurrence",
+    "2",
+    "--context",
+    "0",
+    "--agent"
+   ],
+   "exit": 0,
+   "stdout": {
+    "json": {
+     "revision": "73b33ebba1bc3b18bc3be48da56ecf2e34c9a17b7c85267c2cad9519bdee8498",
+     "risks": [
+      "encoding:gbk",
+      "newline:crlf"
+     ],
+     "matches": 2,
+     "selected": {
+      "occurrence": 2,
+      "line": 3,
+      "column": 1,
+      "end_line": 3,
+      "end_column": 4
+     },
+     "context": {
+      "requested": 0,
+      "before": 0,
+      "after": 0
+     },
+     "lines": [
+      {
+       "number": 3,
+       "text": "int other = 2;\r\n"
+      }
+     ]
+    }
+   },
+   "stderr": ""
+  }
+ ],
+ "expect_files": {},
+ "expect_missing": []
+}

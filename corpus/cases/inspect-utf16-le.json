@@ -1,0 +1,53 @@
+{
+ "name": "inspect-utf16-le",
+ "files": {
+  ".uni-edit.toml": "W2RlZmF1bHRzXQplbmNvZGluZyA9ICJ1dGYtOCIKbWFuYWdlZCA9IHRydWUKCltbcnVsZXNdXQpnbG9iID0gIioudTE2IgplbmNvZGluZyA9ICJ1dGYtMTYtbGUiCm1hbmFnZWQgPSB0cnVlCg==",
+  "a.u16": "aABpAA0ACgA="
+ },
+ "steps": [
+  {
+   "argv": [
+    "inspect",
+    "a.u16",
+    "--json"
+   ],
+   "exit": 0,
+   "stdout": {
+    "json": {
+     "path": "__WS__/a.u16",
+     "sha256": "a3a38f9b9ed1801c731fb5118e144983bd1d01bcc9a7a0df2375d90231c6311d",
+     "size": 8,
+     "encoding": "utf-16-le",
+     "encoding_source": "config",
+     "bom": "none",
+     "newline": "crlf",
+     "dominant_newline": "crlf",
+     "trailing_newline": "crlf",
+     "mixed_newlines": false,
+     "newline_counts": {
+      "crlf": 1,
+      "lf": 0,
+      "cr": 0
+     },
+     "text_like": true,
+     "config_path": "__WS__/.uni-edit.toml",
+     "matched_rule": "*.u16",
+     "managed": true,
+     "encoding_candidates": [
+      "utf-16-le"
+     ],
+     "ambiguous_encoding": false,
+     "encoding_confidence": "certain",
+     "encoding_requires_rule": false,
+     "encoding_evidence": {
+      "method": "configured",
+      "configured_encoding": "utf-16-le"
+     }
+    }
+   },
+   "stderr": ""
+  }
+ ],
+ "expect_files": {},
+ "expect_missing": []
+}

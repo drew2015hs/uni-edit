@@ -1,0 +1,32 @@
+{
+ "name": "read-find-not-found",
+ "files": {
+  ".uni-edit.toml": "W2RlZmF1bHRzXQplbmNvZGluZyA9ICJ1dGYtOCIKbmV3bGluZSA9ICJwcmVzZXJ2ZSIKbWFuYWdlZCA9IHRydWUKCltbcnVsZXNdXQpnbG9iID0gIiouY3BwIgplbmNvZGluZyA9ICJnYmsiCm5ld2xpbmUgPSAicHJlc2VydmUiCm1hbmFnZWQgPSB0cnVlCg==",
+  "a.cpp": "Ly8gxeTWw8Sjv+kNCmludCB2YWx1ZSA9IDE7DQppbnQgb3RoZXIgPSAyOw0K"
+ },
+ "steps": [
+  {
+   "argv": [
+    "read",
+    "a.cpp",
+    "--find",
+    "missing",
+    "--agent"
+   ],
+   "exit": 1,
+   "stdout": "",
+   "stderr": {
+    "json": {
+     "ok": false,
+     "error": "target_not_found",
+     "message": "literal was not found in the decoded file",
+     "next_action": "Check the exact case-sensitive literal and retry read --find with a broader anchor.",
+     "revision": "73b33ebba1bc3b18bc3be48da56ecf2e34c9a17b7c85267c2cad9519bdee8498",
+     "matches": 0
+    }
+   }
+  }
+ ],
+ "expect_files": {},
+ "expect_missing": []
+}

@@ -1,0 +1,65 @@
+{
+ "name": "patch-dry-run",
+ "files": {
+  ".uni-edit.toml": "W2RlZmF1bHRzXQplbmNvZGluZyA9ICJ1dGYtOCIKbmV3bGluZSA9ICJwcmVzZXJ2ZSIKbWFuYWdlZCA9IHRydWUK",
+  "a.txt": "YWxwaGEKYmV0YQpnYW1tYQo="
+ },
+ "steps": [
+  {
+   "argv": [
+    "read",
+    "a.txt",
+    "--lines",
+    "2-2",
+    "--agent"
+   ],
+   "exit": 0,
+   "stdout": {
+    "json": {
+     "revision": "4fdbc441ea7b546100e086ac1e4fc5ae6749b7314311c99db05be450eca12996",
+     "risks": [],
+     "lines": [
+      {
+       "number": 2,
+       "text": "beta\n"
+      }
+     ]
+    }
+   },
+   "stderr": ""
+  },
+  {
+   "argv": [
+    "patch",
+    "a.txt",
+    "-",
+    "--expect-hash",
+    "{step0.revision}",
+    "--dry-run",
+    "--agent"
+   ],
+   "stdin_b64": "QEAgLTIgKzIgQEAKLWJldGEKK0JFVEEK",
+   "exit": 0,
+   "stdout": {
+    "json": {
+     "ok": true,
+     "preview": true,
+     "changed": true,
+     "revision": "4fdbc441ea7b546100e086ac1e4fc5ae6749b7314311c99db05be450eca12996",
+     "candidate_revision": "b0d5fcac7492427d0767380786c6d7843c342299a8a447ac2ccc8deaa78ca153",
+     "semantic_changed": true,
+     "profile_changes": [],
+     "diff": "--- a/__WS__/a.txt\n+++ b/__WS__/a.txt\n@@ -1,3 +1,3 @@\n alpha\n-beta\n+BETA\n gamma",
+     "diff_lines": 7,
+     "truncated": false,
+     "hunks": 1
+    }
+   },
+   "stderr": ""
+  }
+ ],
+ "expect_files": {
+  "a.txt": "YWxwaGEKYmV0YQpnYW1tYQo="
+ },
+ "expect_missing": []
+}

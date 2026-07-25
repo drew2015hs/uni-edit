@@ -1,0 +1,36 @@
+{
+ "name": "replace-stale-hash",
+ "files": {
+  ".uni-edit.toml": "W2RlZmF1bHRzXQplbmNvZGluZyA9ICJ1dGYtOCIKbmV3bGluZSA9ICJwcmVzZXJ2ZSIKbWFuYWdlZCA9IHRydWUK",
+  "a.txt": "YWxwaGEKYmV0YQpnYW1tYQo="
+ },
+ "steps": [
+  {
+   "argv": [
+    "replace",
+    "a.txt",
+    "--old",
+    "beta",
+    "--new",
+    "b",
+    "--expect-hash",
+    "0000000000000000000000000000000000000000000000000000000000000000",
+    "--agent"
+   ],
+   "exit": 1,
+   "stdout": "",
+   "stderr": {
+    "json": {
+     "ok": false,
+     "error": "hash_mismatch",
+     "message": "hash mismatch for a.txt: expected 0000000000000000000000000000000000000000000000000000000000000000, got 4fdbc441ea7b546100e086ac1e4fc5ae6749b7314311c99db05be450eca12996",
+     "next_action": "Re-read the target with read --agent, then retry with its new revision."
+    }
+   }
+  }
+ ],
+ "expect_files": {
+  "a.txt": "YWxwaGEKYmV0YQpnYW1tYQo="
+ },
+ "expect_missing": []
+}

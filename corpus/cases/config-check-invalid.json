@@ -1,0 +1,27 @@
+{
+ "name": "config-check-invalid",
+ "files": {
+  ".uni-edit.toml": "W2RlZmF1bHRzXQplbmNvZGluZyA9ICJub3BlIgo="
+ },
+ "steps": [
+  {
+   "argv": [
+    "config",
+    "check",
+    "--json"
+   ],
+   "exit": 1,
+   "stdout": "",
+   "stderr": {
+    "json": {
+     "ok": false,
+     "error": "invalid_config",
+     "message": "unsupported encoding in defaults.encoding: 'nope'; expected one of ascii, auto, gbk, utf-16-be, utf-16-le, utf-8, utf-8-sig",
+     "next_action": "Run uni-edit config check --json and correct the reported configuration issue."
+    }
+   }
+  }
+ ],
+ "expect_files": {},
+ "expect_missing": []
+}

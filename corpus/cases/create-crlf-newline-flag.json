@@ -1,0 +1,35 @@
+{
+ "name": "create-crlf-newline-flag",
+ "files": {
+  ".uni-edit.toml": "W2RlZmF1bHRzXQplbmNvZGluZyA9ICJ1dGYtOCIKbmV3bGluZSA9ICJwcmVzZXJ2ZSIKbWFuYWdlZCA9IHRydWUK"
+ },
+ "steps": [
+  {
+   "argv": [
+    "create",
+    "fresh.txt",
+    "--content",
+    "a\nb\n",
+    "--newline",
+    "crlf",
+    "--agent"
+   ],
+   "exit": 0,
+   "stdout": {
+    "json": {
+     "ok": true,
+     "created": true,
+     "revision": "58055bdcc73787eb88c78d36f0b4939e9c5dc1c3ad17e25cc85a6833cf1a0cab",
+     "encoding": "utf-8",
+     "bom": "none",
+     "newline": "crlf"
+    }
+   },
+   "stderr": ""
+  }
+ ],
+ "expect_files": {
+  "fresh.txt": "YQ0KYg0K"
+ },
+ "expect_missing": []
+}

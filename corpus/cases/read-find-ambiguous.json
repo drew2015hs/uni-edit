@@ -1,0 +1,44 @@
+{
+ "name": "read-find-ambiguous",
+ "files": {
+  ".uni-edit.toml": "W2RlZmF1bHRzXQplbmNvZGluZyA9ICJ1dGYtOCIKbmV3bGluZSA9ICJwcmVzZXJ2ZSIKbWFuYWdlZCA9IHRydWUKCltbcnVsZXNdXQpnbG9iID0gIiouY3BwIgplbmNvZGluZyA9ICJnYmsiCm5ld2xpbmUgPSAicHJlc2VydmUiCm1hbmFnZWQgPSB0cnVlCg==",
+  "a.cpp": "Ly8gxeTWw8Sjv+kNCmludCB2YWx1ZSA9IDE7DQppbnQgb3RoZXIgPSAyOw0K"
+ },
+ "steps": [
+  {
+   "argv": [
+    "read",
+    "a.cpp",
+    "--find",
+    "int ",
+    "--agent"
+   ],
+   "exit": 1,
+   "stdout": "",
+   "stderr": {
+    "json": {
+     "ok": false,
+     "error": "ambiguous_match",
+     "message": "literal matched 2 times; specify --occurrence",
+     "next_action": "Refine read --find or select a reported --occurrence N, then retry.",
+     "revision": "73b33ebba1bc3b18bc3be48da56ecf2e34c9a17b7c85267c2cad9519bdee8498",
+     "matches": 2,
+     "locations": [
+      {
+       "occurrence": 1,
+       "line": 2,
+       "column": 1
+      },
+      {
+       "occurrence": 2,
+       "line": 3,
+       "column": 1
+      }
+     ]
+    }
+   }
+  }
+ ],
+ "expect_files": {},
+ "expect_missing": []
+}

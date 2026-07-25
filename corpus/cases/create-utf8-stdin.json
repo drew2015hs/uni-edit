@@ -1,0 +1,34 @@
+{
+ "name": "create-utf8-stdin",
+ "files": {
+  ".uni-edit.toml": "W2RlZmF1bHRzXQplbmNvZGluZyA9ICJ1dGYtOCIKbmV3bGluZSA9ICJwcmVzZXJ2ZSIKbWFuYWdlZCA9IHRydWUK"
+ },
+ "steps": [
+  {
+   "argv": [
+    "create",
+    "fresh.txt",
+    "--content-file",
+    "-",
+    "--agent"
+   ],
+   "stdin_b64": "aGVsbG8K5rGJ5a2XCg==",
+   "exit": 0,
+   "stdout": {
+    "json": {
+     "ok": true,
+     "created": true,
+     "revision": "7698fcaa6db21edb80a5c095c7308b41c76058d3d20193c28aafb249acc9d091",
+     "encoding": "utf-8",
+     "bom": "none",
+     "newline": "lf"
+    }
+   },
+   "stderr": ""
+  }
+ ],
+ "expect_files": {
+  "fresh.txt": "aGVsbG8K5rGJ5a2XCg=="
+ },
+ "expect_missing": []
+}

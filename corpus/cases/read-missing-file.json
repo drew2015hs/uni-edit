@@ -1,0 +1,27 @@
+{
+ "name": "read-missing-file",
+ "files": {
+  ".uni-edit.toml": "W2RlZmF1bHRzXQplbmNvZGluZyA9ICJ1dGYtOCIKbmV3bGluZSA9ICJwcmVzZXJ2ZSIKbWFuYWdlZCA9IHRydWUK"
+ },
+ "steps": [
+  {
+   "argv": [
+    "read",
+    "absent.txt",
+    "--agent"
+   ],
+   "exit": 1,
+   "stdout": "",
+   "stderr": {
+    "json": {
+     "ok": false,
+     "error": "file_not_found",
+     "message": "file not found: __WS__/absent.txt",
+     "next_action": "Retry with --json and inspect the reported file profile or verification issue."
+    }
+   }
+  }
+ ],
+ "expect_files": {},
+ "expect_missing": []
+}

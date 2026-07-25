@@ -1,0 +1,53 @@
+{
+ "name": "inspect-utf8-multibyte",
+ "files": {
+  ".uni-edit.toml": "W2RlZmF1bHRzXQplbmNvZGluZyA9ICJ1dGYtOCIKbmV3bGluZSA9ICJwcmVzZXJ2ZSIKbWFuYWdlZCA9IHRydWUK",
+  "a.txt": "5rGJ5a2XCsOpCg=="
+ },
+ "steps": [
+  {
+   "argv": [
+    "inspect",
+    "a.txt",
+    "--json"
+   ],
+   "exit": 0,
+   "stdout": {
+    "json": {
+     "path": "__WS__/a.txt",
+     "sha256": "8c1f7fa3410b2bc8dfe53b28390755fd9612859af30669b0e7377401d53f1e22",
+     "size": 10,
+     "encoding": "utf-8",
+     "encoding_source": "config",
+     "bom": "none",
+     "newline": "lf",
+     "dominant_newline": "lf",
+     "trailing_newline": "lf",
+     "mixed_newlines": false,
+     "newline_counts": {
+      "crlf": 0,
+      "lf": 2,
+      "cr": 0
+     },
+     "text_like": true,
+     "config_path": "__WS__/.uni-edit.toml",
+     "matched_rule": "*",
+     "managed": true,
+     "encoding_candidates": [
+      "utf-8"
+     ],
+     "ambiguous_encoding": false,
+     "encoding_confidence": "certain",
+     "encoding_requires_rule": false,
+     "encoding_evidence": {
+      "method": "configured",
+      "configured_encoding": "utf-8"
+     }
+    }
+   },
+   "stderr": ""
+  }
+ ],
+ "expect_files": {},
+ "expect_missing": []
+}

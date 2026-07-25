@@ -1,0 +1,42 @@
+{
+ "name": "config-check-valid",
+ "files": {
+  ".uni-edit.toml": "W2RlZmF1bHRzXQplbmNvZGluZyA9ICJ1dGYtOCIKbmV3bGluZSA9ICJwcmVzZXJ2ZSIKbWFuYWdlZCA9IHRydWUKCltbcnVsZXNdXQpnbG9iID0gIiouY3BwIgplbmNvZGluZyA9ICJnYmsiCm5ld2xpbmUgPSAicHJlc2VydmUiCm1hbmFnZWQgPSB0cnVlCg=="
+ },
+ "steps": [
+  {
+   "argv": [
+    "config",
+    "check",
+    "--json"
+   ],
+   "exit": 0,
+   "stdout": {
+    "json": {
+     "ok": true,
+     "config_path": "__WS__/.uni-edit.toml",
+     "root_dir": "__WS__",
+     "defaults": {
+      "encoding": "utf-8",
+      "newline": "preserve",
+      "managed": true
+     },
+     "rule_count": 1,
+     "rules": [
+      {
+       "index": 1,
+       "glob": "*.cpp",
+       "encoding": "gbk",
+       "newline": "preserve",
+       "managed": true
+      }
+     ],
+     "issues": []
+    }
+   },
+   "stderr": ""
+  }
+ ],
+ "expect_files": {},
+ "expect_missing": []
+}

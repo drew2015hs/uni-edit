@@ -1,0 +1,58 @@
+{
+ "name": "read-find-unique-default-context",
+ "files": {
+  ".uni-edit.toml": "W2RlZmF1bHRzXQplbmNvZGluZyA9ICJ1dGYtOCIKbmV3bGluZSA9ICJwcmVzZXJ2ZSIKbWFuYWdlZCA9IHRydWUKCltbcnVsZXNdXQpnbG9iID0gIiouY3BwIgplbmNvZGluZyA9ICJnYmsiCm5ld2xpbmUgPSAicHJlc2VydmUiCm1hbmFnZWQgPSB0cnVlCg==",
+  "a.cpp": "Ly8gxeTWw8Sjv+kNCmludCB2YWx1ZSA9IDE7DQppbnQgb3RoZXIgPSAyOw0K"
+ },
+ "steps": [
+  {
+   "argv": [
+    "read",
+    "a.cpp",
+    "--find",
+    "int value",
+    "--agent"
+   ],
+   "exit": 0,
+   "stdout": {
+    "json": {
+     "revision": "73b33ebba1bc3b18bc3be48da56ecf2e34c9a17b7c85267c2cad9519bdee8498",
+     "risks": [
+      "encoding:gbk",
+      "newline:crlf"
+     ],
+     "matches": 1,
+     "selected": {
+      "occurrence": 1,
+      "line": 2,
+      "column": 1,
+      "end_line": 2,
+      "end_column": 9
+     },
+     "context": {
+      "requested": 4,
+      "before": 1,
+      "after": 1
+     },
+     "lines": [
+      {
+       "number": 1,
+       "text": "// 配置模块\r\n"
+      },
+      {
+       "number": 2,
+       "text": "int value = 1;\r\n"
+      },
+      {
+       "number": 3,
+       "text": "int other = 2;\r\n"
+      }
+     ]
+    }
+   },
+   "stderr": ""
+  }
+ ],
+ "expect_files": {},
+ "expect_missing": []
+}

@@ -1,0 +1,48 @@
+{
+ "name": "read-find-attached-dash",
+ "files": {
+  ".uni-edit.toml": "W2RlZmF1bHRzXQplbmNvZGluZyA9ICJ1dGYtOCIKbmV3bGluZSA9ICJwcmVzZXJ2ZSIKbWFuYWdlZCA9IHRydWUK",
+  "a.txt": "a2VlcAotLWRyeS1ydW4KZW5kCg=="
+ },
+ "steps": [
+  {
+   "argv": [
+    "read",
+    "a.txt",
+    "--find=--dry-run",
+    "--context",
+    "0",
+    "--agent"
+   ],
+   "exit": 0,
+   "stdout": {
+    "json": {
+     "revision": "f94344175f10bd5c0ea303282ffb6e52e26dfb190da61f9c2b1142fd8fb3b769",
+     "risks": [],
+     "matches": 1,
+     "selected": {
+      "occurrence": 1,
+      "line": 2,
+      "column": 1,
+      "end_line": 2,
+      "end_column": 9
+     },
+     "context": {
+      "requested": 0,
+      "before": 0,
+      "after": 0
+     },
+     "lines": [
+      {
+       "number": 2,
+       "text": "--dry-run\n"
+      }
+     ]
+    }
+   },
+   "stderr": ""
+  }
+ ],
+ "expect_files": {},
+ "expect_missing": []
+}

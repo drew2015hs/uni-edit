@@ -1,0 +1,48 @@
+{
+ "name": "read-explicit-limit-budget-exceeded",
+ "files": {
+  ".uni-edit.toml": "W2RlZmF1bHRzXQplbmNvZGluZyA9ICJ1dGYtOCIKbmV3bGluZSA9ICJwcmVzZXJ2ZSIKbWFuYWdlZCA9IHRydWUK",
+  "a.txt": "YWxwaGEKYmV0YQpnYW1tYQo="
+ },
+ "steps": [
+  {
+   "argv": [
+    "read",
+    "a.txt",
+    "--max-bytes",
+    "3",
+    "--agent"
+   ],
+   "exit": 1,
+   "stdout": "",
+   "stderr": {
+    "json": {
+     "ok": false,
+     "error": "read_budget_exceeded",
+     "message": "no complete line plus compact metadata fits within the read budget",
+     "next_action": "Re-run the same ordinary read with deliberately higher --max-bytes or --max-tokens so the required compact response fits.",
+     "revision": "4fdbc441ea7b546100e086ac1e4fc5ae6749b7314311c99db05be450eca12996",
+     "next_line": 1,
+     "limits": {
+      "max_bytes": 3,
+      "max_tokens": 8192
+     },
+     "required": {
+      "bytes": 6,
+      "estimated_tokens": 2,
+      "lines": 1
+     },
+     "required_output": {
+      "bytes": 446,
+      "estimated_tokens": 112
+     },
+     "limited_by": [
+      "max_bytes"
+     ]
+    }
+   }
+  }
+ ],
+ "expect_files": {},
+ "expect_missing": []
+}

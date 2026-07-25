@@ -1,0 +1,34 @@
+{
+ "name": "replace-requires-hash",
+ "files": {
+  ".uni-edit.toml": "W2RlZmF1bHRzXQplbmNvZGluZyA9ICJ1dGYtOCIKbmV3bGluZSA9ICJwcmVzZXJ2ZSIKbWFuYWdlZCA9IHRydWUK",
+  "a.txt": "YWxwaGEKYmV0YQpnYW1tYQo="
+ },
+ "steps": [
+  {
+   "argv": [
+    "replace",
+    "a.txt",
+    "--old",
+    "beta",
+    "--new",
+    "b",
+    "--agent"
+   ],
+   "exit": 1,
+   "stdout": "",
+   "stderr": {
+    "json": {
+     "ok": false,
+     "error": "hash_required",
+     "message": "expect_hash is required by managed path policy; this requirement cannot be disabled for a.txt",
+     "next_action": "Re-read the target with read --agent, then retry with its new revision."
+    }
+   }
+  }
+ ],
+ "expect_files": {
+  "a.txt": "YWxwaGEKYmV0YQpnYW1tYQo="
+ },
+ "expect_missing": []
+}

@@ -1,0 +1,59 @@
+{
+ "name": "replace-ambiguous-rejected",
+ "files": {
+  ".uni-edit.toml": "W2RlZmF1bHRzXQplbmNvZGluZyA9ICJ1dGYtOCIKbmV3bGluZSA9ICJwcmVzZXJ2ZSIKbWFuYWdlZCA9IHRydWUK",
+  "a.txt": "ZHVwCmR1cAo="
+ },
+ "steps": [
+  {
+   "argv": [
+    "read",
+    "a.txt",
+    "--lines",
+    "1-1",
+    "--agent"
+   ],
+   "exit": 0,
+   "stdout": {
+    "json": {
+     "revision": "824dc26a6c8bcc8760042fc9c3d5bd70800a6c9fef87d7ba8d32cf0c96f092d1",
+     "risks": [],
+     "lines": [
+      {
+       "number": 1,
+       "text": "dup\n"
+      }
+     ]
+    }
+   },
+   "stderr": ""
+  },
+  {
+   "argv": [
+    "replace",
+    "a.txt",
+    "--old",
+    "dup",
+    "--new",
+    "x",
+    "--expect-hash",
+    "{step0.revision}",
+    "--agent"
+   ],
+   "exit": 1,
+   "stdout": "",
+   "stderr": {
+    "json": {
+     "ok": false,
+     "error": "ambiguous_match",
+     "message": "target text matched 2 times; specify occurrence",
+     "next_action": "Read a wider focused range with --agent, make the anchor unique, and retry."
+    }
+   }
+  }
+ ],
+ "expect_files": {
+  "a.txt": "ZHVwCmR1cAo="
+ },
+ "expect_missing": []
+}

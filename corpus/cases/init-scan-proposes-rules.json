@@ -1,0 +1,23 @@
+{
+ "name": "init-scan-proposes-rules",
+ "files": {
+  "legacy.cpp": "Ly8gxeTWw8Sjv+kNCmludCB2YWx1ZSA9IDE7DQppbnQgb3RoZXIgPSAyOw0K",
+  "bom.txt": "77u/eAo=",
+  "plain.txt": "b2sK"
+ },
+ "steps": [
+  {
+   "argv": [
+    "init",
+    "--scan"
+   ],
+   "exit": 0,
+   "stdout": "ok: True\nroot: __WS__\noutput: __WS__/.uni-edit.proposed.toml\nscanned: 3\nproposed: 2\nneeds_review: 0\nskipped: 0\n",
+   "stderr": ""
+  }
+ ],
+ "expect_files": {
+  ".uni-edit.proposed.toml": "IyBHZW5lcmF0ZWQgYnkgdW5pLWVkaXQgaW5pdCAtLXNjYW4uCiMgUmV2aWV3IHRoaXMgcHJvcG9zYWwgYmVmb3JlIHJlbmFtaW5nIGl0IHRvIC51bmktZWRpdC50b21sLgoKW2RlZmF1bHRzXQplbmNvZGluZyA9ICJ1dGYtOCIKbmV3bGluZSA9ICJwcmVzZXJ2ZSIKbWFuYWdlZCA9IGZhbHNlCgpbW3J1bGVzXV0KZ2xvYiA9ICJib20udHh0IgplbmNvZGluZyA9ICJ1dGYtOC1zaWciCm5ld2xpbmUgPSAicHJlc2VydmUiCm1hbmFnZWQgPSB0cnVlCgpbW3J1bGVzXV0KZ2xvYiA9ICJsZWdhY3kuY3BwIgplbmNvZGluZyA9ICJnYmsiCm5ld2xpbmUgPSAicHJlc2VydmUiCm1hbmFnZWQgPSB0cnVlCg=="
+ },
+ "expect_missing": []
+}

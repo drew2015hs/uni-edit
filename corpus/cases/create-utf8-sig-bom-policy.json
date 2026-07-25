@@ -1,0 +1,34 @@
+{
+ "name": "create-utf8-sig-bom-policy",
+ "files": {
+  ".uni-edit.toml": "W2RlZmF1bHRzXQplbmNvZGluZyA9ICJ1dGYtOCIKbWFuYWdlZCA9IHRydWUKCltbcnVsZXNdXQpnbG9iID0gIiouc2lnIgplbmNvZGluZyA9ICJ1dGYtOC1zaWciCm1hbmFnZWQgPSB0cnVlCg=="
+ },
+ "steps": [
+  {
+   "argv": [
+    "create",
+    "fresh.sig",
+    "--content-file",
+    "-",
+    "--agent"
+   ],
+   "stdin_b64": "aGVsbG8K",
+   "exit": 0,
+   "stdout": {
+    "json": {
+     "ok": true,
+     "created": true,
+     "revision": "42c1e65b2c948bb754efb6ac171319d6e97ecb3d9afd4f20bd91b3ded25183c0",
+     "encoding": "utf-8",
+     "bom": "utf-8",
+     "newline": "lf"
+    }
+   },
+   "stderr": ""
+  }
+ ],
+ "expect_files": {
+  "fresh.sig": "77u/aGVsbG8K"
+ },
+ "expect_missing": []
+}
