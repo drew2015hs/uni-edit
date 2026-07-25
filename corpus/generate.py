@@ -20,7 +20,11 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from runner import mask_workspace, substitute_references  # noqa: E402
+from runner import (  # noqa: E402
+    mask_workspace,
+    normalized_workspace,
+    substitute_references,
+)
 
 MASKED_KEYS = {"continuation"}
 
@@ -498,7 +502,7 @@ def scenarios() -> list[dict[str, object]]:
 def record(case_definition: dict[str, object], cli: Path) -> dict[str, object]:
     files = dict(case_definition["files"])  # type: ignore[arg-type]
     with tempfile.TemporaryDirectory(prefix="uec-gen-") as temp_dir:
-        workspace = Path(temp_dir)
+        workspace = normalized_workspace(temp_dir)
         for relative, data in files.items():
             target = workspace / relative
             target.parent.mkdir(parents=True, exist_ok=True)

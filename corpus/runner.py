@@ -47,6 +47,21 @@ from pathlib import Path
 ANY_SENTINEL = "__ANY__"
 WS_SENTINEL = "__WS__"
 STEP_REFERENCE = re.compile(r"\{step(\d+)\.([A-Za-z0-9_]+)\}")
+FIXED_WORKSPACE_LENGTH = 96
+
+
+def normalized_workspace(temp_dir: str) -> Path:
+    """Pad the workspace path to a fixed length.
+
+    Continuation tokens embed the canonical file path, and the compact
+    envelope budget measures the final stdout including that token, so
+    pagination boundaries depend on path length. A fixed-length workspace
+    keeps recorded page splits identical on every machine and OS user.
+    """
+    padding = max(0, FIXED_WORKSPACE_LENGTH - len(temp_dir) - 1)
+    workspace = Path(temp_dir) / ("w" + "x" * padding)
+    workspace.mkdir(exist_ok=True)
+    return workspace
 
 
 def mask_workspace(text: str, workspace: Path) -> str:
@@ -119,7 +134,7 @@ def run_case(case_path: Path, cli: Path) -> list[str]:
     case = json.loads(case_path.read_text(encoding="utf-8"))
     failures: list[str] = []
     with tempfile.TemporaryDirectory(prefix="uec-") as temp_dir:
-        workspace = Path(temp_dir)
+        workspace = normalized_workspace(temp_dir)
         for relative, encoded in case.get("files", {}).items():
             target = workspace / relative
             target.parent.mkdir(parents=True, exist_ok=True)
