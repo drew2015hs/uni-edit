@@ -236,8 +236,23 @@ fn run_inspect(rest: &[String]) -> UeResult<u8> {
         &PathBuf::from(file),
         common.config.as_deref().map(PathBuf::from).as_ref(),
     )?;
+    if common.agent {
+        // cli.agent_profile_result: revision, size, risks, optional encoding.
+        let mut projected = Map::new();
+        projected.insert("revision".to_string(), json!(loaded.profile.sha256));
+        projected.insert("size".to_string(), json!(loaded.profile.size));
+        projected.insert(
+            "risks".to_string(),
+            json!(profile::profile_risk_flags(&loaded.profile)),
+        );
+        if let Some(encoding) = read::agent_encoding_evidence(&loaded.profile) {
+            projected.insert("encoding".to_string(), encoding);
+        }
+        emit_payload(&Value::Object(projected), true, false);
+        return Ok(0);
+    }
     let payload = loaded.profile.to_map();
-    emit_payload(&Value::Object(payload), common.agent, common.json);
+    emit_payload(&Value::Object(payload), false, common.json);
     Ok(0)
 }
 
@@ -255,7 +270,35 @@ fn run_policy(rest: &[String]) -> UeResult<u8> {
         .and_then(Value::as_str)
         .map(|state| state == "policy_error")
         .unwrap_or(false);
-    emit_payload(&Value::Object(result), common.agent, common.json);
+    if common.agent {
+        // cli.agent_policy_result: state, root, relative_path, rule, then
+        // error and reason only when an error is reported.
+        let mut projected = Map::new();
+        projected.insert("state".to_string(), result["state"].clone());
+        projected.insert(
+            "root".to_string(),
+            result.get("root_dir").cloned().unwrap_or(Value::Null),
+        );
+        projected.insert(
+            "relative_path".to_string(),
+            result.get("relative_path").cloned().unwrap_or(Value::Null),
+        );
+        projected.insert(
+            "rule".to_string(),
+            result.get("matched_rule").cloned().unwrap_or(Value::Null),
+        );
+        let error_value = result.get("error").cloned().unwrap_or(Value::Null);
+        if !error_value.is_null() {
+            projected.insert("error".to_string(), error_value);
+            projected.insert(
+                "reason".to_string(),
+                result.get("reason").cloned().unwrap_or(Value::Null),
+            );
+        }
+        emit_payload(&Value::Object(projected), true, false);
+        return Ok(if is_error { 1 } else { 0 });
+    }
+    emit_payload(&Value::Object(result), false, common.json);
     Ok(if is_error { 1 } else { 0 })
 }
 
@@ -279,7 +322,20 @@ fn run_config_check(rest: &[String]) -> UeResult<u8> {
             json!("Fix the listed config issues, then run config check again."),
         );
     }
-    emit_payload(&Value::Object(payload), common.agent, common.json);
+    if common.agent {
+        // cli.agent_config_result: ok, config, rules, issues, next_action.
+        let mut projected = Map::new();
+        projected.insert("ok".to_string(), payload["ok"].clone());
+        projected.insert("config".to_string(), payload["config_path"].clone());
+        projected.insert("rules".to_string(), payload["rule_count"].clone());
+        projected.insert("issues".to_string(), payload["issues"].clone());
+        if let Some(next_action) = payload.get("next_action") {
+            projected.insert("next_action".to_string(), next_action.clone());
+        }
+        emit_payload(&Value::Object(projected), true, false);
+        return Ok(if ok { 0 } else { 1 });
+    }
+    emit_payload(&Value::Object(payload), false, common.json);
     Ok(if ok { 0 } else { 1 })
 }
 

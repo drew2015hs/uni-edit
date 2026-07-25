@@ -1714,7 +1714,7 @@ fn continue_read(token: &str, metered: bool) -> UeResult<ReadOutcome> {
 // Agent projection; mirrors cli.agent_read_result byte-for-byte.
 // ---------------------------------------------------------------------------
 
-fn agent_encoding_evidence(profile: &FileProfile) -> Option<Value> {
+pub fn agent_encoding_evidence(profile: &FileProfile) -> Option<Value> {
     if !profile.encoding_requires_rule {
         return None;
     }
