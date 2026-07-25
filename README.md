@@ -1,67 +1,117 @@
 # uni-edit
 
-`uni-edit` is a byte-preserving editing tool for AI agents working in repositories that mix encodings, BOMs, and line endings.
+> 面向 AI Agent 的字节保真文件编辑工具 —— 在混合编码（GBK / UTF-16 / BOM / CRLF）的仓库里，让 AI 改一行代码时不再悄悄毁掉整个文件。
 
-It exists to stop this failure mode:
+![Python](https://img.shields.io/badge/Python-3.12%2B-blue) ![Rust core](https://img.shields.io/badge/Rust%20core-read--only%20v1-orange) ![License](https://img.shields.io/badge/License-MIT-green)
 
-1. the agent changes one line,
-2. its native edit tool rewrites the whole file,
-3. the save path silently changes `gbk` to `utf-8`, drops BOMs, or normalizes `CRLF` to `LF`.
+## 它解决什么问题
 
-`uni-edit` separates those concerns:
+AI Agent 编辑文件时有一个典型的失败模式：
 
-- agents see a UTF-8 text view,
-- the tool keeps the file's original byte profile,
-- writeback happens through one controlled CLI.
+1. Agent 只想改一行；
+2. 它的原生编辑工具会重写整个文件；
+3. 保存路径悄悄把 `gbk` 变成 `utf-8`、丢掉 BOM、把 `CRLF` 统一成 `LF`。
 
-## What is in this repo
+结果是：diff 里出现成百上千行"没人改过"的变更，遗留系统的构建直接损坏。
 
-- `src/uni_edit/`: Python implementation
-- `uni-edit`: local runner so agents can call `./uni-edit ...` without installation
-- `skills/using-uni-edit/`: sub-1KB shared bootstrap plus detailed on-demand skill
-- `hooks/`: session-start hook for Claude-style plugin systems
-- `.opencode/plugins/uni-edit.js`: OpenCode adapter
-- `docs/architecture.md`: design document
-- `docs/README.md`: documentation map and lifecycle
-- `docs/implementation-plan.md`: execution mirror of the active roadmap
+`uni-edit` 把这三件事分开处理：
 
-## Quick start
+- **Agent 看到的**：统一的 UTF-8 文本视图；
+- **文件保持的**：原始字节画像（编码、BOM、换行风格）；
+- **写回走的**：唯一受控的 CLI，写前候选校验 + 写后自动验证。
 
-The normal agent path is two calls: one focused read, then one verified write.
-Use the `revision` returned by the read as `expect_hash`:
+## 核心特性
+
+- **字节保真**：支持 `ascii` / `utf-8` / `utf-8+BOM` / `utf-16-le` / `utf-16-be` / `gbk`，编码检测带证据链，UTF-8/GBK 歧义时拒写并要求显式规则
+- **乐观并发**：每次读返回全文件 `revision`（SHA-256），写操作必须携带 `expect_hash`，文件被外部修改立即失败
+- **两步工作流**：一次聚焦读 + 一次验证写，为 Agent 的 token 成本专门优化
+- **精确输出预算**：`--agent` 模式按最终 compact JSON 字节/token 精确计量，超限按整行边界截断并发续读 token
+- **零模糊补丁**：`patch` 是严格 unified diff（无 offset 搜索、无 fuzz），坐标不符即拒绝
+- **策略即配置**：`.uni-edit.toml` 按 glob 定义每类路径的编码/换行/托管策略，首条匹配生效
+- **双核架构**：Python 参考实现 + Rust 并行核心（只读命令面，快 16–32 倍），共享同一份录制式黄金夹具库保证行为逐字节一致
+
+## 安装
+
+需要 Python 3.12+。仓库内可直接使用本地运行器，无需安装：
+
+```bash
+./uni-edit --version
+```
+
+或安装为全局 CLI：
+
+```bash
+python3 -m pip install .
+uni-edit --version
+```
+
+贡献者使用可编辑安装并带上质量/发布工具：
+
+```bash
+python3 -m pip install -e ".[quality,release]"
+```
+
+可选：构建 Rust 只读核心（`read` / `inspect` / `config check` / `policy`，输出与 Python 核心逐字节一致）：
+
+```bash
+cd rust-core && cargo build --release
+./target/release/uni-edit-rs read path/to/file --agent
+```
+
+## 快速开始
+
+### 初始化一个仓库
+
+生成只读的窄化策略提案，检查后手动激活：
+
+```bash
+uni-edit init --scan                                    # 生成 .uni-edit.proposed.toml（从不覆盖/激活）
+uni-edit config check --config .uni-edit.proposed.toml  # 校验提案
+mv .uni-edit.proposed.toml .uni-edit.toml               # 人工确认后激活
+```
+
+### 标准两步编辑
+
+第一步：聚焦读，拿到内容和 `revision`：
 
 ```bash
 ./uni-edit read path/to/file --lines 10-20 --agent
+```
+
+第二步：带着 `revision` 写回（三选一）：
+
+```bash
+# 结构化编辑（JSON spec）
 ./uni-edit apply - --agent <<'EOF'
 {"file":"path/to/file","expect_hash":"REVISION_FROM_READ","edits":[{"type":"replace","old":"before\n","new":"after\n"}]}
 EOF
-```
 
-When the line is unknown, search the managed decoded view and receive exact
-context plus the same full-file revision in one call:
-
-```bash
-./uni-edit read path/to/file --find 'literal anchor' --context 2 --agent
-```
-
-Search is exact and case-sensitive. Zero matches fail; repeated matches report
-bounded locations and require `--occurrence N` rather than silently choosing
-the first.
-
-For a known-position edit, `patch` avoids JSON escaping and temporary old/new
-fragments. The patch source is a UTF-8 file or `-` for stdin; hunk-only input
-keeps the second call compact:
-
-```bash
+# 已知位置的 unified diff（省去 JSON 转义）
 ./uni-edit patch path/to/file - --expect-hash REVISION_FROM_READ --agent <<'PATCH'
 @@ -10 +10 @@
 -before
 +after
 PATCH
+
+# 单处文本替换
+./uni-edit replace path/to/file --old-file /tmp/old.txt --new-file /tmp/new.txt \
+  --expect-hash REVISION_FROM_READ --agent
 ```
 
-For a new path, do not create a native placeholder. Create and verify it in one
-exclusive call:
+`ok: true` 的结果已通过候选校验与写后验证，无需追加检查。
+
+### 只知道锚点文本时
+
+```bash
+./uni-edit read path/to/file --find 'literal anchor' --agent
+```
+
+搜索精确、区分大小写、不做正则。零匹配报 `target_not_found`；多处匹配报
+`ambiguous_match` 并列出候选位置，要求 `--occurrence N`，绝不默默选第一个。
+
+### 新建文件
+
+不要先用原生工具创建占位文件，一次独占创建并验证：
 
 ```bash
 ./uni-edit create path/to/new.txt --content-file - --agent <<'EOF'
@@ -69,312 +119,53 @@ new content
 EOF
 ```
 
-`--agent` emits compact one-line JSON. Use detailed diagnostics only when a
-risk flag, error, or audit requires them:
+### 诊断
 
 ```bash
-./uni-edit inspect path/to/file --json
-./uni-edit verify path/to/file --json
-./uni-edit verify --changed --json
-./uni-edit verify --changed --agent
+./uni-edit inspect path/to/file --json    # 完整字节画像（编码证据、BOM、换行分布）
+./uni-edit explain path/to/file --json    # 生效规则 + 风险 + 建议动作
+./uni-edit verify --changed --agent       # 检查 Git 变更文件是否仍然字节干净
+./uni-edit doctor --adapter claude --agent # 检查运行时与 Agent 适配器状态
 ```
 
-Or install it as a CLI:
+## 命令总览
 
-```bash
-python3 -m pip install .
-uni-edit --version
-uni-edit read path/to/file --lines 1-20 --agent
-```
+| 命令 | 作用 | 关键点 |
+|---|---|---|
+| `read` | UTF-8 文本视图 | `--lines` / `--find` / `--continue`；`--agent` 带精确输出预算与续读 token |
+| `inspect` | 文件字节画像 | SHA-256、编码候选与置信度、BOM、换行分布 |
+| `create` | 独占新建 | 目标已存在任何目录项即 `path_exists`，绝不覆盖 |
+| `replace` | 单处文本替换 | 多处匹配默认失败；内联 `--old`/`--new` 只适合单行短片段 |
+| `patch` | 严格 unified diff | 零 fuzz；命令行 FILE 是唯一目标，补丁头不参与寻址 |
+| `apply` / `preview` | 结构化编辑 / 干跑 | v1 单文件多编辑；v2 同根多文件批量，全量预检后逐文件原子提交 |
+| `diff` | 与 Git 基线比较 | 双方都经策略解码，换行/BOM/编码变化以画像变更呈现 |
+| `verify` | 字节健康检查 | `--changed` 对比 checkout 过滤后的 HEAD/index 画像 |
+| `init --scan` | 生成策略提案 | 只为检测到的风险文件写精确规则，其余留人工审阅注释 |
+| `config check` | 校验配置 | 严格 schema + 不可达规则检测 |
+| `explain` | 解释单路径决策 | 根、规则、画像、风险、建议 |
+| `policy` | 托管状态 | `managed` / `unmanaged` / `policy_error` |
+| `doctor` | 环境自检 | 适配器能力如实分级：`hard_guardrail` / `guidance_only` / `unavailable` |
 
-Python 3.12 or newer is required. Contributors can use an editable install with
-the pinned quality and release tools:
+三种输出模式：默认人类可读；`--json` 详细诊断；`--agent` 单行 compact JSON（为
+Agent 上下文成本优化）。错误统一带 `error` 代码与可执行的 `next_action`。
 
-```bash
-python3 -m pip install -e ".[quality,release]"
-```
+### Agent 读预算与续读
 
-For a new repository, generate a review-only narrow proposal, validate it,
-then explicitly activate the reviewed policy:
-
-```bash
-uni-edit init --scan
-uni-edit config check --config .uni-edit.proposed.toml
-uni-edit doctor --adapter claude --agent
-```
-
-`init --scan` never overwrites an existing proposal or activates policy. It
-creates exact rules only for detected risky text files; ambiguous and binary
-files stay in commented manual-review notes.
-
-## Commands
-
-### `inspect`
-
-Returns the current file profile:
-
-- sha256
-- encoding and encoding candidates
-- encoding confidence, explicit-rule requirement, and detection evidence
-- BOM
-- newline distribution and trailing-newline style
-- text-like and ambiguous-encoding flags
-- config path and matched rule
-
-### `read`
-
-Returns a UTF-8 text view of the file. `--agent` returns only `revision`,
-material `risks`, and either selected `lines` or full `text`; unlike detailed
-`--json`, a focused read does not duplicate selected content.
-
-Use `--lines START-END` when coordinates are known. Use
-`--find LITERAL [--context N] [--occurrence N]` when only exact anchor text is
-known. Literal search is case-sensitive, performs no regex, Unicode, or newline
-normalization, and counts non-overlapping occurrences like `replace`.
-The literal must be non-empty, contain no NUL, and encode to at most 16 KiB of
-UTF-8. For a literal whose first character is `-`, attach the value to the
-option, for example `--find=--dry-run`; the separated form
-`--find '--dry-run'` is parsed as another option by the CLI.
-`--context` defaults to four complete lines on each side and is limited to 50.
-The compact result adds the total `matches`, selected 1-based line/column span,
-actual context, exact complete `lines`, and the raw full-file `revision`.
-
-Zero matches return `target_not_found`. Multiple matches without an occurrence
-return `ambiguous_match` with at most eight candidate locations. For
-`read --find --agent`, a selected match whose complete logical-line span plus
-compact metadata cannot fit the final-output budget returns
-`read_budget_exceeded`; optional context may be clipped, but a successful
-search-read always contains the complete match span.
-
-Agent reads default to at most 64 KiB and 8192 deterministic estimated tokens
-for the exact compact UTF-8 stdout, including JSON escaping, metadata,
-continuation tokens, and one final LF. Limits are applied at complete-line
-boundaries. Detailed `--json` retains decoded-content budget semantics for
-compatibility. A limited linear full/`--lines` response adds `truncated`,
-`returned`, `total`, `limited_by`, `limits`, `next_line`, `continuation`, and
-an actionable `next_action`; the revision still represents the complete file.
-Continue directly without rebuilding any state:
+`read --agent` 默认限制最终 compact 输出 ≤ 64 KiB 与 ≤ 8192 估算 token（对
+ASCII ≈ 字节/4，对中日韩 ≈ 每字 1 token），按完整行边界截断。截断响应附带
+`truncated` / `next_line` / `continuation`，直接续读，无需重建任何状态：
 
 ```bash
 uni-edit read --continue TOKEN --agent
 ```
 
-The shell-safe opaque `uec2` token binds the canonical path, raw revision,
-remaining actual range, effective policy, explicit/discovered config mode,
-original limits, and their `compact` or `content` budget scope. It is stateless
-and replayable, but not a secret or authorization credential. File,
-effective-policy, or output-mode drift fails closed and requires a fresh
-ordinary read. `--continue` accepts no `FILE`, selection, config, or limit
-override and must use the same `--agent` or `--json` mode that created the
-token. The final page has no token. Zero-progress oversized-line responses also
-omit a token so they cannot loop; start a fresh focused read with deliberately
-higher positive limits.
+`uec2` 续读 token 绑定规范路径、字节 revision、剩余范围、生效策略与原始限额；
+文件或策略发生漂移即失败关闭，回到一次全新聚焦读。它可重放、无状态，但不是
+密钥或授权凭证。
 
-Explicit limits require `--agent` or `--json`, so plain output is never silently
-cut. For `--find`, truncation metadata instead reports requested/returned
-windows; the complete match remains mandatory and only optional two-sided
-context is reduced, so A39 deliberately keeps its higher-budget guidance rather
-than issuing a forward continuation token.
+## 配置
 
-### `create`
-
-Creates one text file only when the target has no directory entry. The parent
-directory and reviewed project policy must already exist; files, directories,
-and valid or dangling symlinks all cause `path_exists`. Content comes from
-exactly one of `--content` or UTF-8 `--content-file` (`-` means stdin).
-
-The complete candidate is encoded and verified before exclusive creation, then
-reloaded and verified again. Effective config controls encoding, BOM, and
-newline policy. When policy is `auto`, `--encoding` selects candidate bytes but
-does not waive ambiguity checks: ambiguous output still requires an explicit
-config rule. Input must not contain a leading BOM because output BOM is owned by
-the encoding policy. Under `newline = "preserve"`, input line endings and
-trailing newline state remain exact unless `--newline lf|crlf|cr` is supplied.
-
-### `replace`
-
-Safely replaces one text fragment. By default it fails if the target matches
-more than once. Every presentation mode performs candidate validation and
-post-write verification; `--agent` returns a compact verified result. A short
-single-line fragment may be passed inline with `--old` / `--new`; use
-`--old-file` / `--new-file` for multi-line or quoting-sensitive content.
-
-### `patch`
-
-Applies one strict unified diff to the existing file named on the command line:
-
-```bash
-uni-edit patch path/to/file - --expect-hash sha256-here --agent <<'PATCH'
-@@ -10,2 +10,2 @@
- context
--before
-+after
-PATCH
-```
-
-`PATCH_SOURCE` is a UTF-8 file path or `-` for stdin. When Bash supplies stdin,
-quote the heredoc delimiter as shown; the guard rejects unquoted heredocs
-because shell expansion can change patch bytes. A normal `---` / `+++`
-header pair is accepted, but hunk-only input is also valid and saves prompt,
-shell, and JSON-escaping tokens. The CLI `FILE` is always authoritative; patch
-headers are never resolved, opened, or used to redirect the write.
-
-Patch application is deliberately stricter than `patch(1)` or `git apply`:
-hunk coordinates, counts, order, context, removed text, and no-final-newline
-markers must match exactly. There is no offset search, whitespace tolerance, or
-fuzz. Multi-file, create/delete, rename/copy, mode-only, and binary patches are
-rejected before writing.
-
-The patch transport is UTF-8, independently of the target encoding. Untouched
-and context lines retain their exact LF, CRLF, or CR terminators; added lines
-use the effective newline policy. `\ No newline at end of file` controls the
-corresponding old or new EOF state. The complete candidate still passes normal
-encoding, BOM, text-safety, newline-policy, atomic-write, and post-write
-verification.
-
-Use `--dry-run` to run the same revision, patch, and candidate checks without
-writing. It returns a bounded decoded diff and candidate revision; adjust
-`--max-diff-lines` only when the review needs more output.
-
-### `apply`
-
-Applies a structured JSON edit spec. Supported edit types are `replace`, `insert_before`, `insert_after`, `replace_span`, and `replace_bytes`:
-
-Read spec from a file path or stdin (`apply -`):
-
-```bash
-uni-edit apply - --agent <<'EOF'
-{"file":"path/to/file","expect_hash":"sha256-here","edits":[{"type":"replace","old":"before\n","new":"after\n"}]}
-EOF
-```
-
-
-```json
-{
-  "file": "legacy/sample.txt",
-  "expect_hash": "sha256-here",
-  "edits": [
-    {
-      "type": "replace",
-      "old": "before\n",
-      "new": "after\n",
-      "occurrence": 1
-    },
-    {
-      "type": "insert_after",
-      "anchor": "after\n",
-      "text": "inserted\n"
-    }
-  ]
-}
-```
-
-Use explicit version 2 for an existing-file batch:
-
-```json
-{
-  "version": 2,
-  "files": [
-    {
-      "file": "src/first.txt",
-      "expect_hash": "sha256-from-read",
-      "edits": [{"old": "before", "new": "after"}]
-    },
-    {
-      "file": "legacy/second.txt",
-      "expect_hash": "sha256-from-read",
-      "edits": [{"old": "before", "new": "after"}]
-    }
-  ]
-}
-```
-
-Every version 2 target must already exist under one real config root and carry
-its own lowercase SHA-256 read proof. The config file itself, canonical
-duplicates, hard links, cross-root targets, unsupported metadata, stale
-revisions, and invalid candidates are rejected before the first replacement.
-All candidates and rollback bytes are staged before a final original-snapshot
-barrier.
-
-Commit uses one atomic replacement per changed path in spec order; it is not a
-cross-path atomic transaction. A caught mid-commit failure conditionally rolls
-back replaced files in reverse order only while their observed bytes and file
-version still match this batch's candidate. Results report `committed`,
-`rolled_back`, or `partial_commit`; detected external changes are retained and
-listed for recovery. Process crashes and the final userspace
-compare-then-replace race are outside this first version's guarantees. See
-[ADR-0032](docs/adr/0032-all-preflight-batch-apply.md).
-
-For a file-backed spec, relative `file` paths resolve from the spec file's
-directory. For `apply -`, they resolve from the current working directory.
-
-Use `preview SPEC` or `apply SPEC --dry-run` to run the same schema, hash,
-edit, encoding, and candidate checks without writing bytes. The result includes
-a bounded decoded UTF-8 unified diff, candidate revision, and byte-profile
-changes.
-
-### `preview`
-
-Validates a structured edit spec and builds its complete candidate in memory
-without writing. Diff output defaults to at most 120 lines; raise
-`--max-diff-lines` deliberately when more context is needed.
-
-### `diff`
-
-Compares the current file with its checkout-filtered Git HEAD/index baseline
-after decoding both through the effective policy. Newline-only, BOM, or
-encoding changes appear as profile changes even when canonical UTF-8 text is
-unchanged. This is the safe review path for legacy encodings that normal
-`git diff` may mis-decode.
-
-### `init --scan`
-
-Scans a repository with bounded file-count and file-size limits and writes
-`.uni-edit.proposed.toml`. The proposal defaults to `managed = false` and adds
-exact managed rules only for detected encoding, BOM, or newline risks. Review
-and rename/copy it to `.uni-edit.toml`; the command deliberately refuses to
-overwrite a previous proposal.
-
-### `config check`
-
-Strictly validates config schema and reports first-match rules made unreachable
-by an earlier rule. Pass `--config .uni-edit.proposed.toml` to check a generated
-proposal before activation.
-
-### `explain`
-
-Explains the effective project root, matched rule, managed decision, byte
-profile, risks, and recommended action for one path. In particular, an ASCII
-file under `encoding = "auto"` gets an explicit recommendation to configure
-UTF-8 before inserting non-ASCII text; no conversion is automatic.
-
-### `doctor`
-
-Checks the runtime, CLI, config, policy scope, Git, and selected adapter. Its
-adapter result is explicit: `hard_guardrail`, `guidance_only`, or
-`unavailable`, with host-specific artifact issues and separate bootstrap,
-skill, session-hook, native-write-guard, and post-write-verification evidence.
-Only Claude can report `hard_guardrail`, and only when its own complete hook
-bundle and Bash runtime pass. Files from one adapter never prove another
-adapter's capabilities. See
-[ADR-0033](docs/adr/0033-shared-adapter-bootstrap-and-honest-diagnostics.md).
-
-### `verify`
-
-Checks whether the current file still round-trips cleanly and still matches
-configured expectations. `verify --changed` uses NUL-delimited Git paths,
-checks managed changed/untracked files by default, and compares each file with
-its checkout-filtered HEAD profile (or the index for a new staged path). It
-reports encoding, BOM, newline-profile, trailing-newline, or text-classification
-changes. `--all-files` also diagnoses changed paths marked `managed = false`.
-`verify --changed --agent` keeps the summary and failures but omits successful
-per-file profiles.
-
-## Configuration
-
-The default config file is `.uni-edit.toml`.
-
-Example:
+默认配置文件为 `.uni-edit.toml`，规则按声明顺序首条匹配生效：
 
 ```toml
 [defaults]
@@ -389,174 +180,89 @@ newline = "require-crlf"
 managed = true
 ```
 
-Managed status is resolved from the path before bytes are decoded. Run
-`uni-edit policy FILE --json` to see `managed`, `unmanaged`, or
-`policy_error`, including the matched rule and project root. A configured path
-cannot escape that root (including through a symlink), and `expect_hash`
-cannot be disabled for managed paths.
+换行策略语义是显式的：
 
-New consumer policies are narrow by default. Repository owners can explicitly
-choose `managed = true` for wide mode. Newline policy is also explicit:
+- `preserve`：只把插入/替换片段调整为文件主导风格，未触碰的行一律保持原样；
+- `require-lf` / `require-crlf` / `require-cr`：要求现有整文件已合规，否则拒绝本次局部编辑；
+- `migrate-lf` / `migrate-crlf` / `migrate-cr`：在下一次写入时刻意规范化整个候选。
 
-- `preserve` changes only inserted/replaced fragments to the file's dominant
-  style and keeps untouched line endings;
-- `require-lf`, `require-crlf`, or `require-cr` requires the existing complete
-  file to comply and rejects a local edit when it does not;
-- `migrate-lf`, `migrate-crlf`, or `migrate-cr` deliberately normalizes the
-  complete candidate during the next write.
+托管状态在解码前就由路径决定；配置内路径无法逃逸项目根（含符号链接），托管
+路径的 `expect_hash` 要求无法关闭。
 
-Legacy values `lf`, `crlf`, and `cr` remain aliases for the corresponding
-`require-*` policy; they never imply a whole-file migration.
+## Agent 集成
 
-## Agent integration
+本仓库自带多层适配：
 
-This repository includes multiple integration layers:
+| 宿主 | 形态 | 能力 |
+|---|---|---|
+| Claude Code | 插件（hooks + skill） | 硬护栏：拦截原生写 + 写后验证 |
+| Cursor | SessionStart 注入 | 引导 |
+| OpenCode | 插件（`.opencode/plugins/uni-edit.js`） | 引导 |
+| Gemini / Codex / 通用 | `GEMINI.md` / `AGENTS.md` 策略文件 | 引导 |
 
-- `AGENTS.md`: generic repository policy for Codex and other repo-aware agents
-- `CLAUDE.md`: Claude Code repository policy
-- `GEMINI.md`: Gemini extension bootstrap
-- `.codex/INSTALL.md`: Codex skill install notes
-- `.opencode/INSTALL.md`: OpenCode plugin install notes
-- `.claude/INSTALL.md`: Claude Code plugin first-time install
-- `.claude-plugin/` and `.cursor-plugin/`: plugin metadata
+共享引导文本只有一份（`skills/using-uni-edit/BOOTSTRAP.md`，<1KB），完整技能
+按需加载。`doctor --adapter NAME` 会如实报告当前宿主拿到的是硬护栏还是仅引导，
+一个适配器的文件从不为另一个适配器的能力作证（见
+[ADR-0033](docs/adr/0033-shared-adapter-bootstrap-and-honest-diagnostics.md)）。
 
-### Claude Code: after you change this repo
+Claude Code 首次安装见 [.claude/INSTALL.md](.claude/INSTALL.md)；改动本仓库
+CLI/hooks/skill 后的刷新清单见 [docs/claude-code-integration.md](docs/claude-code-integration.md)。
 
-Run this checklist whenever you change CLI, hooks, `BOOTSTRAP.md`, or
-`skills/using-uni-edit/SKILL.md` and want agents to pick it up. First-time
-install is in `.claude/INSTALL.md`.
+## 写安全边界
 
-```bash
-# 1. Refresh the local marketplace (this repo is the source)
-claude plugin marketplace update uni-edit-dev
+每个写命令（`create` / `replace` / `patch` / `apply`）都在内存中先构建**完整候选**：
+必须通过往返解码、文本安全、编码、BOM、换行策略检查后才会触碰目标；失败返回
+结构化错误，绝不覆盖现有目录项。
 
-# 2. Reinstall the plugin so cache picks up the new tree
-claude plugin uninstall uni-edit@uni-edit-dev --scope project -y
-claude plugin install uni-edit@uni-edit-dev --scope project
+- 现有文件写入采用快照 + 原子替换 + 写后重载验证，观察到并发修改报
+  `concurrent_modification`（用户态 compare-then-replace，缩小但不能消灭竞态窗口）；
+- 硬链接文件与带平台 flags 的文件拒绝替换（替换会改变其语义）；
+- v2 批量 apply 先全量预检再逐文件原子提交，非跨文件事务；中途失败按条件回滚，
+  外部变更保留并列入 `recovery_required`（见 [ADR-0032](docs/adr/0032-all-preflight-batch-apply.md)）。
 
-# 3. Point PATH uni-edit at the current CLI (required for agent Bash)
-/path/to/uni_edit_tool/scripts/install-cli-path.sh /path/to/uni_edit_tool/uni-edit
-```
+Bash hook 是防御性护栏而非 shell 解析器：对 `sed -i`、重定向、混合命令等按启发式
+拦截，配合最小权限与写后验证使用，不应把 hook 放行当作命令安全的证明。
 
-Verify:
+## 双核架构与性能
 
-```bash
-claude plugin details uni-edit@uni-edit-dev
-which uni-edit && readlink "$(which uni-edit)"
-uni-edit inspect . --json
-```
+CLI 的 JSON 输出就是 ABI（见 [docs/cli-json-contract.md](docs/cli-json-contract.md)）。
+行为由 48 个录制式黄金夹具（`corpus/`）冻结，任何实现只要给出可执行路径就能被
+`corpus/runner.py` 通过纯 subprocess 验证。
 
-In an **already open** Claude Code session, run `/reload-plugins` so SessionStart
-picks up the shared bootstrap and skill directory. New sessions load
-automatically; the full skill is discovered and loaded only when detailed
-guidance is needed.
+在此契约下，`rust-core/` 提供与 Python 核心**并存**的 Rust 实现（当前覆盖只读命令
+面，22 个夹具逐字节差分全过；写命令保持 Python-only，按录制增量逐个扩展）：
 
-**Consumer repos** (for example `consumer-repo-a`): if the repo root has a `./uni-edit` wrapper that delegates to `PATH`, step 3 is enough; no wrapper edit needed. Re-copy `.uni-edit.toml` or permission templates only when those files change in `docs/`.
+| 场景（macOS，中位数） | Python 核心 | Rust 核心 | 原生工具参照 |
+|---|---:|---:|---:|
+| `inspect`（GBK 小文件） | 88.8 ms | 5.5 ms | `cat` 2.4 ms |
+| `read --lines`（230KB） | 109.3 ms | 3.6 ms | `sed -n` 3.0 ms |
+| `read --find`（230KB） | 98.9 ms | 4.3 ms | `grep -n` 4.8 ms |
+| `read --agent` 截断分页（5MB） | 1311.9 ms | 45.8 ms | `cat` 6.2 ms |
+| `read --find`（5MB，近末尾） | 1442.9 ms | 28.9 ms | `grep -n` 51.1 ms |
 
-## Write safety boundary
+Rust 核心的启动开销与 `cat` 同级（约 2.7 ms），搜索场景反超 `grep`；且每次调用
+都附带编码检测、SHA-256 revision、换行分析与 JSON 计量这些原生工具不做的保障。
 
-Every `create`, `replace`, `patch`, and `apply` operation encodes and profiles the
-complete candidate in memory before touching the destination. The candidate
-must round-trip and satisfy text-safety, encoding, BOM, and newline policy.
-Binary-like content, including any unsafe C0/DEL control character, is
-rejected. A failed candidate returns a structured nonzero error without
-overwriting an existing directory entry.
-
-`create` uses OS-exclusive creation as its concurrency decision and never
-overwrites an entry. A caught write or post-verify failure removes the entry
-only while it still matches the version created by this operation; an external
-replacement is retained. This is overwrite safety, not crash recovery or
-cross-process invisible publication.
-
-Existing-file writes snapshot bytes plus file identity/version data when loading.
-After the temporary file is flushed, they compare that snapshot again
-immediately before atomic replacement and reload immediately afterward. An
-observed change fails with `concurrent_modification`. This userspace
-compare-then-replace sequence is not kernel compare-and-swap: it reduces and
-detects races but cannot eliminate the narrow interval before replacement.
-
-Atomic replacement preserves mode and attempts to preserve owner/group and
-extended attributes when the Python runtime exposes the required APIs.
-Hard-linked files and files with nonzero platform flags are rejected because
-replacement would change their semantics. Replacement necessarily creates a
-new inode and updates timestamps; ACL preservation is not guaranteed. Repos
-that depend on inode identity, hardlink topology, ACLs, or unsupported metadata
-should mark those paths unmanaged.
-
-## Hook safety boundary
-
-The Bash hook tokenizes quoted text, common shell separators, redirections, and
-the destination operands of common file-writing commands. A `uni-edit`
-invocation bypasses the generic write guard only when every executable segment
-is an allowed `uni-edit` operation; mixed commands, output redirections, and
-command/process substitutions are denied.
-
-This hook is a defensive guardrail, not a shell parser or security sandbox.
-Aliases, functions, arbitrary scripts/interpreters, dynamic expansions, and
-other indirect effects can escape heuristic classification. Use least-privilege
-tool permissions together with core candidate preflight and post-write/Git
-verification; do not treat hook approval as proof that an untrusted command is
-safe.
-
-`skills/using-uni-edit/BOOTSTRAP.md` is the single routine-policy source for
-Claude/Cursor SessionStart, OpenCode system injection, and Gemini import. The
-source is 662 UTF-8 bytes; emitted SessionStart and OpenCode contexts have a
-regression budget below 1,000 bytes. The full `using-uni-edit` skill stays
-discoverable on demand. Successful hooks emit only `{}`; errors and denials
-include a concise `next_action`. Each Pre/PostToolUse entry script starts one
-Python decision process and calls the bundled core in-process when available.
-
-Claude Code has the hard guardrail only when its hook runner can execute its
-Session/Pre/Post scripts. On Windows, Git Bash is required; `run-hook.cmd`
-exits nonzero with a visible error when Bash is unavailable. Cursor currently
-has only SessionStart; OpenCode, Gemini, Codex, and standalone use guidance
-transports. None of those paths by itself provides equivalent write blocking
-or post-write verification.
-
-## Current scope
-
-The current implementation supports:
-
-- `ascii`
-- `utf-8`
-- `utf-8` with BOM
-- `utf-16-le`
-- `utf-16-be`
-- `gbk`
-
-It also supports `utf-8-sig` configuration, ambiguity reporting for UTF-8/GBK
-candidates, explicit preserve/require/migrate newline policy, structured
-insertion/span edits, byte-span replacement, bounded decoded diff/preview,
-exclusive verified creation, revision-bound zero-fuzz unified patching,
-preflight-validated per-file atomic replacement, all-preflight same-root batch
-apply with conditional rollback, and `verify --changed`. It does not yet
-implement AST-aware edits, durable batch recovery, or an MCP server.
-
-## Quality and releases
-
-The standard local gates are:
+## 开发
 
 ```bash
-python -m ruff check .
-python -m mypy src
-python scripts/docs_checks.py
-python -m unittest discover -v
-python scripts/release_checks.py
+python -m ruff check .            # 静态检查
+python -m mypy src                # 严格类型检查
+python scripts/docs_checks.py     # 文档不变量
+python -m pytest                  # 全量测试（含 corpus 双核差分）
+python scripts/release_checks.py  # 版本一致性
 ```
 
-`src/uni_edit/__init__.py` is the authoritative version source. Python package
-metadata reads it dynamically; `package.json` and the Claude/Cursor manifests
-are required mirrors checked by `scripts/release_checks.py`.
+- `src/uni_edit/__init__.py` 是唯一版本源，`package.json` 与插件清单是受检镜像；
+- CI 在 Linux/macOS/Windows + Python 3.12 上安装冒烟，构建可复现（同
+  `SOURCE_DATE_EPOCH` 双次构建字节一致），仅对 `v<版本>` 标签发布产物；
+- 设计文档见 [docs/architecture.md](docs/architecture.md)，决策记录见
+  [docs/adr/](docs/adr/)，文档地图与生命周期见 [docs/README.md](docs/README.md)。
 
-The CI workflow installs the package on Linux, macOS, and Windows with Python
-3.12. Its build job creates wheel and sdist artifacts twice with the same
-`SOURCE_DATE_EPOCH`, normalizes sdist owner/time archive metadata, rejects byte
-differences, validates package contents and metadata, then installs and smokes
-both artifact types.
+## 尚未实现
 
-A release is created only for a pushed tag exactly matching
-`v<authoritative-version>` and only after quality, platform smoke, and
-reproducible-build jobs pass. The workflow attaches the wheel and sdist to the
-repository release; it deliberately does not publish to a package registry.
+AST 感知编辑、批量写入的持久恢复、MCP server，以及 Rust 核心的写命令面。
 
-The project is available under the [MIT License](LICENSE).
+## License
+
+[MIT](LICENSE)
