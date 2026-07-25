@@ -1,0 +1,14 @@
+[package]
+name = "uni-edit-rs"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+base64 = "0.23.0"
+encoding_rs = "0.8.35"
+serde_json = { version = "1.0.151", features = ["preserve_order"] }
+sha2 = "0.11.0"
+toml = "1.1.3"
+
+[features]
+default = []

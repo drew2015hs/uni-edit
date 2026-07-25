@@ -1,13 +1,43 @@
-"""Run the golden corpus against the local Python CLI (ADR-0034 Stage B)."""
+"""Run the golden corpus against both CLI cores (ADR-0034 Stage B/C)."""
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 import sys
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+RUST_CORE_DIR = ROOT / "rust-core"
+RUST_BINARY = RUST_CORE_DIR / "target" / "release" / "uni-edit-rs"
+
+# The Rust core v1 covers the read-only command surface (ADR-0037); write
+# commands stay Python-only until recorded incremental expansions land.
+RUST_READ_ONLY_CASES = [
+    "config-check-invalid",
+    "config-check-valid",
+    "inspect-ascii",
+    "inspect-gbk-auto-detect",
+    "inspect-gbk-crlf",
+    "inspect-utf16-be",
+    "inspect-utf16-le",
+    "inspect-utf8-bom",
+    "inspect-utf8-multibyte",
+    "read-explicit-limit-budget-exceeded",
+    "read-find-ambiguous",
+    "read-find-attached-dash",
+    "read-find-not-found",
+    "read-find-occurrence",
+    "read-find-unique-default-context",
+    "read-full-agent",
+    "read-full-json",
+    "read-lines-agent",
+    "read-missing-file",
+    "read-multiline-find",
+    "read-plain",
+    "read-truncation-and-continue",
+]
 
 
 class CorpusTests(unittest.TestCase):
@@ -25,6 +55,38 @@ class CorpusTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("corpus cases passed", result.stdout)
+
+
+class RustCorpusTests(unittest.TestCase):
+    def test_rust_core_matches_read_only_corpus(self) -> None:
+        if not RUST_BINARY.exists():
+            if shutil.which("cargo") is None:
+                self.skipTest("rust core binary missing and cargo unavailable")
+            build = subprocess.run(
+                ["cargo", "build", "--release"],
+                cwd=RUST_CORE_DIR,
+                capture_output=True,
+                text=True,
+                timeout=600,
+            )
+            self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
+        command = [
+            sys.executable,
+            str(ROOT / "corpus" / "runner.py"),
+            "--cli",
+            str(RUST_BINARY),
+        ]
+        for case_name in RUST_READ_ONLY_CASES:
+            command.extend(["--only", case_name])
+        result = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            timeout=600,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        expected = len(RUST_READ_ONLY_CASES)
+        self.assertIn(f"{expected}/{expected} corpus cases passed", result.stdout)
 
 
 if __name__ == "__main__":

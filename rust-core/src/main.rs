@@ -1,0 +1,410 @@
+// uni-edit parallel Rust core (ADR-0034 Stage C, v1: read-only surface).
+//
+// Behavior is defined by the frozen golden corpus (ADR-0036); the Python
+// implementation remains the reference and differential oracle.
+
+mod config;
+mod jsonu;
+mod profile;
+mod read;
+
+use serde_json::{Map, Value, json};
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+pub struct UniEditError {
+    pub code: String,
+    pub message: String,
+    pub details: Vec<(String, Value)>,
+}
+
+impl UniEditError {
+    pub fn new(code: &str, message: impl Into<String>) -> Self {
+        Self {
+            code: code.to_string(),
+            message: message.into(),
+            details: Vec::new(),
+        }
+    }
+
+    pub fn with_details(
+        code: &str,
+        message: impl Into<String>,
+        details: Vec<(String, Value)>,
+    ) -> Self {
+        Self {
+            code: code.to_string(),
+            message: message.into(),
+            details,
+        }
+    }
+}
+
+pub type UeResult<T> = Result<T, UniEditError>;
+
+#[derive(Default, Clone)]
+pub struct ReadArgs {
+    pub file: Option<String>,
+    pub config: Option<String>,
+    pub lines: Option<String>,
+    pub find: Option<String>,
+    pub continuation: Option<String>,
+    pub context: Option<i64>,
+    pub occurrence: Option<i64>,
+    pub max_bytes: Option<i64>,
+    pub max_tokens: Option<i64>,
+    pub agent: bool,
+    pub json: bool,
+}
+
+fn main() -> ExitCode {
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    match dispatch(&argv) {
+        Ok(code) => ExitCode::from(code),
+        Err(error) => {
+            emit_cli_error(&error, &argv);
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn dispatch(argv: &[String]) -> UeResult<u8> {
+    let command = argv.first().map(String::as_str).unwrap_or("");
+    match command {
+        "read" => read::run_read(parse_read_args(&argv[1..])?),
+        "inspect" => run_inspect(&argv[1..]),
+        "config" => run_config_check(&argv[1..]),
+        "policy" => run_policy(&argv[1..]),
+        "--version" => {
+            println!("uni-edit {}", env!("CARGO_PKG_VERSION"));
+            Ok(0)
+        }
+        _ => Err(UniEditError::new(
+            "invalid_arguments",
+            format!("command not supported by the Rust core yet: {command}"),
+        )),
+    }
+}
+
+fn parse_read_args(rest: &[String]) -> UeResult<ReadArgs> {
+    let mut args = ReadArgs::default();
+    let mut index = 0;
+    while index < rest.len() {
+        let raw = &rest[index];
+        let (flag, attached) = split_flag(raw);
+        match flag {
+            "--agent" => args.agent = true,
+            "--json" => args.json = true,
+            "--config" => args.config = Some(flag_value(rest, &mut index, attached)?),
+            "--lines" => args.lines = Some(flag_value(rest, &mut index, attached)?),
+            "--find" => args.find = Some(flag_value(rest, &mut index, attached)?),
+            "--continue" => {
+                args.continuation = Some(flag_value(rest, &mut index, attached)?)
+            }
+            "--context" => {
+                args.context = Some(int_value(rest, &mut index, attached, "--context")?)
+            }
+            "--occurrence" => {
+                args.occurrence =
+                    Some(int_value(rest, &mut index, attached, "--occurrence")?)
+            }
+            "--max-bytes" => {
+                args.max_bytes =
+                    Some(int_value(rest, &mut index, attached, "--max-bytes")?)
+            }
+            "--max-tokens" => {
+                args.max_tokens =
+                    Some(int_value(rest, &mut index, attached, "--max-tokens")?)
+            }
+            _ if raw.starts_with("--") => {
+                return Err(UniEditError::new(
+                    "invalid_arguments",
+                    format!("unrecognized arguments: {raw}"),
+                ));
+            }
+            _ => {
+                if args.file.is_some() {
+                    return Err(UniEditError::new(
+                        "invalid_arguments",
+                        format!("unrecognized arguments: {raw}"),
+                    ));
+                }
+                args.file = Some(raw.clone());
+            }
+        }
+        index += 1;
+    }
+    if args.agent && args.json {
+        return Err(UniEditError::new(
+            "invalid_arguments",
+            "argument --agent: not allowed with argument --json",
+        ));
+    }
+    Ok(args)
+}
+
+fn split_flag(raw: &str) -> (&str, Option<&str>) {
+    if let Some(position) = raw.find('=') {
+        if raw.starts_with("--") {
+            return (&raw[..position], Some(&raw[position + 1..]));
+        }
+    }
+    (raw, None)
+}
+
+fn flag_value(
+    rest: &[String],
+    index: &mut usize,
+    attached: Option<&str>,
+) -> UeResult<String> {
+    if let Some(value) = attached {
+        return Ok(value.to_string());
+    }
+    *index += 1;
+    rest.get(*index).cloned().ok_or_else(|| {
+        UniEditError::new(
+            "invalid_arguments",
+            format!("argument {}: expected one argument", rest[*index - 1]),
+        )
+    })
+}
+
+fn int_value(
+    rest: &[String],
+    index: &mut usize,
+    attached: Option<&str>,
+    flag: &str,
+) -> UeResult<i64> {
+    let text = flag_value(rest, index, attached)?;
+    text.parse::<i64>().map_err(|_| {
+        UniEditError::new(
+            "invalid_arguments",
+            format!("argument {flag}: invalid int value: '{text}'"),
+        )
+    })
+}
+
+struct CommonArgs {
+    positional: Option<String>,
+    config: Option<String>,
+    agent: bool,
+    json: bool,
+}
+
+fn parse_common_args(rest: &[String]) -> UeResult<CommonArgs> {
+    let mut common = CommonArgs {
+        positional: None,
+        config: None,
+        agent: false,
+        json: false,
+    };
+    let mut index = 0;
+    while index < rest.len() {
+        let raw = &rest[index];
+        let (flag, attached) = split_flag(raw);
+        match flag {
+            "--agent" => common.agent = true,
+            "--json" => common.json = true,
+            "--config" => common.config = Some(flag_value(rest, &mut index, attached)?),
+            _ if raw.starts_with("--") => {
+                return Err(UniEditError::new(
+                    "invalid_arguments",
+                    format!("unrecognized arguments: {raw}"),
+                ));
+            }
+            _ => {
+                if common.positional.is_some() {
+                    return Err(UniEditError::new(
+                        "invalid_arguments",
+                        format!("unrecognized arguments: {raw}"),
+                    ));
+                }
+                common.positional = Some(raw.clone());
+            }
+        }
+        index += 1;
+    }
+    Ok(common)
+}
+
+fn run_inspect(rest: &[String]) -> UeResult<u8> {
+    let common = parse_common_args(rest)?;
+    let file = common.positional.clone().ok_or_else(|| {
+        UniEditError::new("invalid_arguments", "the following arguments are required: file")
+    })?;
+    let loaded = profile::load_file(
+        &PathBuf::from(file),
+        common.config.as_deref().map(PathBuf::from).as_ref(),
+    )?;
+    let payload = loaded.profile.to_map();
+    emit_payload(&Value::Object(payload), common.agent, common.json);
+    Ok(0)
+}
+
+fn run_policy(rest: &[String]) -> UeResult<u8> {
+    let common = parse_common_args(rest)?;
+    let file = common.positional.clone().ok_or_else(|| {
+        UniEditError::new("invalid_arguments", "the following arguments are required: file")
+    })?;
+    let result = profile::path_policy(
+        &PathBuf::from(file),
+        common.config.as_deref().map(PathBuf::from).as_ref(),
+    )?;
+    let is_error = result
+        .get("state")
+        .and_then(Value::as_str)
+        .map(|state| state == "policy_error")
+        .unwrap_or(false);
+    emit_payload(&Value::Object(result), common.agent, common.json);
+    Ok(if is_error { 1 } else { 0 })
+}
+
+fn run_config_check(rest: &[String]) -> UeResult<u8> {
+    if rest.first().map(String::as_str) != Some("check") {
+        return Err(UniEditError::new(
+            "invalid_arguments",
+            "config currently supports only the check subcommand",
+        ));
+    }
+    let common = parse_common_args(&rest[1..])?;
+    let start = common.positional.clone().unwrap_or_else(|| ".".to_string());
+    let mut payload = config::check_config(
+        &PathBuf::from(start),
+        common.config.as_deref().map(PathBuf::from).as_ref(),
+    )?;
+    let ok = payload.get("ok").and_then(Value::as_bool).unwrap_or(false);
+    if !ok {
+        payload.insert(
+            "next_action".to_string(),
+            json!("Fix the listed config issues, then run config check again."),
+        );
+    }
+    emit_payload(&Value::Object(payload), common.agent, common.json);
+    Ok(if ok { 0 } else { 1 })
+}
+
+pub fn emit_payload(payload: &Value, agent: bool, json_mode: bool) {
+    if agent {
+        let rendered = jsonu::compact_json_line(payload);
+        use std::io::Write;
+        std::io::stdout().write_all(&rendered).unwrap();
+        return;
+    }
+    if json_mode {
+        println!("{}", serde_json::to_string_pretty(payload).unwrap());
+        return;
+    }
+    // Plain rendering is not exercised by the v1 corpus surface for these
+    // commands; detailed JSON remains available.
+    println!("{}", serde_json::to_string_pretty(payload).unwrap());
+}
+
+pub fn error_next_action(code: &str, find_read: bool, continuation_read: bool) -> String {
+    if matches!(code, "hash_required" | "hash_mismatch" | "concurrent_modification") {
+        return "Re-read the target with read --agent, then retry with its new revision."
+            .to_string();
+    }
+    if find_read && matches!(code, "ambiguous_match" | "occurrence_out_of_range") {
+        return "Refine read --find or select a reported --occurrence N, then retry."
+            .to_string();
+    }
+    if find_read && code == "target_not_found" {
+        return "Check the exact case-sensitive literal and retry read --find with a broader anchor."
+            .to_string();
+    }
+    if matches!(
+        code,
+        "ambiguous_match"
+            | "occurrence_out_of_range"
+            | "span_mismatch"
+            | "span_out_of_range"
+            | "target_not_found"
+    ) {
+        return "Read a wider focused range with --agent, make the anchor unique, and retry."
+            .to_string();
+    }
+    if continuation_read && code == "read_budget_exceeded" {
+        return "Start a fresh ordinary read for the reported line with deliberately higher structured-output limits."
+            .to_string();
+    }
+    if find_read && code == "read_budget_exceeded" {
+        return "Re-run read --find with deliberately higher reported --max-bytes or --max-tokens so the complete matched line span fits."
+            .to_string();
+    }
+    if code == "read_budget_exceeded" {
+        return "Re-run the same ordinary read with deliberately higher --max-bytes or --max-tokens so the required compact response fits."
+            .to_string();
+    }
+    if matches!(
+        code,
+        "continuation_too_large"
+            | "invalid_continuation"
+            | "unsupported_continuation_version"
+            | "continuation_path_mismatch"
+            | "continuation_policy_mismatch"
+            | "continuation_scope_mismatch"
+            | "stale_continuation"
+    ) {
+        return "Start a fresh bounded read --agent for the target and continue from its new revision and token."
+            .to_string();
+    }
+    if matches!(
+        code,
+        "invalid_arguments" | "invalid_edit" | "invalid_spec" | "unsupported_edit"
+    ) {
+        return "Check the command or spec with uni-edit <command> --help, then retry."
+            .to_string();
+    }
+    if code == "config_not_found" {
+        return "Run uni-edit init --scan, review the proposal, then activate .uni-edit.toml."
+            .to_string();
+    }
+    if code == "invalid_config" {
+        return "Run uni-edit config check --json and correct the reported configuration issue."
+            .to_string();
+    }
+    if code == "path_outside_root" {
+        return "Use a path inside the configured repository root or select the intended config."
+            .to_string();
+    }
+    if matches!(code, "ambiguous_encoding" | "uncertain_encoding") {
+        return "Set an explicit encoding rule; for existing files review the prior read's encoding_evidence, then retry."
+            .to_string();
+    }
+    "Retry with --json and inspect the reported file profile or verification issue."
+        .to_string()
+}
+
+fn emit_cli_error(error: &UniEditError, argv: &[String]) {
+    let command = argv.first().map(String::as_str).unwrap_or("");
+    let has_flag = |name: &str| argv.iter().any(|argument| {
+        argument == name || argument.starts_with(&format!("{name}="))
+    });
+    let find_read = command == "read" && has_flag("--find");
+    let continuation_read = command == "read" && has_flag("--continue");
+    let mut payload = Map::new();
+    payload.insert("ok".to_string(), json!(false));
+    payload.insert("error".to_string(), json!(error.code));
+    payload.insert("message".to_string(), json!(error.message));
+    payload.insert(
+        "next_action".to_string(),
+        json!(error_next_action(&error.code, find_read, continuation_read)),
+    );
+    for (key, value) in &error.details {
+        if !payload.contains_key(key) {
+            payload.insert(key.clone(), value.clone());
+        }
+    }
+    use std::io::Write;
+    if argv.iter().any(|argument| argument == "--agent") {
+        let rendered = jsonu::compact_json_line(&Value::Object(payload));
+        std::io::stderr().write_all(&rendered).unwrap();
+    } else if argv.iter().any(|argument| argument == "--json") {
+        eprintln!(
+            "{}",
+            serde_json::to_string_pretty(&Value::Object(payload)).unwrap()
+        );
+    } else {
+        eprintln!("{}: {}", error.code, error.message);
+    }
+}

@@ -218,7 +218,11 @@ def main() -> int:
         default=str(Path(__file__).parent),
         help="corpus directory containing cases/",
     )
-    parser.add_argument("--only", help="run only case names containing this text")
+    parser.add_argument(
+        "--only",
+        action="append",
+        help="run only case names containing this text; repeatable (union)",
+    )
     arguments = parser.parse_args()
     cli = Path(arguments.cli).resolve()
     if not cli.exists() or shutil.which(str(cli)) is None:
@@ -227,7 +231,9 @@ def main() -> int:
     case_paths = sorted((Path(arguments.corpus) / "cases").glob("*.json"))
     if arguments.only:
         case_paths = [
-            path for path in case_paths if arguments.only in path.stem
+            path
+            for path in case_paths
+            if any(needle in path.stem for needle in arguments.only)
         ]
     if not case_paths:
         print("no corpus cases found", file=sys.stderr)
