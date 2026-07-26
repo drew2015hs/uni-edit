@@ -15,6 +15,8 @@ or a stable error code.
   write-policy migration.
 - `edit.json` freezes structured replace, insert, character-span, and
   byte-span semantics.
+- `semantic-diff.json` freezes decoded line splitting, Python-compatible matching,
+  unified rendering, and exact-prefix truncation.
 - `patch.json` freezes strict unified-diff parsing and zero-fuzz application.
 
 `tests/test_contract_vectors.py` proves the Python oracle still agrees with

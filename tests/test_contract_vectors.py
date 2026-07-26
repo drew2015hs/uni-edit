@@ -21,6 +21,7 @@ analyze_newlines = core.analyze_newlines
 apply_newline_write_policy = core.apply_newline_write_policy
 apply_structured_edit = core.apply_structured_edit
 decode_text = core.decode_text
+decoded_diff = core.decoded_diff
 detect_trailing_newline = core.detect_trailing_newline
 encode_text = core.encode_text
 normalize_newlines = core.normalize_newlines
@@ -126,6 +127,30 @@ class ContractVectorTests(unittest.TestCase):
                 self.assertEqual(result, case["result"])
                 self.assertEqual(matches, case["matches"])
                 self.assertEqual(active_old, case["active_old"])
+
+    def test_semantic_diff_vectors(self) -> None:
+        payload = load_vector("semantic-diff.json")
+        self.assertEqual(payload["kind"], "semantic_diff")
+        for case in payload["cases"]:
+            with self.subTest(case=case["name"]):
+                result = decoded_diff(
+                    case["before"],
+                    case["after"],
+                    from_label=case["from_label"],
+                    to_label=case["to_label"],
+                    max_lines=case["max_lines"],
+                )
+                expected = {
+                    key: case[key]
+                    for key in (
+                        "semantic_changed",
+                        "diff",
+                        "diff_line_count",
+                        "shown_diff_lines",
+                        "truncated",
+                    )
+                }
+                self.assertEqual(result, expected)
 
     def test_unified_patch_vectors(self) -> None:
         payload = load_vector("patch.json")

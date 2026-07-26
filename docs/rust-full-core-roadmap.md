@@ -173,6 +173,8 @@ Implement explain, verify, verify changed, diff, doctor, preview, remaining
 config behavior, and all corresponding help and presentations. Add Git process
 abstraction where needed. ADR-0041 fixes the native library boundary, exact-argv
 process contract, and byte-preserving Git model used throughout this stage.
+ADR-0042 fixes Python-compatible decoded diff matching, rendering, and
+truncation as an owned, language-neutral contract.
 
 Exit gate:
 

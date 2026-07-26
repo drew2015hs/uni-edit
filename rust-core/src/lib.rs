@@ -11,6 +11,7 @@ pub mod jsonu;
 pub mod process;
 pub mod profile;
 pub mod read;
+pub mod semantic_diff;
 pub mod verify;
 pub mod verify_changed;
 

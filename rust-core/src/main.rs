@@ -1,9 +1,10 @@
-// uni-edit parallel Rust core (ADR-0034 Stage C, v1: read-only surface).
+// uni-edit native core under the complete-product migration (ADR-0039).
 //
-// Behavior is defined by the frozen golden corpus (ADR-0036); the Python
-// implementation remains the reference and differential oracle.
+// Shared vectors and the executable corpus define observable behavior; Python
+// remains a maintainer-run differential oracle, never a Rust runtime fallback.
 
 mod diagnostic_cli;
+mod diff_cli;
 
 use serde_json::{Map, Value, json};
 use std::path::PathBuf;
@@ -44,6 +45,10 @@ fn dispatch(argv: &[String]) -> UeResult<u8> {
             help::print(help::EXPLAIN);
             Ok(0)
         }
+        "diff" if help::requested(&argv[1..]) => {
+            help::print(help::DIFF);
+            Ok(0)
+        }
         "verify" if help::requested(&argv[1..]) => {
             help::print(help::VERIFY);
             Ok(0)
@@ -63,6 +68,7 @@ fn dispatch(argv: &[String]) -> UeResult<u8> {
         "config" => run_config_check(&argv[1..]),
         "policy" => run_policy(&argv[1..]),
         "explain" => diagnostic_cli::run_explain(&argv[1..]),
+        "diff" => diff_cli::run_diff(&argv[1..]),
         "verify" => diagnostic_cli::run_verify(&argv[1..]),
         "--version" => {
             println!("uni-edit {}", env!("CARGO_PKG_VERSION"));

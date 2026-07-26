@@ -132,6 +132,22 @@ options:
   --agent          Emit compact one-line JSON for agent workflows
 "#;
 
+pub const DIFF: &str = r#"usage: uni-edit diff [-h] [--config CONFIG] [--max-diff-lines MAX_DIFF_LINES]
+                     [--json | --agent]
+                     file
+
+positional arguments:
+  file
+
+options:
+  -h, --help            show this help message and exit
+  --config CONFIG
+  --max-diff-lines MAX_DIFF_LINES
+                        Maximum unified-diff lines to emit (default: 120)
+  --json                Emit detailed JSON
+  --agent               Emit compact one-line JSON for agent workflows
+"#;
+
 pub const VERIFY: &str = r#"usage: uni-edit verify [-h] [--changed] [--all-files] [--config CONFIG]
                        [--json | --agent]
                        [file]
