@@ -3,60 +3,10 @@
 // Behavior is defined by the frozen golden corpus (ADR-0036); the Python
 // implementation remains the reference and differential oracle.
 
-mod config;
-mod help;
-mod jsonu;
-mod profile;
-mod read;
-
 use serde_json::{Map, Value, json};
 use std::path::PathBuf;
 use std::process::ExitCode;
-
-pub struct UniEditError {
-    pub code: String,
-    pub message: String,
-    pub details: Vec<(String, Value)>,
-}
-
-impl UniEditError {
-    pub fn new(code: &str, message: impl Into<String>) -> Self {
-        Self {
-            code: code.to_string(),
-            message: message.into(),
-            details: Vec::new(),
-        }
-    }
-
-    pub fn with_details(
-        code: &str,
-        message: impl Into<String>,
-        details: Vec<(String, Value)>,
-    ) -> Self {
-        Self {
-            code: code.to_string(),
-            message: message.into(),
-            details,
-        }
-    }
-}
-
-pub type UeResult<T> = Result<T, UniEditError>;
-
-#[derive(Default, Clone)]
-pub struct ReadArgs {
-    pub file: Option<String>,
-    pub config: Option<String>,
-    pub lines: Option<String>,
-    pub find: Option<String>,
-    pub continuation: Option<String>,
-    pub context: Option<i64>,
-    pub occurrence: Option<i64>,
-    pub max_bytes: Option<i64>,
-    pub max_tokens: Option<i64>,
-    pub agent: bool,
-    pub json: bool,
-}
+use uni_edit_rs::{ReadArgs, UeResult, UniEditError, config, help, jsonu, profile, read};
 
 fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();

@@ -1,0 +1,60 @@
+// Native uni-edit product library.
+//
+// The binary owns command-line parsing and rendering. Reusable product logic,
+// external-process boundaries, and mutation state machines live here.
+
+pub mod config;
+pub mod git;
+pub mod help;
+pub mod jsonu;
+pub mod process;
+pub mod profile;
+pub mod read;
+
+use serde_json::Value;
+
+#[derive(Debug)]
+pub struct UniEditError {
+    pub code: String,
+    pub message: String,
+    pub details: Vec<(String, Value)>,
+}
+
+impl UniEditError {
+    pub fn new(code: &str, message: impl Into<String>) -> Self {
+        Self {
+            code: code.to_string(),
+            message: message.into(),
+            details: Vec::new(),
+        }
+    }
+
+    pub fn with_details(
+        code: &str,
+        message: impl Into<String>,
+        details: Vec<(String, Value)>,
+    ) -> Self {
+        Self {
+            code: code.to_string(),
+            message: message.into(),
+            details,
+        }
+    }
+}
+
+pub type UeResult<T> = Result<T, UniEditError>;
+
+#[derive(Default, Clone)]
+pub struct ReadArgs {
+    pub file: Option<String>,
+    pub config: Option<String>,
+    pub lines: Option<String>,
+    pub find: Option<String>,
+    pub continuation: Option<String>,
+    pub context: Option<i64>,
+    pub occurrence: Option<i64>,
+    pub max_bytes: Option<i64>,
+    pub max_tokens: Option<i64>,
+    pub agent: bool,
+    pub json: bool,
+}

@@ -171,7 +171,8 @@ The Python oracle, runner self-tests, Ruff, and strict Mypy gates are green.
 
 Implement explain, verify, verify changed, diff, doctor, preview, remaining
 config behavior, and all corresponding help and presentations. Add Git process
-abstraction where needed.
+abstraction where needed. ADR-0041 fixes the native library boundary, exact-argv
+process contract, and byte-preserving Git model used throughout this stage.
 
 Exit gate:
 
