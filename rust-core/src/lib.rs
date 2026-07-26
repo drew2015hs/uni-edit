@@ -20,6 +20,7 @@ pub mod publication;
 pub mod read;
 pub mod semantic_diff;
 pub mod structured_edit;
+pub mod unified_diff;
 pub mod verify;
 pub mod verify_changed;
 

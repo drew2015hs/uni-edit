@@ -287,6 +287,13 @@ Exit gate:
 
 Commit boundary: parser/vector port and CLI integration are separate commits.
 
+Checkpoint (2026-07-27): ADR-0048 and the native pure parser/application
+engine are complete. The permanent patch vectors and boundary tests cover
+hunk-only and labeled input, safe Git preludes, exact multi-hunk coordinates,
+mixed target newlines, empty-file insertion, full deletion, EOF transitions,
+overlap, multi-file metadata, malformed headers, and bounded adversarial
+numbers. CLI candidate and publication integration remains.
+
 ## Stage S4.5 / A53: structured apply and batch recovery
 
 Implement strict legacy/v1 schemas, every edit type, version 2 batch planning,
