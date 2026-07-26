@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use base64::Engine;
 use serde_json::Value;
-use uni_edit_rs::{profile, semantic_diff, verify};
+use uni_edit_rs::{profile, semantic_diff, structured_edit, verify};
 
 fn vector(name: &str) -> Value {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -80,5 +80,51 @@ fn semantic_diff_vectors_match_the_language_independent_contract() {
                 case["name"].as_str().unwrap()
             );
         }
+    }
+}
+
+#[test]
+fn structured_edit_vectors_match_the_language_independent_contract() {
+    let document = vector("edit.json");
+    assert_eq!(document["version"], 1);
+    assert_eq!(document["kind"], "structured_edit");
+
+    for (case_index, case) in document["cases"].as_array().unwrap().iter().enumerate() {
+        let name = case["name"].as_str().unwrap();
+        let edit = case["edit"].as_object().unwrap();
+        let result = structured_edit::apply_structured_edit(
+            case["text"].as_str().unwrap(),
+            edit,
+            case_index + 1,
+            case["target_newline"].as_str().unwrap(),
+            case["encoding"].as_str().unwrap(),
+            case["bom"].as_str().unwrap(),
+        );
+
+        if let Some(expected_error) = case.get("error").and_then(Value::as_str) {
+            let error = result.expect_err("error vector unexpectedly succeeded");
+            assert_eq!(
+                error.code, expected_error,
+                "vector {name} returned wrong error"
+            );
+            continue;
+        }
+
+        let outcome = result.expect("success vector unexpectedly failed");
+        assert_eq!(
+            outcome.text,
+            case["result"].as_str().unwrap(),
+            "vector {name} result"
+        );
+        assert_eq!(
+            outcome.match_count,
+            case["matches"].as_u64().unwrap() as usize,
+            "vector {name} match count"
+        );
+        assert_eq!(
+            outcome.active_old,
+            case["active_old"].as_str().unwrap(),
+            "vector {name} active guard"
+        );
     }
 }
