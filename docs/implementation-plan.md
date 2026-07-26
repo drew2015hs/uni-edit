@@ -166,19 +166,19 @@ S3.2/A30 继续等待真实消费者编码需求，不构成阶段阻塞：
 - [x] S4.0 contract-first write corpus and harness (A48)
   - Backward-compatible complete-state, raw-stdin, mode/link/metadata, artifact,
     write-presentation, portable-vector, and harness self-test coverage.
-- [ ] S4.1 complete non-mutating Rust surfaces (A49)
+- [x] S4.1 complete non-mutating Rust surfaces (A49)
   - Explain, verify, changed-file verification, diff, doctor, preview, Git,
     help, plain, JSON, agent, and structured-error parity.
-- [ ] S4.2 safe existing-file writer and replace (A50)
+- [x] S4.2 safe existing-file writer and replace (A50)
   - Pure candidate construction, metadata-aware staging, snapshot barrier,
     atomic replacement, reload/verify, fault injection, and replace parity.
-- [ ] S4.3 exclusive create and proposal init (A51)
+- [x] S4.3 exclusive create and proposal init (A51)
   - O_EXCL absence proof, conditional cleanup/recovery, bounded scanning, and
     deterministic non-overwriting proposal creation.
-- [ ] S4.4 strict unified patch (A52)
+- [x] S4.4 strict unified patch (A52)
   - Owned zero-fuzz parser, portable vectors, exact newline/EOF semantics,
     target authority, dry-run, and all output/source forms.
-- [ ] S4.5 structured apply and batch recovery (A53)
+- [x] S4.5 structured apply and batch recovery (A53)
   - Strict v1/v2 schemas, all edit types, all-preflight staging/barrier,
     ordered commit, reverse conditional rollback, and partial recovery.
 - [ ] S4.6 complete parity and release certification (A54)

@@ -17,6 +17,13 @@ RUST_BINARY = RUST_CORE_DIR / "target" / "release" / (
 
 # Permanent corpus gate for every native surface whose state machine has landed.
 RUST_NATIVE_CASES = [
+    "apply-presentations",
+    "apply-stale-hash-rejected",
+    "apply-unknown-schema-rejected",
+    "apply-v1-replace-and-insert",
+    "apply-v2-batch-two-files",
+    "apply-v2-late-stale-preflight-is-atomic",
+    "apply-v2-mixed-encodings",
     "cli-help-read-only",
     "create-crlf-newline-flag",
     "create-dangling-symlink-rejected",

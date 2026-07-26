@@ -324,6 +324,15 @@ Exit gate:
 Commit boundary: edit/schema engine, batch planner, and commit/rollback state
 machine are separate commits.
 
+Outcome (2026-07-27): complete. ADR-0044 owns strict legacy/v1/v2 schemas,
+the complete sequential edit engine, immutable candidates, and all-target
+preflight. ADR-0049 reuses the native publication boundary to stage every
+candidate and rollback image, run target/configuration barriers, commit in spec
+order, and conditionally restore only proven batch-owned versions. Deterministic
+fault tests cover staging, barrier, commit, verification, rollback refusal, and
+cleanup residue; all 7 apply corpus cases now belong to the permanent Rust gate,
+bringing the native differential suite to 76 cases.
+
 ## Stage S4.6 / A54: complete parity and release certification
 
 Close all residual CLI and cross-platform gaps.
