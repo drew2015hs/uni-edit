@@ -49,7 +49,7 @@ struct FailingIo {
 impl FailingIo {
     fn new(fault: Fault) -> Self {
         Self {
-            inner: RealCreationIo,
+            inner: RealCreationIo::default(),
             fault,
             writes: 0,
         }

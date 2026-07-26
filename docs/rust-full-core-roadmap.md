@@ -257,11 +257,13 @@ Exit gate:
 
 Commit boundary: exclusive creation primitive and create command precede init.
 
-Checkpoint (2026-07-27): the ADR-0046 ownership-proving creation state
-machine and native create command are complete. All 11 create corpus cases now
-belong to the permanent Rust gate, including collisions, invalid stdin,
-configured GBK/CRLF, UTF-8 BOM, mixed-newline preservation, and all output
-presentations. Proposal init remains the second half of this stage.
+Outcome (2026-07-27): complete. ADR-0046 provides one ownership-proving
+exclusive creation state machine for user content and generated proposals.
+ADR-0047 makes onboarding traversal deterministic, bounded, symlink-safe, and
+proposal-only. All 11 create cases and both init cases belong to the permanent
+Rust corpus gate, covering collisions, invalid stdin, configured GBK/CRLF,
+UTF-8 BOM, mixed-newline preservation, conservative exact rules, and all
+presentations.
 
 ## Stage S4.4 / A52: strict unified patch
 

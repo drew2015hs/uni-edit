@@ -33,7 +33,21 @@ pub trait CreationIo {
     ) -> UeResult<bool>;
 }
 
-pub struct RealCreationIo;
+pub struct RealCreationIo {
+    mode: u32,
+}
+
+impl Default for RealCreationIo {
+    fn default() -> Self {
+        Self { mode: 0o666 }
+    }
+}
+
+impl RealCreationIo {
+    pub fn with_mode(mode: u32) -> Self {
+        Self { mode }
+    }
+}
 
 impl CreationIo for RealCreationIo {
     type Handle = File;
@@ -44,7 +58,7 @@ impl CreationIo for RealCreationIo {
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o666);
+            options.mode(self.mode);
         }
         options.open(path).map_err(|error| open_error(path, error))
     }
@@ -99,7 +113,19 @@ pub fn create_exclusive_verified<T, F>(path: &Path, data: &[u8], validate: F) ->
 where
     F: FnOnce(&FileSnapshot) -> UeResult<T>,
 {
-    create_exclusive_verified_with(path, data, &mut RealCreationIo, validate)
+    create_exclusive_verified_with(path, data, &mut RealCreationIo::default(), validate)
+}
+
+pub fn create_exclusive_verified_mode<T, F>(
+    path: &Path,
+    data: &[u8],
+    mode: u32,
+    validate: F,
+) -> UeResult<T>
+where
+    F: FnOnce(&FileSnapshot) -> UeResult<T>,
+{
+    create_exclusive_verified_with(path, data, &mut RealCreationIo::with_mode(mode), validate)
 }
 
 pub fn create_exclusive_verified_with<I, T, F>(

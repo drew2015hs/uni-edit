@@ -244,6 +244,23 @@ options:
   --agent               Emit compact one-line JSON for agent workflows
 "#;
 
+pub const INIT: &str = r#"usage: uni-edit init [-h] [--scan] [--output OUTPUT] [--max-files MAX_FILES]
+                     [--max-bytes MAX_BYTES] [--json | --agent]
+                     [path]
+
+positional arguments:
+  path
+
+options:
+  -h, --help            show this help message and exit
+  --scan
+  --output OUTPUT
+  --max-files MAX_FILES
+  --max-bytes MAX_BYTES
+  --json                Emit detailed JSON
+  --agent               Emit compact one-line JSON for agent workflows
+"#;
+
 pub const REPLACE: &str = r#"usage: uni-edit replace [-h] [--old OLD] [--old-file OLD_FILE] [--new NEW]
                         [--new-file NEW_FILE] [--occurrence OCCURRENCE]
                         [--expect-hash EXPECT_HASH] [--no-require-hash]

@@ -8,6 +8,7 @@ mod create_cli;
 mod diagnostic_cli;
 mod diff_cli;
 mod doctor_cli;
+mod init_cli;
 mod replace_cli;
 
 use serde_json::{Map, Value, json};
@@ -39,6 +40,10 @@ fn dispatch(argv: &[String]) -> UeResult<u8> {
         }
         "create" if help::requested(&argv[1..]) => {
             help::print(help::CREATE);
+            Ok(0)
+        }
+        "init" if help::requested(&argv[1..]) => {
+            help::print(help::INIT);
             Ok(0)
         }
         "replace" if help::requested(&argv[1..]) => {
@@ -89,6 +94,7 @@ fn dispatch(argv: &[String]) -> UeResult<u8> {
         }
         "read" => read::run_read(parse_read_args(&argv[1..])?),
         "create" => create_cli::run_create(&argv[1..]),
+        "init" => init_cli::run_init(&argv[1..]),
         "replace" => replace_cli::run_replace(&argv[1..]),
         "apply" => apply_cli::run_apply(&argv[1..], false),
         "preview" => apply_cli::run_apply(&argv[1..], true),
@@ -631,6 +637,9 @@ pub fn error_next_action(code: &str, find_read: bool, continuation_read: bool) -
     if code == "create_recovery_required" {
         return "Inspect the retained target before deciding whether to keep, move, or remove it."
             .to_string();
+    }
+    if code == "proposal_exists" {
+        return "Review the existing proposal or choose a different --output path.".to_string();
     }
     if matches!(code, "ambiguous_encoding" | "uncertain_encoding") {
         return "Set an explicit encoding rule; for existing files review the prior read's encoding_evidence, then retry."

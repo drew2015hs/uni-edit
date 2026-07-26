@@ -32,6 +32,8 @@ RUST_NATIVE_CASES = [
     "config-check-invalid",
     "config-check-valid",
     "config-presentations",
+    "init-existing-proposal-is-not-overwritten",
+    "init-scan-proposes-rules",
     "inspect-ascii",
     "inspect-gbk-auto-detect",
     "inspect-gbk-crlf",
