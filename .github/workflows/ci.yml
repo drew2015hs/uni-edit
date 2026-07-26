@@ -21,7 +21,7 @@ jobs:
       - name: Ruff
         run: python -m ruff check .
       - name: Mypy
-        run: python -m mypy src
+        run: python -m mypy src scripts/package_native.py scripts/native_archive_smoke.py scripts/native_manifest.py
       - name: Documentation consistency
         run: python scripts/docs_checks.py
       - name: Unit tests
@@ -49,15 +49,24 @@ jobs:
         run: python scripts/package_smoke.py
 
   rust-core:
-    name: Rust core (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    name: Rust core (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
-        os:
-          - ubuntu-latest
-          - macos-latest
-          - windows-latest
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            binary: rust-core/target/release/uni-edit-rs
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            binary: rust-core/target/release/uni-edit-rs
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+            binary: rust-core/target/release/uni-edit-rs
+          - runner: windows-2025
+            target: x86_64-pc-windows-msvc
+            binary: rust-core/target/release/uni-edit-rs.exe
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -77,11 +86,45 @@ jobs:
       - name: Release manifest consistency
         run: python scripts/release_checks.py
       - name: Installed native certification
-        run: python scripts/native_smoke.py --binary rust-core/target/release/uni-edit-rs --performance
+        run: python scripts/native_smoke.py --binary "${{ matrix.binary }}" --performance
       - name: Python/Rust differential corpus
         env:
           UNI_EDIT_REQUIRE_RUST: "1"
         run: python -m unittest tests.test_corpus.RustCorpusTests.test_rust_core_matches_native_corpus -v
+      - name: Build deterministic native archive
+        run: python scripts/package_native.py --binary "${{ matrix.binary }}" --target "${{ matrix.target }}" --output-dir dist/native
+      - name: Certify installed native archive without Python on PATH
+        run: python scripts/native_archive_smoke.py --dist dist/native --target "${{ matrix.target }}" --performance
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ matrix.target }}
+          path: dist/native/*
+          if-no-files-found: error
+
+  native-release:
+    name: Native release assembly
+    runs-on: ubuntu-24.04
+    needs:
+      - rust-core
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: native-*
+          path: dist/native
+          merge-multiple: true
+      - name: Generate central native checksum manifest
+        run: python scripts/native_manifest.py --dist dist/native --write
+      - name: Revalidate complete native release set
+        run: python scripts/native_manifest.py --dist dist/native
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-release-distributions
+          path: dist/native/*
+          if-no-files-found: error
 
   build:
     runs-on: ubuntu-latest
@@ -128,23 +171,33 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs:
       - quality
       - package-smoke
       - rust-core
+      - native-release
       - build
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - uses: actions/download-artifact@v4
         with:
           name: release-distributions
-          path: dist
-      - name: Validate release tag and artifacts
-        run: python scripts/release_checks.py --tag "${GITHUB_REF_NAME}" --dist dist
+          path: dist/python
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-release-distributions
+          path: dist/native
+      - name: Validate release tag and Python reference artifacts
+        run: python scripts/release_checks.py --tag "${GITHUB_REF_NAME}" --dist dist/python
+      - name: Validate complete native release artifacts
+        run: python scripts/native_manifest.py --dist dist/native
       - name: Create repository release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${GITHUB_REF_NAME}" dist/* --verify-tag --generate-notes
+        run: gh release create "${GITHUB_REF_NAME}" dist/python/* dist/native/* --verify-tag --generate-notes

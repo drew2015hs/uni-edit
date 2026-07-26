@@ -326,15 +326,43 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Install and certify one shipped uni-edit native archive"
     )
-    parser.add_argument("--archive", type=Path, required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--archive", type=Path)
+    source.add_argument(
+        "--dist",
+        type=Path,
+        help="directory containing the target archive and its checksum sidecar",
+    )
+    parser.add_argument("--target", choices=sorted(package_native.SUPPORTED_TARGETS))
     parser.add_argument("--performance", action="store_true")
     return parser
+
+
+def requested_archive(
+    *,
+    archive: Path | None,
+    dist: Path | None,
+    target: str | None,
+) -> Path:
+    if archive is not None:
+        if target is not None:
+            raise ArchiveSmokeError("--target is only valid with --dist")
+        return archive.resolve()
+    if dist is None or target is None:
+        raise ArchiveSmokeError("--dist requires --target")
+    version = package_native.repository_version()
+    return (dist / package_native.archive_filename(version, target)).resolve()
 
 
 def main() -> int:
     args = build_parser().parse_args()
     try:
-        evidence = certify_archive(args.archive.resolve(), performance=args.performance)
+        archive = requested_archive(
+            archive=args.archive,
+            dist=args.dist,
+            target=args.target,
+        )
+        evidence = certify_archive(archive, performance=args.performance)
     except (
         ArchiveSmokeError,
         native_smoke.CertificationError,
