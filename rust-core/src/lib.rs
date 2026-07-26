@@ -3,6 +3,7 @@
 // The binary owns command-line parsing and rendering. Reusable product logic,
 // external-process boundaries, and mutation state machines live here.
 
+pub mod apply_spec;
 pub mod candidate;
 pub mod config;
 pub mod doctor;
