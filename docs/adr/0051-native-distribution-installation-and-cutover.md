@@ -1,0 +1,241 @@
+# ADR-0051: Ship versioned native distributions and cut over without fallback
+
+## Status
+
+Accepted (2026-07-27)
+
+## Context
+
+S4.6 certifies that the Rust executable implements every public command and
+passes the complete language-independent corpus. The installed product is not
+native yet: the repository launcher and Python wheel still publish `uni-edit`,
+there are no target archives or checksums, and the Claude guard hooks execute a
+large Python decision engine. Copying only the Rust executable would therefore
+make ordinary commands Python-free while silently breaking the strongest
+adapter on machines without Python.
+
+Distribution is also a byte-safety concern. Users need one unambiguous runtime,
+shared adapter assets must remain discoverable after relocation, upgrades must
+not destroy the last known-good version, and a failed or partial installer must
+not leave `uni-edit` pointing at a mixture of versions. Release automation must
+prove these properties from the artifacts that users download, not from a
+source-tree binary.
+
+## Decision
+
+### Support only targets with native end-to-end certification
+
+The first stable native release supports these Rust targets:
+
+| Product target | Archive | Required native host evidence |
+|---|---|---|
+| `x86_64-unknown-linux-gnu` | `.tar.gz` | Linux x64 |
+| `aarch64-apple-darwin` | `.tar.gz` | macOS arm64 |
+| `x86_64-apple-darwin` | `.tar.gz` | macOS Intel |
+| `x86_64-pc-windows-msvc` | `.zip` | Windows x64 |
+
+Every listed target is built, installed, exercised, and packaged on a matching
+native host. Cross-compilation alone is not release evidence. Linux arm64 and
+Windows arm64 remain unsupported until stable native runners and the same
+corpus, installer, hook, and recovery gates are available. CI runner labels may
+change without amending this ADR; the target triples and native-evidence rule
+are the product contract.
+
+Artifacts are named
+`uni-edit-<version>-<target>.<format>`. A release also contains one
+`SHA256SUMS` file covering exactly the four native archives. The checksum
+manifest is generated from downloaded matrix artifacts and then independently
+validated before a release is created. Checksums detect corruption and release
+assembly mistakes; cryptographic signing and platform notarization are separate
+future supply-chain decisions and are not implied here.
+
+### Use one relocatable, deterministic prefix layout
+
+Each archive has one top-level directory and contains:
+
+```text
+uni-edit-<version>-<target>/
+  VERSION
+  TARGET
+  LICENSE
+  README.md
+  install.sh
+  install.ps1
+  bin/uni-edit[.exe]
+  share/uni-edit/
+    AGENTS.md
+    CLAUDE.md
+    GEMINI.md
+    package.json
+    skills/...
+    hooks/...
+    .claude-plugin/...
+    .cursor-plugin/...
+    .opencode/plugins/...
+    .codex/INSTALL.md
+```
+
+Archive paths, order, timestamps, owners, modes, and gzip/ZIP metadata are
+normalized from `SOURCE_DATE_EPOCH`. The packager verifies the binary version
+before including it and rejects an unknown target, missing required asset,
+unexpected executable name, or mismatched version. No native binary is checked
+into Git.
+
+The `bin`/`share` relationship preserves ADR-0043 doctor discovery both before
+and after installation. Packaging includes only runtime adapter assets; caches,
+development settings, dependency trees, tests, and Python sources are excluded.
+
+### Install versioned payloads and switch the stable entry atomically
+
+The archive-local POSIX shell and PowerShell installers require no Python and
+accept an explicit prefix. Defaults are `$HOME/.local` on POSIX and
+`$LOCALAPPDATA\\Programs\\uni-edit` on Windows. They never download code, edit a
+shell profile, or delete an older installed version.
+
+An installation stores the immutable payload below
+`<prefix>/lib/uni-edit/<version>-<target>/`. On POSIX, temporary symlinks are
+renamed into `<prefix>/bin/uni-edit` and `<prefix>/share/uni-edit`; on Windows,
+where unprivileged symlinks are not dependable, temporary copies are renamed
+into `<prefix>\\bin\\uni-edit.exe` and `<prefix>\\share\\uni-edit`. The stable
+binary and share bundle always come from the same versioned payload. Existing
+unrelated paths are rejected rather than overwritten.
+
+Reinstalling the same payload is idempotent. Installing a newer payload keeps
+the previous payload. `--rollback <version-target>` on POSIX and
+`-Rollback <version-target>` on Windows switch only to a complete locally
+installed payload and need no network. Rollback is explicit; no command-level
+or error-triggered fallback is allowed. Installers also provide a list operation
+so operators can select an exact rollback identifier.
+
+### Move the Claude hook decision boundary into Rust
+
+The three enforcing Claude hooks keep their existing JSON stdin/stdout protocol
+and shell entry filenames. Their decision engine moves into a hidden native
+`__hook` executable entry that is intentionally absent from public root help.
+The native module owns:
+
+- fail-closed hook JSON parsing and response envelopes;
+- quote-, heredoc-, substitution-, redirect-, and compound-command-aware shell
+  classification;
+- managed-path policy resolution, including absent and corrupt paths;
+- direct file and changed-set verification;
+- per-session warning deduplication.
+
+Shell wrappers only resolve the native executable and pass stdin through. They
+never invoke Python, import the reference package, auto-build Rust, or dispatch
+through a public command fallback. The prior Python hook implementation remains
+test evidence only until the native test vectors cover its safety cases; it is
+not packaged as runtime code.
+
+Archive smoke tests install into a fresh prefix with a PATH that contains no
+usable Python, exercise the CLI, run all adapter doctor probes, and execute the
+guard hooks against the installed native binary. A hook that cannot resolve the
+native executable fails visibly.
+
+### Give the reference implementation an explicit non-default name
+
+After artifact and adapter gates pass:
+
+- installed artifacts publish only `uni-edit`, the Rust executable;
+- the source checkout's `./uni-edit` becomes a fail-closed development shim that
+  executes an explicitly selected, release, or debug Rust binary and otherwise
+  explains how to build it;
+- `./uni-edit-reference` and the Python console script
+  `uni-edit-reference` invoke the maintainer oracle;
+- the Python wheel no longer installs a `uni-edit` console script;
+- differential tests name the reference executable directly.
+
+The development shim never invokes Cargo automatically and never searches for a
+Python fallback. The installed executable contains no reference-dispatch path.
+The Python package and source remain available for at least the observation
+period required by ADR-0039, but product documentation describes them only as
+maintainer diagnostics.
+
+### Make cutover the final auditable commit
+
+S4.7 lands in bounded commits:
+
+1. accept this distribution and runtime-boundary decision;
+2. implement and certify the native hook engine without changing the default
+   launcher;
+3. add deterministic archives, Python-free installers, rollback, and artifact
+   smoke;
+4. add the four-target native release matrix and checksum assembly gate;
+5. switch hooks, repository launcher, Python console name, and user guidance in
+   one cutover commit;
+6. close A55 only after complete local regression and the release workflow
+   statically proves every target is required.
+
+Before step 5, Python remains the supported default. After step 5, Rust is the
+only supported default. There is no interval in which two executables silently
+compete for the `uni-edit` name inside newly produced artifacts.
+
+## Consequences
+
+- A fresh user can install the complete CLI and enforcing adapters without a
+  Python runtime.
+- Four native artifacts cost more CI time, but every advertised architecture has
+  real installation evidence instead of compile-only confidence.
+- Versioned payloads use additional disk space in exchange for offline,
+  deterministic rollback.
+- Windows uses atomic file replacement instead of symlink switching; tests must
+  prove the stable binary and share tree are refreshed as one installer action
+  and that any failure is explicit.
+- Python remains valuable as an independent oracle without occupying the public
+  command name.
+- Hidden hook transport is an adapter ABI, not a general user surface; changes
+  require hook integration tests even though root help does not advertise it.
+
+## Acceptance criteria
+
+- The four target archives have deterministic validated contents and exact
+  entries in `SHA256SUMS`.
+- Each matching native host installs its archive and runs version, help,
+  managed read/write, doctor, and hook smoke with no usable Python on child PATH.
+- Install, same-version reinstall, upgrade, list, and explicit rollback preserve
+  a complete binary/share pairing; malformed or colliding destinations fail.
+- Claude pre-tool and post-tool safety cases pass against the Rust decision
+  engine, including mixed commands, heredocs, redirects, substitutions, absent
+  paths, corrupt files, unmanaged rules, and warning deduplication.
+- The Python distribution publishes `uni-edit-reference` and does not publish
+  `uni-edit`.
+- Root `./uni-edit`, installed `uni-edit`, hooks, and adapter smoke contain no
+  Python fallback or runtime dispatch.
+- Full Rust/Python corpus, unit/integration, fmt, clippy, Ruff, Mypy,
+  documentation, release, archive, and YAML checks pass before A55 closes.
+
+## Alternatives considered
+
+### Ship one universal source installer that builds with Cargo
+
+Rejected. It would require a Rust toolchain and network at install time, would
+not prove the bytes users execute, and would make rollback depend on rebuilding.
+
+### Keep Python hooks while making only CLI commands native
+
+Rejected. It would make the product's strongest enforcement disappear on the
+same Python-free systems the native distribution is intended to support.
+
+### Let Rust fall back to the Python console script for field compatibility
+
+Rejected. It would retain the deployment dependency, obscure the failing
+implementation, and invalidate native-only release evidence.
+
+### Overwrite one unversioned prefix on every upgrade
+
+Rejected. A packaging mistake or interrupted copy would destroy the immediate
+rollback source and could pair one binary with another version's adapter assets.
+
+### Advertise every Tier-1 Rust architecture immediately
+
+Rejected. A Rust target being compilable is weaker than this product's native
+corpus, filesystem, installer, and hook evidence. Additional targets enter only
+when they can pass the same gate.
+
+## Related decisions
+
+- ADR-0022 (reproducible versioned release pipeline)
+- ADR-0039 (complete Rust core and native default)
+- ADR-0043 (native doctor and install layout evidence)
+- ADR-0050 (native release certification gate)
+- `docs/rust-full-core-roadmap.md`
