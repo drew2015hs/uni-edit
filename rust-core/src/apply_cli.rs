@@ -1,0 +1,373 @@
+// CLI parsing and presentation for preview and apply --dry-run.
+
+use serde_json::{Map, Value, json};
+use std::io::Read;
+use std::path::PathBuf;
+use uni_edit_rs::apply_spec::{self, PreparedApply};
+use uni_edit_rs::{UeResult, UniEditError, semantic_diff};
+
+#[derive(Debug)]
+struct ApplyArgs {
+    spec: Option<String>,
+    config: Option<String>,
+    require_hash: bool,
+    dry_run: bool,
+    max_diff_lines: i64,
+    agent: bool,
+    json: bool,
+}
+
+impl Default for ApplyArgs {
+    fn default() -> Self {
+        Self {
+            spec: None,
+            config: None,
+            require_hash: true,
+            dry_run: false,
+            max_diff_lines: semantic_diff::DEFAULT_MAX_DIFF_LINES,
+            agent: false,
+            json: false,
+        }
+    }
+}
+
+pub fn run_apply(rest: &[String], preview_command: bool) -> UeResult<u8> {
+    let args = parse_args(rest, !preview_command)?;
+    if !preview_command && !args.dry_run {
+        return Err(UniEditError::new(
+            "invalid_arguments",
+            "native apply publication is not available yet; use --dry-run",
+        ));
+    }
+    if args.max_diff_lines < 1 {
+        return Err(UniEditError::new(
+            "invalid_arguments",
+            "--max-diff-lines must be positive",
+        ));
+    }
+    let spec = args.spec.as_deref().ok_or_else(|| {
+        UniEditError::new(
+            "invalid_arguments",
+            "the following arguments are required: spec",
+        )
+    })?;
+    let config_path = args.config.as_deref().map(PathBuf::from);
+    let prepared = if spec == "-" {
+        let text = read_stdin_spec()?;
+        apply_spec::prepare_spec_text(&text, config_path.as_ref(), args.require_hash, None)?
+    } else {
+        apply_spec::prepare_spec_file(
+            &PathBuf::from(spec),
+            config_path.as_ref(),
+            args.require_hash,
+        )?
+    };
+    let payload = match prepared {
+        PreparedApply::Single(candidate) => candidate.preview_payload(args.max_diff_lines)?,
+        PreparedApply::Batch(batch) => batch.preview_payload(args.max_diff_lines)?,
+    };
+    let batch = payload.get("batch").and_then(Value::as_bool) == Some(true);
+    if args.agent {
+        let projected = if batch {
+            agent_batch_preview(&payload)
+        } else {
+            agent_preview(&payload)
+        };
+        crate::emit_payload(&Value::Object(projected), true, false);
+    } else if args.json {
+        crate::emit_payload(&Value::Object(payload), false, true);
+    } else if batch {
+        println!("{}", render_batch_preview(&payload));
+    } else {
+        println!("{}", render_preview(&payload));
+    }
+    Ok(0)
+}
+
+fn parse_args(rest: &[String], allow_dry_run: bool) -> UeResult<ApplyArgs> {
+    let mut args = ApplyArgs::default();
+    let mut index = 0usize;
+    while index < rest.len() {
+        let raw = &rest[index];
+        let (flag, attached) = split_flag(raw);
+        match flag {
+            "--agent" if attached.is_none() => args.agent = true,
+            "--json" if attached.is_none() => args.json = true,
+            "--no-require-hash" if attached.is_none() => args.require_hash = false,
+            "--dry-run" if allow_dry_run && attached.is_none() => args.dry_run = true,
+            "--config" => args.config = Some(flag_value(rest, &mut index, attached)?),
+            "--max-diff-lines" => {
+                let value = flag_value(rest, &mut index, attached)?;
+                args.max_diff_lines = value.parse::<i64>().map_err(|_| {
+                    UniEditError::new(
+                        "invalid_arguments",
+                        format!("argument --max-diff-lines: invalid int value: '{value}'"),
+                    )
+                })?;
+            }
+            _ if raw.starts_with('-') && raw != "-" => {
+                return Err(UniEditError::new(
+                    "invalid_arguments",
+                    format!("unrecognized arguments: {raw}"),
+                ));
+            }
+            _ => {
+                if args.spec.is_some() {
+                    return Err(UniEditError::new(
+                        "invalid_arguments",
+                        format!("unrecognized arguments: {raw}"),
+                    ));
+                }
+                args.spec = Some(raw.clone());
+            }
+        }
+        index += 1;
+    }
+    if args.agent && args.json {
+        return Err(UniEditError::new(
+            "invalid_arguments",
+            "argument --agent: not allowed with argument --json",
+        ));
+    }
+    Ok(args)
+}
+
+fn split_flag(raw: &str) -> (&str, Option<&str>) {
+    if let Some(position) = raw.find('=')
+        && raw.starts_with("--")
+    {
+        return (&raw[..position], Some(&raw[position + 1..]));
+    }
+    (raw, None)
+}
+
+fn flag_value(rest: &[String], index: &mut usize, attached: Option<&str>) -> UeResult<String> {
+    if let Some(value) = attached {
+        return Ok(value.to_string());
+    }
+    *index += 1;
+    rest.get(*index).cloned().ok_or_else(|| {
+        UniEditError::new(
+            "invalid_arguments",
+            format!("argument {}: expected one argument", rest[*index - 1]),
+        )
+    })
+}
+
+fn read_stdin_spec() -> UeResult<String> {
+    let mut raw = Vec::new();
+    std::io::stdin().read_to_end(&mut raw).map_err(|error| {
+        UniEditError::new(
+            "invalid_spec",
+            format!("cannot read apply spec from stdin: {error}"),
+        )
+    })?;
+    String::from_utf8(raw).map_err(|error| {
+        UniEditError::new(
+            "invalid_spec",
+            format!("cannot read UTF-8 apply spec from stdin: {error}"),
+        )
+    })
+}
+
+fn agent_preview(payload: &Map<String, Value>) -> Map<String, Value> {
+    let mut result = Map::new();
+    copy_field(&mut result, payload, "ok", "ok");
+    result.insert("preview".to_string(), json!(true));
+    copy_field(&mut result, payload, "changed", "changed");
+    copy_field(&mut result, payload, "before_sha256", "revision");
+    copy_field(&mut result, payload, "after_sha256", "candidate_revision");
+    copy_field(&mut result, payload, "match_count", "matches");
+    copy_field(&mut result, payload, "semantic_changed", "semantic_changed");
+    copy_field(&mut result, payload, "profile_changes", "profile_changes");
+    copy_field(&mut result, payload, "diff", "diff");
+    copy_field(&mut result, payload, "diff_line_count", "diff_lines");
+    copy_field(&mut result, payload, "truncated", "truncated");
+    result
+}
+
+fn agent_batch_preview(payload: &Map<String, Value>) -> Map<String, Value> {
+    let files = payload
+        .get("files")
+        .and_then(Value::as_array)
+        .map(|files| {
+            files
+                .iter()
+                .filter_map(Value::as_object)
+                .map(|item| {
+                    let mut compact = Map::new();
+                    compact.insert(
+                        "path".to_string(),
+                        item.get("relative_path")
+                            .or_else(|| item.get("path"))
+                            .cloned()
+                            .unwrap_or(Value::Null),
+                    );
+                    copy_field(&mut compact, item, "status", "status");
+                    copy_field(&mut compact, item, "changed", "changed");
+                    copy_field(&mut compact, item, "after_sha256", "revision");
+                    copy_field(&mut compact, item, "candidate_sha256", "candidate_revision");
+                    copy_field(&mut compact, item, "match_count", "matches");
+                    copy_field(&mut compact, item, "diff", "diff");
+                    copy_field(&mut compact, item, "diff_line_count", "diff_lines");
+                    copy_field(&mut compact, item, "truncated", "truncated");
+                    Value::Object(compact)
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let mut result = Map::new();
+    copy_field(&mut result, payload, "ok", "ok");
+    result.insert("batch".to_string(), json!(true));
+    copy_field(&mut result, payload, "status", "status");
+    result.insert("preview".to_string(), json!(true));
+    copy_field(
+        &mut result,
+        payload,
+        "atomic_visibility",
+        "atomic_visibility",
+    );
+    copy_field(&mut result, payload, "count", "count");
+    copy_field(&mut result, payload, "changed_count", "changed");
+    result.insert("files".to_string(), Value::Array(files));
+    result
+}
+
+fn copy_field(
+    target: &mut Map<String, Value>,
+    source: &Map<String, Value>,
+    source_name: &str,
+    target_name: &str,
+) {
+    target.insert(
+        target_name.to_string(),
+        source.get(source_name).cloned().unwrap_or(Value::Null),
+    );
+}
+
+fn render_preview(payload: &Map<String, Value>) -> String {
+    let mut lines = vec![
+        "preview: true (no bytes written)".to_string(),
+        display_line(payload, "changed"),
+        display_line(payload, "before_sha256"),
+        format!("candidate_sha256: {}", display(payload.get("after_sha256"))),
+        display_line(payload, "match_count"),
+    ];
+    lines.extend(render_diff_body(payload));
+    lines.join("\n")
+}
+
+fn render_batch_preview(payload: &Map<String, Value>) -> String {
+    let mut lines = vec![
+        display_line(payload, "ok"),
+        display_line(payload, "status"),
+        display_line(payload, "atomic_visibility"),
+        display_line(payload, "root"),
+        display_line(payload, "config_path"),
+        display_line(payload, "count"),
+        display_line(payload, "changed_count"),
+    ];
+    if let Some(files) = payload.get("files").and_then(Value::as_array) {
+        for item in files.iter().filter_map(Value::as_object) {
+            let label = item.get("relative_path").or_else(|| item.get("path"));
+            lines.push(format!(
+                "file: {} status={} changed={} revision={}",
+                display(label),
+                display(item.get("status")),
+                display(item.get("changed")),
+                display(item.get("after_sha256"))
+            ));
+            if let Some(diff) = item.get("diff").and_then(Value::as_str)
+                && !diff.is_empty()
+            {
+                lines.push(format!("diff[{}]:", display(label)));
+                lines.push(diff.to_string());
+            }
+        }
+    }
+    lines.join("\n")
+}
+
+fn render_diff_body(payload: &Map<String, Value>) -> Vec<String> {
+    let mut lines = Vec::new();
+    if let Some(changes) = payload.get("profile_changes").and_then(Value::as_array) {
+        for change in changes.iter().filter_map(Value::as_object) {
+            lines.push(format!(
+                "profile[{}]: {} -> {}",
+                display(change.get("field")),
+                display(change.get("before")),
+                display(change.get("after"))
+            ));
+        }
+    }
+    if let Some(diff) = payload.get("diff").and_then(Value::as_str)
+        && !diff.is_empty()
+    {
+        lines.push(diff.to_string());
+    } else if payload.get("semantic_changed").and_then(Value::as_bool) == Some(false) {
+        lines.push("semantic text unchanged".to_string());
+    }
+    if payload.get("truncated").and_then(Value::as_bool) == Some(true) {
+        lines.push(format!(
+            "diff truncated: showing {} of {} lines; raise --max-diff-lines to inspect more",
+            display(payload.get("shown_diff_lines")),
+            display(payload.get("diff_line_count"))
+        ));
+    }
+    lines
+}
+
+fn display_line(payload: &Map<String, Value>, field: &str) -> String {
+    format!("{field}: {}", display(payload.get(field)))
+}
+
+fn display(value: Option<&Value>) -> String {
+    value
+        .map(crate::python_display)
+        .unwrap_or_else(|| "None".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parser_keeps_preview_and_apply_dry_run_surfaces_distinct() {
+        let preview = parse_args(&["spec.json".into(), "--no-require-hash".into()], false).unwrap();
+        assert!(!preview.require_hash);
+        assert!(!preview.dry_run);
+
+        let apply = parse_args(
+            &["-".into(), "--dry-run".into(), "--max-diff-lines=9".into()],
+            true,
+        )
+        .unwrap();
+        assert_eq!(apply.spec.as_deref(), Some("-"));
+        assert!(apply.dry_run);
+        assert_eq!(apply.max_diff_lines, 9);
+
+        let error = parse_args(&["spec.json".into(), "--dry-run".into()], false).unwrap_err();
+        assert_eq!(error.code, "invalid_arguments");
+    }
+
+    #[test]
+    fn compact_single_projection_uses_public_agent_names() {
+        let payload = json!({
+            "ok": true,
+            "changed": true,
+            "before_sha256": "before",
+            "after_sha256": "after",
+            "match_count": 2,
+            "semantic_changed": true,
+            "profile_changes": [],
+            "diff": "diff",
+            "diff_line_count": 4,
+            "truncated": false
+        });
+        let projected = agent_preview(payload.as_object().unwrap());
+        assert_eq!(projected["revision"], "before");
+        assert_eq!(projected["candidate_revision"], "after");
+        assert_eq!(projected["matches"], 2);
+        assert!(!projected.contains_key("before_profile"));
+    }
+}

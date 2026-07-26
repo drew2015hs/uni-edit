@@ -15,8 +15,8 @@ RUST_BINARY = RUST_CORE_DIR / "target" / "release" / (
     "uni-edit-rs.exe" if os.name == "nt" else "uni-edit-rs"
 )
 
-# The Rust core v1 covers the read-only command surface (ADR-0037); write
-# commands stay Python-only until recorded incremental expansions land.
+# This list is the permanent corpus gate for native non-mutating surfaces.
+# Mutation cases join only after their writer state machines land.
 RUST_READ_ONLY_CASES = [
     "cli-help-read-only",
     "config-check-invalid",
@@ -33,6 +33,8 @@ RUST_READ_ONLY_CASES = [
     "inspect-utf8-multibyte",
     "policy-presentations",
     "policy-and-explain",
+    "preview-command-does-not-write",
+    "preview-does-not-write",
     "read-explicit-limit-budget-exceeded",
     "read-find-ambiguous",
     "read-find-attached-dash",

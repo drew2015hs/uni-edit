@@ -3,6 +3,7 @@
 // Shared vectors and the executable corpus define observable behavior; Python
 // remains a maintainer-run differential oracle, never a Rust runtime fallback.
 
+mod apply_cli;
 mod diagnostic_cli;
 mod diff_cli;
 mod doctor_cli;
@@ -32,6 +33,14 @@ fn dispatch(argv: &[String]) -> UeResult<u8> {
         }
         "read" if help::requested(&argv[1..]) => {
             help::print(help::READ);
+            Ok(0)
+        }
+        "apply" if help::requested(&argv[1..]) => {
+            help::print(help::APPLY);
+            Ok(0)
+        }
+        "preview" if help::requested(&argv[1..]) => {
+            help::print(help::PREVIEW);
             Ok(0)
         }
         "inspect" if help::requested(&argv[1..]) => {
@@ -69,6 +78,8 @@ fn dispatch(argv: &[String]) -> UeResult<u8> {
             Ok(0)
         }
         "read" => read::run_read(parse_read_args(&argv[1..])?),
+        "apply" => apply_cli::run_apply(&argv[1..], false),
+        "preview" => apply_cli::run_apply(&argv[1..], true),
         "inspect" => run_inspect(&argv[1..]),
         "config" => run_config_check(&argv[1..]),
         "policy" => run_policy(&argv[1..]),

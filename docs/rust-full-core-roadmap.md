@@ -188,6 +188,12 @@ Exit gate:
 Commit boundary: one commit for the shared Git/diagnostic foundation and one or
 more command-group commits only when each group is independently green.
 
+Outcome (2026-07-27): complete. Native explain, verify, changed verification,
+semantic diff, doctor, preview, and apply dry-run now own their full contracts.
+Git/config boundaries, immutable candidate bytes, strict v1/v2 planning, all-
+target preflight, help, and three output presentations have focused tests. The
+two frozen preview cases are permanent entries in the Rust corpus gate.
+
 ## Stage S4.2 / A50: safe existing-file writer and replace
 
 Build pure candidate construction first, then the existing-file mutation state

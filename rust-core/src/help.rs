@@ -180,3 +180,42 @@ options:
   --json           Emit detailed JSON
   --agent          Emit compact one-line JSON for agent workflows
 "#;
+
+pub const APPLY: &str = r#"usage: uni-edit apply [-h] [--no-require-hash] [--dry-run]
+                      [--max-diff-lines MAX_DIFF_LINES] [--config CONFIG]
+                      [--json | --agent]
+                      spec
+
+positional arguments:
+  spec
+
+options:
+  -h, --help            show this help message and exit
+  --no-require-hash     Allow hashless specs only for unmanaged paths
+                        (default: required)
+  --dry-run             Validate and preview the candidate without writing
+  --max-diff-lines MAX_DIFF_LINES
+                        Maximum preview diff lines to emit (default: 120)
+  --config CONFIG
+  --json                Emit detailed JSON
+  --agent               Emit compact one-line JSON for agent workflows
+"#;
+
+pub const PREVIEW: &str = r#"usage: uni-edit preview [-h] [--no-require-hash]
+                        [--max-diff-lines MAX_DIFF_LINES] [--config CONFIG]
+                        [--json | --agent]
+                        spec
+
+positional arguments:
+  spec
+
+options:
+  -h, --help            show this help message and exit
+  --no-require-hash     Allow hashless specs only for unmanaged paths
+                        (default: required)
+  --max-diff-lines MAX_DIFF_LINES
+                        Maximum preview diff lines to emit (default: 120)
+  --config CONFIG
+  --json                Emit detailed JSON
+  --agent               Emit compact one-line JSON for agent workflows
+"#;
