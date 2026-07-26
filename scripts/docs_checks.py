@@ -58,12 +58,15 @@ def markdown_files(root: Path) -> list[Path]:
     ignored_parts = {
         ".git",
         ".mypy_cache",
+        ".pytest_cache",
         ".ruff_cache",
         ".venv",
         ".worktrees",
         "__pycache__",
         "build",
         "dist",
+        "node_modules",
+        "target",
     }
     result: list[Path] = []
     for path in root.rglob("*.md"):
@@ -204,7 +207,7 @@ def check_active_register(root: Path) -> list[str]:
     register_text = (root / ACTIVE_REGISTER).read_text(encoding="utf-8")
     rows = list(ISSUE_ROW.finditer(register_text))
     statuses = {match.group("issue"): match.group("status") for match in rows}
-    expected_issues = {f"A{number:02d}" for number in range(1, 43)}
+    expected_issues = {f"A{number:02d}" for number in range(1, 48)}
     if set(statuses) != expected_issues:
         missing = sorted(expected_issues - set(statuses))
         extra = sorted(set(statuses) - expected_issues)

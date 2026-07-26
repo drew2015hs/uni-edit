@@ -1,0 +1,121 @@
+pub fn requested(args: &[String]) -> bool {
+    args.iter()
+        .any(|arg| matches!(arg.as_str(), "-h" | "--help"))
+}
+
+pub fn print(content: &str) {
+    print!("{content}");
+}
+
+pub const ROOT: &str = r#"usage: uni-edit [-h] [--version]
+                {policy,inspect,read,create,replace,patch,apply,preview,init,config,explain,doctor,diff,verify} ...
+
+positional arguments:
+  {policy,inspect,read,create,replace,patch,apply,preview,init,config,explain,doctor,diff,verify}
+    policy              Resolve managed status from path and config without
+                        reading file bytes
+    inspect             Inspect file encoding and newline profile
+    read                Read a file as UTF-8 text
+    create              Create and verify a text file without overwriting an
+                        existing path
+    replace             Replace one text fragment safely
+    patch               Apply a strict revision-bound single-file unified diff
+    apply               Apply a JSON edit spec
+    preview             Validate and preview a JSON edit spec without writing
+    init                Scan a repository and write a narrow configuration
+                        proposal
+    config              Validate configuration
+    explain             Explain effective policy and byte-profile risks for a
+                        file
+    doctor              Check CLI, config, Git, adapter, and policy health
+    diff                Show a decoded UTF-8 semantic diff against the Git
+                        baseline
+    verify              Verify file profile against configured expectations
+
+options:
+  -h, --help            show this help message and exit
+  --version             show program's version number and exit
+"#;
+
+pub const READ: &str = r#"usage: uni-edit read [-h] [--config CONFIG] [--lines LINES | --find LITERAL |
+                     --continue TOKEN] [--context N] [--occurrence N]
+                     [--max-bytes MAX_BYTES] [--max-tokens MAX_TOKENS]
+                     [--json | --agent]
+                     [file]
+
+positional arguments:
+  file
+
+options:
+  -h, --help            show this help message and exit
+  --config CONFIG
+  --lines LINES         1-based line range, e.g. 10-20 or 10
+  --find LITERAL        Find exact case-sensitive literal text and return its
+                        complete line context; use --find=-literal when the
+                        value starts with '-'
+  --continue TOKEN      Continue a prior truncated linear read without
+                        repeating its state
+  --context N           Complete lines before and after a --find match
+                        (default: 4; max: 50)
+  --occurrence N        Select the 1-based non-overlapping --find match when
+                        the literal repeats
+  --max-bytes MAX_BYTES
+                        Maximum read bytes (agent: final compact stdout; JSON:
+                        decoded content; agent default: 65536; structured
+                        output only)
+  --max-tokens MAX_TOKENS
+                        Maximum deterministic estimated read tokens (agent:
+                        final compact stdout; JSON: decoded content; agent
+                        default: 8192; structured output only)
+  --json                Emit detailed JSON
+  --agent               Emit compact one-line JSON for agent workflows
+"#;
+
+pub const INSPECT: &str = r#"usage: uni-edit inspect [-h] [--config CONFIG] [--field FIELD] [--json |
+                        --agent]
+                        file
+
+positional arguments:
+  file
+
+options:
+  -h, --help       show this help message and exit
+  --config CONFIG
+  --field FIELD    Emit a single profile field (e.g. sha256)
+  --json           Emit detailed JSON
+  --agent          Emit compact one-line JSON for agent workflows
+"#;
+
+pub const POLICY: &str = r#"usage: uni-edit policy [-h] [--config CONFIG] [--json | --agent] file
+
+positional arguments:
+  file
+
+options:
+  -h, --help       show this help message and exit
+  --config CONFIG
+  --json           Emit detailed JSON
+  --agent          Emit compact one-line JSON for agent workflows
+"#;
+
+pub const CONFIG: &str = r#"usage: uni-edit config [-h] {check} ...
+
+positional arguments:
+  {check}
+    check     Validate config schema and first-match rule reachability
+
+options:
+  -h, --help  show this help message and exit
+"#;
+
+pub const CONFIG_CHECK: &str = r#"usage: uni-edit config check [-h] [--config CONFIG] [--json | --agent] [path]
+
+positional arguments:
+  path
+
+options:
+  -h, --help       show this help message and exit
+  --config CONFIG
+  --json           Emit detailed JSON
+  --agent          Emit compact one-line JSON for agent workflows
+"#;

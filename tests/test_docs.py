@@ -41,6 +41,20 @@ class DocumentationChecksTests(unittest.TestCase):
 
             self.assertEqual(errors, ["README.md: broken local link 'docs/missing.md'"])
 
+    def test_generated_dependency_trees_are_ignored(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            documents = [
+                root / ".opencode" / "node_modules" / "pkg" / "README.md",
+                root / "rust-core" / "target" / "doc" / "README.md",
+            ]
+            for document in documents:
+                document.parent.mkdir(parents=True, exist_ok=True)
+                document.write_text("[missing](missing.md)\n", encoding="utf-8")
+
+            self.assertEqual(docs_checks.markdown_files(root), [])
+            self.assertEqual(docs_checks.check_local_links(root), [])
+
 
 if __name__ == "__main__":
     unittest.main()

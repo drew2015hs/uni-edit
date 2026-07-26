@@ -54,8 +54,8 @@ python3 -m pip install -e ".[quality,release]"
 可选：构建 Rust 只读核心（`read` / `inspect` / `config check` / `policy`，输出与 Python 核心逐字节一致）：
 
 ```bash
-cd rust-core && cargo build --release
-./target/release/uni-edit-rs read path/to/file --agent
+cargo build --manifest-path rust-core/Cargo.toml --release --locked
+./rust-core/target/release/uni-edit-rs read path/to/file --agent
 ```
 
 ## 快速开始
@@ -94,7 +94,7 @@ EOF
 PATCH
 
 # 单处文本替换
-./uni-edit replace path/to/file --old-file /tmp/old.txt --new-file /tmp/new.txt \
+./uni-edit replace path/to/file --old 'before' --new 'after' \
   --expect-hash REVISION_FROM_READ --agent
 ```
 
@@ -226,11 +226,12 @@ Bash hook 是防御性护栏而非 shell 解析器：对 `sed -i`、重定向、
 ## 双核架构与性能
 
 CLI 的 JSON 输出就是 ABI（见 [docs/cli-json-contract.md](docs/cli-json-contract.md)）。
-行为由 48 个录制式黄金夹具（`corpus/`）冻结，任何实现只要给出可执行路径就能被
+行为由 53 个录制式黄金夹具（`corpus/`）冻结，任何实现只要给出可执行路径就能被
 `corpus/runner.py` 通过纯 subprocess 验证。
 
 在此契约下，`rust-core/` 提供与 Python 核心**并存**的 Rust 实现（当前覆盖只读命令
-面，22 个夹具逐字节差分全过；写命令保持 Python-only，按录制增量逐个扩展）：
+面，27 个夹具逐字节差分全过，覆盖帮助、plain/JSON/agent 输出与 Python 严格 GBK
+边界；写命令保持 Python-only，按录制增量逐个扩展）：
 
 | 场景（macOS，中位数） | Python 核心 | Rust 核心 | 原生工具参照 |
 |---|---:|---:|---:|
@@ -249,12 +250,17 @@ Rust 核心的启动开销与 `cat` 同级（约 2.7 ms），搜索场景反超 
 python -m ruff check .            # 静态检查
 python -m mypy src                # 严格类型检查
 python scripts/docs_checks.py     # 文档不变量
-python -m pytest                  # 全量测试（含 corpus 双核差分）
+python -m unittest discover -v    # 全量测试（含 corpus 双核差分）
 python scripts/release_checks.py  # 版本一致性
+cargo fmt --manifest-path rust-core/Cargo.toml --all -- --check
+cargo clippy --manifest-path rust-core/Cargo.toml --all-targets --locked -- -D warnings
+cargo test --manifest-path rust-core/Cargo.toml --locked
 ```
 
-- `src/uni_edit/__init__.py` 是唯一版本源，`package.json` 与插件清单是受检镜像；
-- CI 在 Linux/macOS/Windows + Python 3.12 上安装冒烟，构建可复现（同
+- `src/uni_edit/__init__.py` 是唯一版本源，`package.json`、插件清单与
+  `rust-core/Cargo.toml` 是受检镜像；Rust 工具链由 `rust-toolchain.toml` 固定；
+- CI 在 Linux/macOS/Windows + Python 3.12 上安装冒烟，并在三平台强制执行 Rust
+  fmt、clippy、单元测试、release 构建和双核差分；Python 包构建可复现（同
   `SOURCE_DATE_EPOCH` 双次构建字节一致），仅对 `v<版本>` 标签发布产物；
 - 设计文档见 [docs/architecture.md](docs/architecture.md)，决策记录见
   [docs/adr/](docs/adr/)，文档地图与生命周期见 [docs/README.md](docs/README.md)。

@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted (2026-07-25)
+Accepted (2026-07-25; amended by ADR-0038 on 2026-07-26)
 
 ## Context
 
@@ -34,10 +34,10 @@ fingerprint), and identical error codes, messages, and `next_action`
 strings.
 
 The differential gate is explicit, not fuzzy: `corpus/runner.py --only` is
-now repeatable, and `tests/test_corpus.py` enumerates the 22 covered cases
-in `RUST_READ_ONLY_CASES`, runs them against the release binary, builds it
-via cargo when available, and skips cleanly on Python-only environments so
-the existing gate never regresses.
+repeatable, and `tests/test_corpus.py` now enumerates 27 covered cases in
+`RUST_READ_ONLY_CASES`. ADR-0038 makes the gate mandatory in a pinned
+Linux/macOS/Windows Rust job; a missing binary/toolchain is a gate failure,
+not a permitted skip, on that release path.
 
 Write commands (`create`, `replace`, `patch`, `apply`, `verify`, `diff`,
 `init`, `explain`) stay Python-only until each lands as its own recorded
@@ -69,3 +69,4 @@ core remains out of scope and would need a separate ADR per ADR-0034.
 - ADR-0034 (three-stage roadmap, dual-core coexistence)
 - ADR-0035 (token estimate used by the envelope meter)
 - ADR-0036 (recorded golden corpus and matching rules)
+- ADR-0038 (strict GBK parity and mandatory Rust release gates)

@@ -48,9 +48,42 @@ jobs:
       - name: Installed CLI smoke
         run: python scripts/package_smoke.py
 
+  rust-core:
+    name: Rust core (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - macos-latest
+          - windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@1.94.1
+        with:
+          components: rustfmt, clippy
+      - name: Rust formatting
+        run: cargo fmt --manifest-path rust-core/Cargo.toml --all -- --check
+      - name: Rust lint
+        run: cargo clippy --manifest-path rust-core/Cargo.toml --all-targets --locked -- -D warnings
+      - name: Rust unit tests
+        run: cargo test --manifest-path rust-core/Cargo.toml --locked
+      - name: Build release core
+        run: cargo build --manifest-path rust-core/Cargo.toml --release --locked
+      - name: Python/Rust differential corpus
+        env:
+          UNI_EDIT_REQUIRE_RUST: "1"
+        run: python -m unittest tests.test_corpus.RustCorpusTests.test_rust_core_matches_read_only_corpus -v
+
   build:
     runs-on: ubuntu-latest
-    needs: quality
+    needs:
+      - quality
+      - rust-core
     steps:
       - uses: actions/checkout@v4
         with:
@@ -95,6 +128,7 @@ jobs:
     needs:
       - quality
       - package-smoke
+      - rust-core
       - build
     permissions:
       contents: write

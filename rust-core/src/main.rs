@@ -4,6 +4,7 @@
 // implementation remains the reference and differential oracle.
 
 mod config;
+mod help;
 mod jsonu;
 mod profile;
 mod read;
@@ -71,6 +72,32 @@ fn main() -> ExitCode {
 fn dispatch(argv: &[String]) -> UeResult<u8> {
     let command = argv.first().map(String::as_str).unwrap_or("");
     match command {
+        "-h" | "--help" => {
+            help::print(help::ROOT);
+            Ok(0)
+        }
+        "read" if help::requested(&argv[1..]) => {
+            help::print(help::READ);
+            Ok(0)
+        }
+        "inspect" if help::requested(&argv[1..]) => {
+            help::print(help::INSPECT);
+            Ok(0)
+        }
+        "policy" if help::requested(&argv[1..]) => {
+            help::print(help::POLICY);
+            Ok(0)
+        }
+        "config"
+            if argv.get(1).map(String::as_str) == Some("check") && help::requested(&argv[2..]) =>
+        {
+            help::print(help::CONFIG_CHECK);
+            Ok(0)
+        }
+        "config" if help::requested(&argv[1..]) => {
+            help::print(help::CONFIG);
+            Ok(0)
+        }
         "read" => read::run_read(parse_read_args(&argv[1..])?),
         "inspect" => run_inspect(&argv[1..]),
         "config" => run_config_check(&argv[1..]),
@@ -98,23 +125,16 @@ fn parse_read_args(rest: &[String]) -> UeResult<ReadArgs> {
             "--config" => args.config = Some(flag_value(rest, &mut index, attached)?),
             "--lines" => args.lines = Some(flag_value(rest, &mut index, attached)?),
             "--find" => args.find = Some(flag_value(rest, &mut index, attached)?),
-            "--continue" => {
-                args.continuation = Some(flag_value(rest, &mut index, attached)?)
-            }
-            "--context" => {
-                args.context = Some(int_value(rest, &mut index, attached, "--context")?)
-            }
+            "--continue" => args.continuation = Some(flag_value(rest, &mut index, attached)?),
+            "--context" => args.context = Some(int_value(rest, &mut index, attached, "--context")?),
             "--occurrence" => {
-                args.occurrence =
-                    Some(int_value(rest, &mut index, attached, "--occurrence")?)
+                args.occurrence = Some(int_value(rest, &mut index, attached, "--occurrence")?)
             }
             "--max-bytes" => {
-                args.max_bytes =
-                    Some(int_value(rest, &mut index, attached, "--max-bytes")?)
+                args.max_bytes = Some(int_value(rest, &mut index, attached, "--max-bytes")?)
             }
             "--max-tokens" => {
-                args.max_tokens =
-                    Some(int_value(rest, &mut index, attached, "--max-tokens")?)
+                args.max_tokens = Some(int_value(rest, &mut index, attached, "--max-tokens")?)
             }
             _ if raw.starts_with("--") => {
                 return Err(UniEditError::new(
@@ -144,19 +164,15 @@ fn parse_read_args(rest: &[String]) -> UeResult<ReadArgs> {
 }
 
 fn split_flag(raw: &str) -> (&str, Option<&str>) {
-    if let Some(position) = raw.find('=') {
-        if raw.starts_with("--") {
-            return (&raw[..position], Some(&raw[position + 1..]));
-        }
+    if let Some(position) = raw.find('=')
+        && raw.starts_with("--")
+    {
+        return (&raw[..position], Some(&raw[position + 1..]));
     }
     (raw, None)
 }
 
-fn flag_value(
-    rest: &[String],
-    index: &mut usize,
-    attached: Option<&str>,
-) -> UeResult<String> {
+fn flag_value(rest: &[String], index: &mut usize, attached: Option<&str>) -> UeResult<String> {
     if let Some(value) = attached {
         return Ok(value.to_string());
     }
@@ -187,14 +203,16 @@ fn int_value(
 struct CommonArgs {
     positional: Option<String>,
     config: Option<String>,
+    field: Option<String>,
     agent: bool,
     json: bool,
 }
 
-fn parse_common_args(rest: &[String]) -> UeResult<CommonArgs> {
+fn parse_common_args(rest: &[String], allow_field: bool) -> UeResult<CommonArgs> {
     let mut common = CommonArgs {
         positional: None,
         config: None,
+        field: None,
         agent: false,
         json: false,
     };
@@ -206,6 +224,9 @@ fn parse_common_args(rest: &[String]) -> UeResult<CommonArgs> {
             "--agent" => common.agent = true,
             "--json" => common.json = true,
             "--config" => common.config = Some(flag_value(rest, &mut index, attached)?),
+            "--field" if allow_field => {
+                common.field = Some(flag_value(rest, &mut index, attached)?)
+            }
             _ if raw.starts_with("--") => {
                 return Err(UniEditError::new(
                     "invalid_arguments",
@@ -224,18 +245,48 @@ fn parse_common_args(rest: &[String]) -> UeResult<CommonArgs> {
         }
         index += 1;
     }
+    if common.agent && common.json {
+        return Err(UniEditError::new(
+            "invalid_arguments",
+            "argument --agent: not allowed with argument --json",
+        ));
+    }
     Ok(common)
 }
 
 fn run_inspect(rest: &[String]) -> UeResult<u8> {
-    let common = parse_common_args(rest)?;
+    let common = parse_common_args(rest, true)?;
     let file = common.positional.clone().ok_or_else(|| {
-        UniEditError::new("invalid_arguments", "the following arguments are required: file")
+        UniEditError::new(
+            "invalid_arguments",
+            "the following arguments are required: file",
+        )
     })?;
     let loaded = profile::load_file(
         &PathBuf::from(file),
         common.config.as_deref().map(PathBuf::from).as_ref(),
     )?;
+    let payload = loaded.profile.to_map();
+    if let Some(field) = common.field.as_deref() {
+        let value = payload.get(field).ok_or_else(|| {
+            UniEditError::new(
+                "invalid_arguments",
+                format!("unknown inspect field: {field}"),
+            )
+        })?;
+        if common.agent {
+            let mut projected = Map::new();
+            projected.insert(field.to_string(), value.clone());
+            emit_payload(&Value::Object(projected), true, false);
+        } else if common.json {
+            let mut projected = Map::new();
+            projected.insert(field.to_string(), value.clone());
+            emit_payload(&Value::Object(projected), false, true);
+        } else {
+            println!("{}", python_display(value));
+        }
+        return Ok(0);
+    }
     if common.agent {
         // cli.agent_profile_result: revision, size, risks, optional encoding.
         let mut projected = Map::new();
@@ -251,15 +302,21 @@ fn run_inspect(rest: &[String]) -> UeResult<u8> {
         emit_payload(&Value::Object(projected), true, false);
         return Ok(0);
     }
-    let payload = loaded.profile.to_map();
-    emit_payload(&Value::Object(payload), false, common.json);
+    if common.json {
+        emit_payload(&Value::Object(payload), false, true);
+    } else {
+        println!("{}", render_profile(&loaded.profile));
+    }
     Ok(0)
 }
 
 fn run_policy(rest: &[String]) -> UeResult<u8> {
-    let common = parse_common_args(rest)?;
+    let common = parse_common_args(rest, false)?;
     let file = common.positional.clone().ok_or_else(|| {
-        UniEditError::new("invalid_arguments", "the following arguments are required: file")
+        UniEditError::new(
+            "invalid_arguments",
+            "the following arguments are required: file",
+        )
     })?;
     let result = profile::path_policy(
         &PathBuf::from(file),
@@ -298,7 +355,11 @@ fn run_policy(rest: &[String]) -> UeResult<u8> {
         emit_payload(&Value::Object(projected), true, false);
         return Ok(if is_error { 1 } else { 0 });
     }
-    emit_payload(&Value::Object(result), false, common.json);
+    if common.json {
+        emit_payload(&Value::Object(result), false, true);
+    } else {
+        println!("{}", render_path_policy(&result));
+    }
     Ok(if is_error { 1 } else { 0 })
 }
 
@@ -309,7 +370,7 @@ fn run_config_check(rest: &[String]) -> UeResult<u8> {
             "config currently supports only the check subcommand",
         ));
     }
-    let common = parse_common_args(&rest[1..])?;
+    let common = parse_common_args(&rest[1..], false)?;
     let start = common.positional.clone().unwrap_or_else(|| ".".to_string());
     let mut payload = config::check_config(
         &PathBuf::from(start),
@@ -335,8 +396,137 @@ fn run_config_check(rest: &[String]) -> UeResult<u8> {
         emit_payload(&Value::Object(projected), true, false);
         return Ok(if ok { 0 } else { 1 });
     }
-    emit_payload(&Value::Object(payload), false, common.json);
+    if common.json {
+        emit_payload(&Value::Object(payload), false, true);
+    } else {
+        println!("{}", render_config_check(&payload));
+    }
     Ok(if ok { 0 } else { 1 })
+}
+
+fn render_profile(profile: &profile::FileProfile) -> String {
+    let evidence = python_repr(&profile.encoding_evidence);
+    [
+        format!("path: {}", profile.path),
+        format!("sha256: {}", profile.sha256),
+        format!(
+            "encoding: {} ({})",
+            profile.encoding, profile.encoding_source
+        ),
+        format!("encoding_confidence: {}", profile.encoding_confidence),
+        format!(
+            "encoding_requires_rule: {}",
+            python_bool(profile.encoding_requires_rule)
+        ),
+        format!("encoding_evidence: {evidence}"),
+        format!("bom: {}", profile.bom),
+        format!("newline: {}", profile.newline),
+        format!("dominant_newline: {}", profile.dominant_newline),
+        format!("trailing_newline: {}", profile.trailing_newline),
+        format!("mixed_newlines: {}", python_bool(profile.mixed_newlines)),
+        format!(
+            "newline_counts: crlf={} lf={} cr={}",
+            profile.newline_counts.0, profile.newline_counts.1, profile.newline_counts.2
+        ),
+        format!(
+            "config_path: {}",
+            profile.config_path.as_deref().unwrap_or("None")
+        ),
+        format!("matched_rule: {}", profile.matched_rule),
+        format!("managed: {}", python_bool(profile.managed)),
+    ]
+    .join("\n")
+}
+
+fn render_path_policy(payload: &Map<String, Value>) -> String {
+    [
+        "state",
+        "managed",
+        "path",
+        "exists",
+        "config_path",
+        "root_dir",
+        "relative_path",
+        "matched_rule",
+        "error",
+        "reason",
+    ]
+    .iter()
+    .map(|field| {
+        let value = payload.get(*field).unwrap_or(&Value::Null);
+        format!("{field}: {}", python_display(value))
+    })
+    .collect::<Vec<_>>()
+    .join("\n")
+}
+
+fn render_config_check(payload: &Map<String, Value>) -> String {
+    let mut lines = vec![
+        format!("ok: {}", python_display(&payload["ok"])),
+        format!("config_path: {}", python_display(&payload["config_path"])),
+        format!("root_dir: {}", python_display(&payload["root_dir"])),
+        format!("rule_count: {}", python_display(&payload["rule_count"])),
+    ];
+    if let Some(issues) = payload.get("issues").and_then(Value::as_array) {
+        for issue in issues {
+            if let Some(issue) = issue.as_object() {
+                lines.push(format!(
+                    "issue[{}]: {}",
+                    issue
+                        .get("code")
+                        .map(python_display)
+                        .unwrap_or_else(|| "None".to_string()),
+                    issue
+                        .get("message")
+                        .map(python_display)
+                        .unwrap_or_else(|| "None".to_string())
+                ));
+            }
+        }
+    }
+    if let Some(next_action) = payload.get("next_action").filter(|value| !value.is_null()) {
+        lines.push(format!("next_action: {}", python_display(next_action)));
+    }
+    lines.join("\n")
+}
+
+fn python_bool(value: bool) -> &'static str {
+    if value { "True" } else { "False" }
+}
+
+fn python_display(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        _ => python_repr(value),
+    }
+}
+
+fn python_repr(value: &Value) -> String {
+    match value {
+        Value::Null => "None".to_string(),
+        Value::Bool(flag) => python_bool(*flag).to_string(),
+        Value::Number(number) => number.to_string(),
+        Value::String(text) => format!(
+            "'{}'",
+            text.replace('\\', "\\\\")
+                .replace('\'', "\\'")
+                .replace('\n', "\\n")
+                .replace('\r', "\\r")
+                .replace('\t', "\\t")
+        ),
+        Value::Array(items) => format!(
+            "[{}]",
+            items.iter().map(python_repr).collect::<Vec<_>>().join(", ")
+        ),
+        Value::Object(items) => format!(
+            "{{{}}}",
+            items
+                .iter()
+                .map(|(key, value)| format!("{}: {}", python_repr(&json!(key)), python_repr(value)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
 }
 
 pub fn emit_payload(payload: &Value, agent: bool, json_mode: bool) {
@@ -356,13 +546,15 @@ pub fn emit_payload(payload: &Value, agent: bool, json_mode: bool) {
 }
 
 pub fn error_next_action(code: &str, find_read: bool, continuation_read: bool) -> String {
-    if matches!(code, "hash_required" | "hash_mismatch" | "concurrent_modification") {
+    if matches!(
+        code,
+        "hash_required" | "hash_mismatch" | "concurrent_modification"
+    ) {
         return "Re-read the target with read --agent, then retry with its new revision."
             .to_string();
     }
     if find_read && matches!(code, "ambiguous_match" | "occurrence_out_of_range") {
-        return "Refine read --find or select a reported --occurrence N, then retry."
-            .to_string();
+        return "Refine read --find or select a reported --occurrence N, then retry.".to_string();
     }
     if find_read && code == "target_not_found" {
         return "Check the exact case-sensitive literal and retry read --find with a broader anchor."
@@ -408,8 +600,7 @@ pub fn error_next_action(code: &str, find_read: bool, continuation_read: bool) -
         code,
         "invalid_arguments" | "invalid_edit" | "invalid_spec" | "unsupported_edit"
     ) {
-        return "Check the command or spec with uni-edit <command> --help, then retry."
-            .to_string();
+        return "Check the command or spec with uni-edit <command> --help, then retry.".to_string();
     }
     if code == "config_not_found" {
         return "Run uni-edit init --scan, review the proposal, then activate .uni-edit.toml."
@@ -427,15 +618,15 @@ pub fn error_next_action(code: &str, find_read: bool, continuation_read: bool) -
         return "Set an explicit encoding rule; for existing files review the prior read's encoding_evidence, then retry."
             .to_string();
     }
-    "Retry with --json and inspect the reported file profile or verification issue."
-        .to_string()
+    "Retry with --json and inspect the reported file profile or verification issue.".to_string()
 }
 
 fn emit_cli_error(error: &UniEditError, argv: &[String]) {
     let command = argv.first().map(String::as_str).unwrap_or("");
-    let has_flag = |name: &str| argv.iter().any(|argument| {
-        argument == name || argument.starts_with(&format!("{name}="))
-    });
+    let has_flag = |name: &str| {
+        argv.iter()
+            .any(|argument| argument == name || argument.starts_with(&format!("{name}=")))
+    };
     let find_read = command == "read" && has_flag("--find");
     let continuation_read = command == "read" && has_flag("--continue");
     let mut payload = Map::new();

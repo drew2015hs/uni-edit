@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed (2026-07-25)
+Accepted (2026-07-26; Stage A/B and the read-only Stage C increment are implemented)
 
 ## Context
 

@@ -6,7 +6,13 @@ use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 
 pub const SUPPORTED_CONFIG_ENCODINGS: [&str; 7] = [
-    "auto", "ascii", "utf-8", "utf-8-sig", "utf-16-le", "utf-16-be", "gbk",
+    "auto",
+    "ascii",
+    "utf-8",
+    "utf-8-sig",
+    "utf-16-le",
+    "utf-16-be",
+    "gbk",
 ];
 pub const SUPPORTED_CONFIG_NEWLINES: [&str; 7] = [
     "preserve",
@@ -136,9 +142,7 @@ fn match_parts(path: &[&str], pattern: &[&str], pi: usize, gi: usize) -> bool {
         return match_parts(path, pattern, pi, gi + 1)
             || (pi < path.len() && match_parts(path, pattern, pi + 1, gi));
     }
-    pi < path.len()
-        && fnmatch(path[pi], pattern[gi])
-        && match_parts(path, pattern, pi + 1, gi + 1)
+    pi < path.len() && fnmatch(path[pi], pattern[gi]) && match_parts(path, pattern, pi + 1, gi + 1)
 }
 
 // fnmatch.fnmatchcase subset: *, ?, [seq], [!seq].
@@ -287,12 +291,18 @@ fn load_config(config_path: &Path) -> UeResult<Config> {
         }
     }
     let default_encoding = normalize_encoding(
-        defaults.get("encoding").map(toml_scalar_text).unwrap_or_else(|| "auto".to_string()),
+        defaults
+            .get("encoding")
+            .map(toml_scalar_text)
+            .unwrap_or_else(|| "auto".to_string()),
         "defaults.encoding",
         defaults.get("encoding"),
     )?;
     let default_newline = normalize_newline(
-        defaults.get("newline").map(toml_scalar_text).unwrap_or_else(|| "preserve".to_string()),
+        defaults
+            .get("newline")
+            .map(toml_scalar_text)
+            .unwrap_or_else(|| "preserve".to_string()),
         "defaults.newline",
         defaults.get("newline"),
     )?;
@@ -482,10 +492,7 @@ pub fn check_config(start_path: &Path, explicit: Option<&PathBuf>) -> UeResult<M
     let issues = rule_reachability_issues(&config);
     let mut payload = Map::new();
     payload.insert("ok".to_string(), json!(issues.is_empty()));
-    payload.insert(
-        "config_path".to_string(),
-        json!(display_path(&config_path)),
-    );
+    payload.insert("config_path".to_string(), json!(display_path(&config_path)));
     payload.insert(
         "root_dir".to_string(),
         json!(display_path(&resolve_lexical(&config.root_dir))),

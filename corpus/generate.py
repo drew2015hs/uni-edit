@@ -118,6 +118,57 @@ def scenarios() -> list[dict[str, object]]:
     ):
         case(f"inspect-{label}", files, [step(["inspect", target, "--json"])])
     case(
+        "inspect-presentations",
+        {**UTF8_CFG, "a.txt": ASCII_LF},
+        [
+            step(["inspect", "a.txt"]),
+            step(["inspect", "a.txt", "--json"]),
+            step(["inspect", "a.txt", "--agent"]),
+            step(["inspect", "a.txt", "--field", "sha256"]),
+            step(["inspect", "a.txt", "--field", "sha256", "--json"]),
+            step(["inspect", "a.txt", "--field", "sha256", "--agent"]),
+        ],
+    )
+    case(
+        "inspect-python-gbk-boundary",
+        {**AUTO_CFG, "a.txt": b"\x80\xa1\x40\n"},
+        [
+            step(["inspect", "a.txt", "--agent"]),
+            step(["read", "a.txt", "--agent"]),
+        ],
+    )
+    case(
+        "policy-presentations",
+        {**UTF8_CFG, "a.txt": ASCII_LF},
+        [
+            step(["policy", "a.txt"]),
+            step(["policy", "a.txt", "--json"]),
+            step(["policy", "a.txt", "--agent"]),
+        ],
+    )
+    case(
+        "config-presentations",
+        UTF8_CFG,
+        [
+            step(["config", "check", "."]),
+            step(["config", "check", ".", "--json"]),
+            step(["config", "check", ".", "--agent"]),
+        ],
+    )
+    case(
+        "cli-help-read-only",
+        {},
+        [
+            step(["--help"]),
+            step(["read", "--help"]),
+            step(["inspect", "--help"]),
+            step(["policy", "--help"]),
+            step(["config", "--help"]),
+            step(["config", "check", "--help"]),
+            step(["--version"]),
+        ],
+    )
+    case(
         "policy-and-explain",
         {**GBK_CFG, "a.cpp": GBK_BYTES},
         [

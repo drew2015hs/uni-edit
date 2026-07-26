@@ -16,7 +16,10 @@ pub fn compact_json_line_metrics(value: &Value) -> (usize, usize) {
     let rendered = compact_json_line(value);
     let text = String::from_utf8(rendered.clone()).expect("compact json is utf-8");
     let char_count = text.chars().count();
-    (rendered.len(), estimate_read_tokens_from_counts(rendered.len(), char_count))
+    (
+        rendered.len(),
+        estimate_read_tokens_from_counts(rendered.len(), char_count),
+    )
 }
 
 // ADR-0035 deterministic blend: max(1, ceil((3*bytes - chars) / 8)), 0 for

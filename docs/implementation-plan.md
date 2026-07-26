@@ -154,6 +154,12 @@ S3.2/A30 继续等待真实消费者编码需求，不构成阶段阻塞：
     all-host capability matrices, host-specific missing artifacts, Bash scope,
     and compact CLI evidence that
     only upgrades complete Claude to `hard_guardrail`.
+- [x] S3.5 Rust read-only parity and release hardening (A43-A47, ADR-0038)
+  - Acceptance covers exhaustive Python-strict GBK compatibility, help and
+    plain/JSON/agent/field output parity, 27 recorded differential cases, a
+    pinned Rust 1.94.1 toolchain, fmt/clippy/unit/release gates on Linux,
+    macOS, and Windows, Cargo version parity, and generated documentation-tree
+    exclusions.
 - Deferred proposals (not active backlog): MCP/daemon, audit log, new adapter
   transports, durable crash recovery, and AST-aware operations.
 

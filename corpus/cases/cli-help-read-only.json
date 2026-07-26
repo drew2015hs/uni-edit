@@ -1,0 +1,70 @@
+{
+ "name": "cli-help-read-only",
+ "files": {},
+ "steps": [
+  {
+   "argv": [
+    "--help"
+   ],
+   "exit": 0,
+   "stdout": "usage: uni-edit [-h] [--version]\n                {policy,inspect,read,create,replace,patch,apply,preview,init,config,explain,doctor,diff,verify} ...\n\npositional arguments:\n  {policy,inspect,read,create,replace,patch,apply,preview,init,config,explain,doctor,diff,verify}\n    policy              Resolve managed status from path and config without\n                        reading file bytes\n    inspect             Inspect file encoding and newline profile\n    read                Read a file as UTF-8 text\n    create              Create and verify a text file without overwriting an\n                        existing path\n    replace             Replace one text fragment safely\n    patch               Apply a strict revision-bound single-file unified diff\n    apply               Apply a JSON edit spec\n    preview             Validate and preview a JSON edit spec without writing\n    init                Scan a repository and write a narrow configuration\n                        proposal\n    config              Validate configuration\n    explain             Explain effective policy and byte-profile risks for a\n                        file\n    doctor              Check CLI, config, Git, adapter, and policy health\n    diff                Show a decoded UTF-8 semantic diff against the Git\n                        baseline\n    verify              Verify file profile against configured expectations\n\noptions:\n  -h, --help            show this help message and exit\n  --version             show program's version number and exit\n",
+   "stderr": ""
+  },
+  {
+   "argv": [
+    "read",
+    "--help"
+   ],
+   "exit": 0,
+   "stdout": "usage: uni-edit read [-h] [--config CONFIG] [--lines LINES | --find LITERAL |\n                     --continue TOKEN] [--context N] [--occurrence N]\n                     [--max-bytes MAX_BYTES] [--max-tokens MAX_TOKENS]\n                     [--json | --agent]\n                     [file]\n\npositional arguments:\n  file\n\noptions:\n  -h, --help            show this help message and exit\n  --config CONFIG\n  --lines LINES         1-based line range, e.g. 10-20 or 10\n  --find LITERAL        Find exact case-sensitive literal text and return its\n                        complete line context; use --find=-literal when the\n                        value starts with '-'\n  --continue TOKEN      Continue a prior truncated linear read without\n                        repeating its state\n  --context N           Complete lines before and after a --find match\n                        (default: 4; max: 50)\n  --occurrence N        Select the 1-based non-overlapping --find match when\n                        the literal repeats\n  --max-bytes MAX_BYTES\n                        Maximum read bytes (agent: final compact stdout; JSON:\n                        decoded content; agent default: 65536; structured\n                        output only)\n  --max-tokens MAX_TOKENS\n                        Maximum deterministic estimated read tokens (agent:\n                        final compact stdout; JSON: decoded content; agent\n                        default: 8192; structured output only)\n  --json                Emit detailed JSON\n  --agent               Emit compact one-line JSON for agent workflows\n",
+   "stderr": ""
+  },
+  {
+   "argv": [
+    "inspect",
+    "--help"
+   ],
+   "exit": 0,
+   "stdout": "usage: uni-edit inspect [-h] [--config CONFIG] [--field FIELD] [--json |\n                        --agent]\n                        file\n\npositional arguments:\n  file\n\noptions:\n  -h, --help       show this help message and exit\n  --config CONFIG\n  --field FIELD    Emit a single profile field (e.g. sha256)\n  --json           Emit detailed JSON\n  --agent          Emit compact one-line JSON for agent workflows\n",
+   "stderr": ""
+  },
+  {
+   "argv": [
+    "policy",
+    "--help"
+   ],
+   "exit": 0,
+   "stdout": "usage: uni-edit policy [-h] [--config CONFIG] [--json | --agent] file\n\npositional arguments:\n  file\n\noptions:\n  -h, --help       show this help message and exit\n  --config CONFIG\n  --json           Emit detailed JSON\n  --agent          Emit compact one-line JSON for agent workflows\n",
+   "stderr": ""
+  },
+  {
+   "argv": [
+    "config",
+    "--help"
+   ],
+   "exit": 0,
+   "stdout": "usage: uni-edit config [-h] {check} ...\n\npositional arguments:\n  {check}\n    check     Validate config schema and first-match rule reachability\n\noptions:\n  -h, --help  show this help message and exit\n",
+   "stderr": ""
+  },
+  {
+   "argv": [
+    "config",
+    "check",
+    "--help"
+   ],
+   "exit": 0,
+   "stdout": "usage: uni-edit config check [-h] [--config CONFIG] [--json | --agent] [path]\n\npositional arguments:\n  path\n\noptions:\n  -h, --help       show this help message and exit\n  --config CONFIG\n  --json           Emit detailed JSON\n  --agent          Emit compact one-line JSON for agent workflows\n",
+   "stderr": ""
+  },
+  {
+   "argv": [
+    "--version"
+   ],
+   "exit": 0,
+   "stdout": "uni-edit 0.1.0\n",
+   "stderr": ""
+  }
+ ],
+ "expect_files": {},
+ "expect_missing": []
+}

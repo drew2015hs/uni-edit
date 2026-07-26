@@ -91,6 +91,21 @@ S3.0.3 validation on 2026-07-24:
   continuity/status/references, local links, active issue status, and S3.0
   execution mirrors locally and in CI.
 
+Rust-core hardening validation on 2026-07-26:
+
+- exhaustive one- and two-byte comparison found Python strict `gbk` accepts
+  38,303 inputs while WHATWG GBK accepts 2,407 additional inputs; a CP936
+  compatibility filter plus a Python-derived mapping digest now fixes the
+  boundary without replacing shared mappings;
+- the recorded corpus contains 53 scenarios, with 27 read-only cases required
+  to match byte-for-byte across Python and Rust, including help, plain/JSON/
+  agent presentations, `inspect --field`, and a strict-GBK rejection boundary;
+- Rust 1.94.1 is pinned, and Linux/macOS/Windows CI now requires fmt, clippy
+  with warnings denied, two Rust unit tests, a locked release build, and the
+  differential corpus before package build or tag release;
+- the release checker includes `rust-core/Cargo.toml` as a version mirror, and
+  documentation discovery excludes generated dependency/build trees.
+
 ## Problem register
 
 Statuses are `open`, `in_progress`, `done`, or `accepted`. Priorities are P0 (trust boundary), P1 (required product quality), and P2 (follow-up).
@@ -139,6 +154,11 @@ Statuses are `open`, `in_progress`, `done`, or `accepted`. Priorities are P0 (tr
 | A40 | P1 | done | Agent read budgets counted decoded content but omitted JSON objects, escaping, metadata, continuation tokens, and the final newline; actual stdout could exceed the advertised limit. | ADR-0031: agent limits now measure the exact compact UTF-8 stdout plus one LF, select a maximal complete-line prefix, fail explicitly on fixed/mandatory envelopes, preserve JSON content semantics, and bind `uec2` continuations to their compact/content budget scope. |
 | A41 | P2 | done | Cross-file work had no all-preflight operation or conditional rollback after a mid-commit failure. | ADR-0032: explicit version 2 batches preflight every same-config existing target and candidate, stage forward/rollback images before one barrier, commit atomically per path, reverse-roll back only proven candidate versions, preserve detected external changes, and report committed/rolled-back/partial states without claiming cross-path or crash atomicity. |
 | A42 | P1 | done | OpenCode injects the full skill on every session, and adapter doctor checks reuse Claude artifacts for unrelated hosts. | ADR-0033: a 662-byte shared bootstrap feeds SessionStart/OpenCode/Gemini while the full skill stays on demand; doctor now checks each host's own artifacts/runtime and only complete Claude reports write/post-verify hard guardrails. |
+| A43 | P0 | done | Rust delegated GBK decoding directly to WHATWG-aligned `encoding_rs`, accepting 2,407 byte sequences rejected by the Python strict `gbk` oracle. | ADR-0038: a CP936 grammar/unassigned-range filter rejects the strict superset; exhaustive 1/2-byte tests accept exactly 38,303 inputs and match the Python-derived SHA-256 mapping digest. |
+| A44 | P1 | done | Rust lacked read-only help and `inspect --field`; plain `inspect`, `policy`, and `config check` rendered pretty JSON instead of the Python CLI contract. | ADR-0038: help plus plain/JSON/agent and field projections match byte-for-byte in five new recorded scenarios; the Rust differential slice grows from 22 to 27 cases. |
+| A45 | P1 | done | Rust could be skipped, had no unit tests or pinned toolchain, and was absent from fmt/clippy/release gates and the authoritative version check. | ADR-0038: Rust 1.94.1 is pinned; three-platform CI requires fmt, clippy `-D warnings`, two unit tests, locked release build, and differential replay; build/release depend on that job and Cargo version is checked. |
+| A46 | P2 | done | Documentation checks traversed generated dependency/build trees such as `.opencode/node_modules`, causing unrelated local link failures. | Generated `node_modules`, Rust `target`, and Python cache trees are excluded with a regression test while repository-authored Markdown remains checked. |
+| A47 | P2 | done | README developer instructions named undeclared pytest, showed temp files for the short replace path, and omitted Rust quality/version gates. | README now uses unittest discovery, inline short replacement, locked Rust commands, current corpus counts, pinned toolchain, and the Cargo version mirror. |
 
 ## Stage 1 - trustworthy write boundary
 
@@ -335,6 +355,11 @@ With S3.0 and S3.1 complete, the active ordering is:
     on-demand detailed guidance, adapter-specific artifact/runtime evidence,
     and explicit session-hook/write-guard/post-verify capabilities that never
     infer Claude enforcement for another host;
+- S3.5 Rust read-only parity and release hardening is complete under ADR-0038:
+  - closed A43-A47 with Python-strict GBK compatibility, complete read-only
+    presentation/help coverage, a 27-case differential slice, pinned
+    three-platform Rust quality/release gates, Cargo version parity, generated
+    documentation-tree exclusions, and corrected contributor guidance;
 - MCP or a persistent daemon (separate proposal, not active backlog);
 - enterprise audit/event log (separate proposal, not active backlog);
 - new adapter transports beyond the existing hosts (separate proposal, not

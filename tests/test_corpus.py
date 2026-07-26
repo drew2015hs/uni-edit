@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
@@ -10,20 +11,27 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 RUST_CORE_DIR = ROOT / "rust-core"
-RUST_BINARY = RUST_CORE_DIR / "target" / "release" / "uni-edit-rs"
+RUST_BINARY = RUST_CORE_DIR / "target" / "release" / (
+    "uni-edit-rs.exe" if os.name == "nt" else "uni-edit-rs"
+)
 
 # The Rust core v1 covers the read-only command surface (ADR-0037); write
 # commands stay Python-only until recorded incremental expansions land.
 RUST_READ_ONLY_CASES = [
+    "cli-help-read-only",
     "config-check-invalid",
     "config-check-valid",
+    "config-presentations",
     "inspect-ascii",
     "inspect-gbk-auto-detect",
     "inspect-gbk-crlf",
+    "inspect-presentations",
+    "inspect-python-gbk-boundary",
     "inspect-utf16-be",
     "inspect-utf16-le",
     "inspect-utf8-bom",
     "inspect-utf8-multibyte",
+    "policy-presentations",
     "read-explicit-limit-budget-exceeded",
     "read-find-ambiguous",
     "read-find-attached-dash",
@@ -61,9 +69,11 @@ class RustCorpusTests(unittest.TestCase):
     def test_rust_core_matches_read_only_corpus(self) -> None:
         if not RUST_BINARY.exists():
             if shutil.which("cargo") is None:
+                if os.environ.get("UNI_EDIT_REQUIRE_RUST") == "1":
+                    self.fail("Rust corpus gate requires cargo or a prebuilt release binary")
                 self.skipTest("rust core binary missing and cargo unavailable")
             build = subprocess.run(
-                ["cargo", "build", "--release"],
+                ["cargo", "build", "--release", "--locked"],
                 cwd=RUST_CORE_DIR,
                 capture_output=True,
                 text=True,

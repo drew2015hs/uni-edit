@@ -25,4 +25,5 @@ files define agent behavior.
 
 The checker enforces ADR numbering/status/references, lifecycle markers, local
 Markdown links, the canonical open-issue set, S3.0 execution status, and known
-stale active wording.
+stale active wording. Generated dependency/build trees are excluded from
+document discovery.

@@ -20,6 +20,12 @@ class ReleaseChecksTests(unittest.TestCase):
 
         self.assertRegex(version, release_checks.STABLE_VERSION)
 
+    def test_rust_core_version_matches_authoritative_version(self) -> None:
+        self.assertEqual(
+            release_checks.rust_core_version(ROOT),
+            release_checks.source_version(ROOT),
+        )
+
     def test_release_tag_must_exactly_match_version(self) -> None:
         version = release_checks.check_repository(ROOT)
 

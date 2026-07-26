@@ -55,6 +55,14 @@ def nested_value(payload: object, keys: tuple[object, ...]) -> object:
     return current
 
 
+def rust_core_version(root: Path = ROOT) -> str:
+    cargo = tomllib.loads((root / "rust-core" / "Cargo.toml").read_text(encoding="utf-8"))
+    version = cargo.get("package", {}).get("version")
+    if not isinstance(version, str):
+        raise ReleaseCheckError("rust-core/Cargo.toml is missing package.version")
+    return version
+
+
 def check_repository(root: Path = ROOT) -> str:
     version = source_version(root)
     errors: list[str] = []
@@ -81,6 +89,12 @@ def check_repository(root: Path = ROOT) -> str:
         mirrored = nested_value(payload, keys)
         if mirrored != version:
             errors.append(f"{relative_path} has version {mirrored!r}, expected {version!r}")
+
+    rust_version = rust_core_version(root)
+    if rust_version != version:
+        errors.append(
+            f"rust-core/Cargo.toml has version {rust_version!r}, expected {version!r}"
+        )
 
     if errors:
         raise ReleaseCheckError("; ".join(errors))

@@ -55,14 +55,8 @@ impl FileProfile {
         map.insert("encoding_source".to_string(), json!(self.encoding_source));
         map.insert("bom".to_string(), json!(self.bom));
         map.insert("newline".to_string(), json!(self.newline));
-        map.insert(
-            "dominant_newline".to_string(),
-            json!(self.dominant_newline),
-        );
-        map.insert(
-            "trailing_newline".to_string(),
-            json!(self.trailing_newline),
-        );
+        map.insert("dominant_newline".to_string(), json!(self.dominant_newline));
+        map.insert("trailing_newline".to_string(), json!(self.trailing_newline));
         map.insert("mixed_newlines".to_string(), json!(self.mixed_newlines));
         map.insert(
             "newline_counts".to_string(),
@@ -128,10 +122,7 @@ pub fn load_file(file_path: &Path, config_path: Option<&PathBuf>) -> UeResult<Lo
     load_raw_file(path, raw, loaded_config, rule)
 }
 
-pub fn resolve_config_rule(
-    path: &Path,
-    config_path: Option<&PathBuf>,
-) -> UeResult<(Config, Rule)> {
+pub fn resolve_config_rule(path: &Path, config_path: Option<&PathBuf>) -> UeResult<(Config, Rule)> {
     let loaded_config = config::discover_config(path, config_path)?;
     let rule = loaded_config.resolve_for(path)?;
     Ok((loaded_config, rule))
@@ -308,7 +299,11 @@ pub fn detect_encoding(raw: &[u8], forced: &str) -> UeResult<Detection> {
 
 fn detect_forced(raw: &[u8], normalized: &str) -> UeResult<(String, String)> {
     if normalized == "utf-8-sig" {
-        let bom = if raw.starts_with(BOM_UTF8) { "utf-8" } else { "none" };
+        let bom = if raw.starts_with(BOM_UTF8) {
+            "utf-8"
+        } else {
+            "none"
+        };
         return Ok(("utf-8".to_string(), bom.to_string()));
     }
     let supported = ["ascii", "utf-8", "utf-16-le", "utf-16-be", "gbk"];
@@ -343,7 +338,7 @@ fn detect_bom(raw: &[u8]) -> Option<&'static str> {
 }
 
 fn detect_utf16_without_bom(raw: &[u8]) -> Option<Detection> {
-    if raw.len() < 4 || raw.len() % 2 != 0 {
+    if raw.len() < 4 || !raw.len().is_multiple_of(2) {
         return None;
     }
     let pairs = raw.len() / 2;
@@ -426,21 +421,108 @@ pub fn decode_text(raw: &[u8], encoding: &str, bom: &str) -> UeResult<String> {
         _ => None,
     };
     decoded.ok_or_else(|| {
-        UniEditError::new(
-            "decode_failed",
-            format!("cannot decode file as {encoding}"),
-        )
+        UniEditError::new("decode_failed", format!("cannot decode file as {encoding}"))
     })
 }
 
 pub fn gbk_decode(raw: &[u8]) -> Option<String> {
+    if !python_gbk_compatible(raw) {
+        return None;
+    }
     encoding_rs::GBK
         .decode_without_bom_handling_and_without_replacement(raw)
         .map(|decoded| decoded.into_owned())
 }
 
+// encoding_rs follows the web GBK decoder, which accepts 2,407 byte sequences
+// that Python's strict `gbk` (CP936) codec rejects. The Python implementation
+// is the compatibility oracle for uni-edit, so validate the CP936 byte grammar
+// and unassigned holes before delegating the actual mapping to encoding_rs.
+const PYTHON_GBK_UNASSIGNED: &[(u16, u16)] = &[
+    (0xA140, 0xA17E),
+    (0xA180, 0xA1A0),
+    (0xA240, 0xA27E),
+    (0xA280, 0xA2A0),
+    (0xA2AB, 0xA2B0),
+    (0xA2E3, 0xA2E4),
+    (0xA2EF, 0xA2F0),
+    (0xA2FD, 0xA2FE),
+    (0xA340, 0xA37E),
+    (0xA380, 0xA3A0),
+    (0xA440, 0xA47E),
+    (0xA480, 0xA4A0),
+    (0xA4F4, 0xA4FE),
+    (0xA540, 0xA57E),
+    (0xA580, 0xA5A0),
+    (0xA5F7, 0xA5FE),
+    (0xA640, 0xA67E),
+    (0xA680, 0xA6A0),
+    (0xA6B9, 0xA6C0),
+    (0xA6D9, 0xA6DF),
+    (0xA6EC, 0xA6ED),
+    (0xA6F3, 0xA6F3),
+    (0xA6F6, 0xA6FE),
+    (0xA740, 0xA77E),
+    (0xA780, 0xA7A0),
+    (0xA7C2, 0xA7D0),
+    (0xA7F2, 0xA7FE),
+    (0xA896, 0xA8A0),
+    (0xA8BC, 0xA8BC),
+    (0xA8BF, 0xA8BF),
+    (0xA8C1, 0xA8C4),
+    (0xA8EA, 0xA8FE),
+    (0xA958, 0xA958),
+    (0xA95B, 0xA95B),
+    (0xA95D, 0xA95F),
+    (0xA989, 0xA995),
+    (0xA997, 0xA9A3),
+    (0xA9F0, 0xA9FE),
+    (0xAAA1, 0xAAFE),
+    (0xABA1, 0xABFE),
+    (0xACA1, 0xACFE),
+    (0xADA1, 0xADFE),
+    (0xAEA1, 0xAEFE),
+    (0xAFA1, 0xAFFE),
+    (0xD7FA, 0xD7FE),
+    (0xF8A1, 0xF8FE),
+    (0xF9A1, 0xF9FE),
+    (0xFAA1, 0xFAFE),
+    (0xFBA1, 0xFBFE),
+    (0xFCA1, 0xFCFE),
+    (0xFDA1, 0xFDFE),
+    (0xFE50, 0xFE7E),
+    (0xFE80, 0xFEFE),
+];
+
+fn python_gbk_compatible(raw: &[u8]) -> bool {
+    let mut index = 0;
+    while index < raw.len() {
+        let lead = raw[index];
+        if lead <= 0x7F {
+            index += 1;
+            continue;
+        }
+        if !(0x81..=0xFE).contains(&lead) || index + 1 >= raw.len() {
+            return false;
+        }
+        let trail = raw[index + 1];
+        if !((0x40..=0x7E).contains(&trail) || (0x80..=0xFE).contains(&trail)) {
+            return false;
+        }
+        let pair = u16::from_be_bytes([lead, trail]);
+        if PYTHON_GBK_UNASSIGNED
+            .iter()
+            .any(|(start, end)| (*start..=*end).contains(&pair))
+        {
+            return false;
+        }
+        index += 2;
+    }
+    true
+}
+
 pub fn utf16_decode(raw: &[u8], little_endian: bool) -> Option<String> {
-    if raw.len() % 2 != 0 {
+    if !raw.len().is_multiple_of(2) {
         return None;
     }
     let units: Vec<u16> = raw
@@ -576,9 +658,10 @@ pub fn path_policy(
             insert_common(&mut payload, &path);
             payload.insert(
                 "config_path".to_string(),
-                json!(config_path.map(|value| {
-                    config::display_path(&config::resolve_lexical(value))
-                })),
+                json!(
+                    config_path
+                        .map(|value| { config::display_path(&config::resolve_lexical(value)) })
+                ),
             );
             payload.insert(
                 "root_dir".to_string(),
@@ -648,4 +731,50 @@ pub fn path_policy(
         }
     }
     Ok(payload)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn digest_case(hasher: &mut Sha256, size: u8, raw: &[u8], decoded: &str) {
+        hasher.update([size]);
+        hasher.update(raw);
+        hasher.update((decoded.len() as u32).to_be_bytes());
+        hasher.update(decoded.as_bytes());
+    }
+
+    #[test]
+    fn gbk_matches_python_strict_compatibility_digest() {
+        let mut hasher = Sha256::new();
+        let mut accepted = 0_u32;
+
+        for value in 0_u16..=0xFF {
+            let raw = [value as u8];
+            if let Some(decoded) = gbk_decode(&raw) {
+                digest_case(&mut hasher, 1, &raw, &decoded);
+                accepted += 1;
+            }
+        }
+        for value in 0_u16..=u16::MAX {
+            let raw = value.to_be_bytes();
+            if let Some(decoded) = gbk_decode(&raw) {
+                digest_case(&mut hasher, 2, &raw, &decoded);
+                accepted += 1;
+            }
+        }
+
+        assert_eq!(accepted, 38_303);
+        assert_eq!(
+            hex(&hasher.finalize()),
+            "4bb7e368b6280a4e8271848e0b444f6acee8f9ae031213c5d1adde30094bd20c"
+        );
+    }
+
+    #[test]
+    fn gbk_rejects_web_only_sequences() {
+        assert!(gbk_decode(b"\x80").is_none());
+        assert!(gbk_decode(b"\xA1\x40").is_none());
+        assert_eq!(gbk_decode(b"\xC5\xE4\xD6\xC3").as_deref(), Some("配置"));
+    }
 }

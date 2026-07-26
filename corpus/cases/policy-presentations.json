@@ -1,0 +1,60 @@
+{
+ "name": "policy-presentations",
+ "files": {
+  ".uni-edit.toml": "W2RlZmF1bHRzXQplbmNvZGluZyA9ICJ1dGYtOCIKbmV3bGluZSA9ICJwcmVzZXJ2ZSIKbWFuYWdlZCA9IHRydWUK",
+  "a.txt": "YWxwaGEKYmV0YQpnYW1tYQo="
+ },
+ "steps": [
+  {
+   "argv": [
+    "policy",
+    "a.txt"
+   ],
+   "exit": 0,
+   "stdout": "state: managed\nmanaged: True\npath: __WS__/a.txt\nexists: True\nconfig_path: __WS__/.uni-edit.toml\nroot_dir: __WS__\nrelative_path: a.txt\nmatched_rule: *\nerror: None\nreason: matched path policy\n",
+   "stderr": ""
+  },
+  {
+   "argv": [
+    "policy",
+    "a.txt",
+    "--json"
+   ],
+   "exit": 0,
+   "stdout": {
+    "json": {
+     "state": "managed",
+     "managed": true,
+     "path": "__WS__/a.txt",
+     "exists": true,
+     "config_path": "__WS__/.uni-edit.toml",
+     "root_dir": "__WS__",
+     "relative_path": "a.txt",
+     "matched_rule": "*",
+     "error": null,
+     "reason": "matched path policy"
+    }
+   },
+   "stderr": ""
+  },
+  {
+   "argv": [
+    "policy",
+    "a.txt",
+    "--agent"
+   ],
+   "exit": 0,
+   "stdout": {
+    "json": {
+     "state": "managed",
+     "root": "__WS__",
+     "relative_path": "a.txt",
+     "rule": "*"
+    }
+   },
+   "stderr": ""
+  }
+ ],
+ "expect_files": {},
+ "expect_missing": []
+}

@@ -79,7 +79,9 @@ pub fn run_read(args: ReadArgs) -> UeResult<u8> {
         None => (None, None),
     };
     if args.find.is_none() && (args.context.is_some() || args.occurrence.is_some()) {
-        return Err(invalid_arguments("--context and --occurrence require --find"));
+        return Err(invalid_arguments(
+            "--context and --occurrence require --find",
+        ));
     }
     if !(args.agent || args.json) && (args.max_bytes.is_some() || args.max_tokens.is_some()) {
         return Err(invalid_arguments(
@@ -118,7 +120,9 @@ pub fn run_read(args: ReadArgs) -> UeResult<u8> {
             args.agent,
         )?
     } else {
-        let continuation_config = config_path.as_ref().map(|value| config::resolve_lexical(value));
+        let continuation_config = config_path
+            .as_ref()
+            .map(|value| config::resolve_lexical(value));
         read_loaded_linear(
             loaded,
             line_start,
@@ -201,7 +205,9 @@ fn validate_read_selection(
     let literal = match find_literal {
         None => {
             if context_lines.is_some() || occurrence.is_some() {
-                return Err(invalid_arguments("--context and --occurrence require --find"));
+                return Err(invalid_arguments(
+                    "--context and --occurrence require --find",
+                ));
             }
             return Ok(());
         }
@@ -221,35 +227,35 @@ fn validate_read_selection(
             "--find exceeds the {MAX_FIND_LITERAL_BYTES}-byte limit"
         )));
     }
-    if let Some(context) = context_lines {
-        if !(0..=MAX_FIND_CONTEXT_LINES).contains(&context) {
-            return Err(invalid_arguments(format!(
-                "--context must be between 0 and {MAX_FIND_CONTEXT_LINES}"
-            )));
-        }
+    if let Some(context) = context_lines
+        && !(0..=MAX_FIND_CONTEXT_LINES).contains(&context)
+    {
+        return Err(invalid_arguments(format!(
+            "--context must be between 0 and {MAX_FIND_CONTEXT_LINES}"
+        )));
     }
-    if let Some(selected) = occurrence {
-        if selected < 1 {
-            return Err(invalid_arguments("--occurrence must be positive"));
-        }
+    if let Some(selected) = occurrence
+        && selected < 1
+    {
+        return Err(invalid_arguments("--occurrence must be positive"));
     }
     Ok(())
 }
 
 fn validate_read_limits(max_bytes: Option<i64>, max_tokens: Option<i64>) -> UeResult<()> {
-    if let Some(value) = max_bytes {
-        if value < 1 {
-            return Err(invalid_arguments(format!(
-                "--max-bytes must be a positive integer no greater than {MAX_READ_INTEGER}"
-            )));
-        }
+    if let Some(value) = max_bytes
+        && value < 1
+    {
+        return Err(invalid_arguments(format!(
+            "--max-bytes must be a positive integer no greater than {MAX_READ_INTEGER}"
+        )));
     }
-    if let Some(value) = max_tokens {
-        if value < 1 {
-            return Err(invalid_arguments(format!(
-                "--max-tokens must be a positive integer no greater than {MAX_READ_INTEGER}"
-            )));
-        }
+    if let Some(value) = max_tokens
+        && value < 1
+    {
+        return Err(invalid_arguments(format!(
+            "--max-tokens must be a positive integer no greater than {MAX_READ_INTEGER}"
+        )));
     }
     Ok(())
 }
@@ -330,16 +336,16 @@ fn read_limit_names_from_counts(
     max_tokens: Option<i64>,
 ) -> Vec<String> {
     let mut limited_by = Vec::new();
-    if let Some(limit) = max_bytes {
-        if byte_count as i64 > limit {
-            limited_by.push("max_bytes".to_string());
-        }
+    if let Some(limit) = max_bytes
+        && byte_count as i64 > limit
+    {
+        limited_by.push("max_bytes".to_string());
     }
     let estimated = jsonu::estimate_read_tokens_from_counts(byte_count, char_count);
-    if let Some(limit) = max_tokens {
-        if estimated as i64 > limit {
-            limited_by.push("max_tokens".to_string());
-        }
+    if let Some(limit) = max_tokens
+        && estimated as i64 > limit
+    {
+        limited_by.push("max_tokens".to_string());
     }
     limited_by
 }
@@ -351,15 +357,15 @@ fn read_result_limit_names(
 ) -> Vec<String> {
     let (byte_count, token_count) = metrics;
     let mut limited_by = Vec::new();
-    if let Some(limit) = max_bytes {
-        if byte_count as i64 > limit {
-            limited_by.push("max_bytes".to_string());
-        }
+    if let Some(limit) = max_bytes
+        && byte_count as i64 > limit
+    {
+        limited_by.push("max_bytes".to_string());
     }
-    if let Some(limit) = max_tokens {
-        if token_count as i64 > limit {
-            limited_by.push("max_tokens".to_string());
-        }
+    if let Some(limit) = max_tokens
+        && token_count as i64 > limit
+    {
+        limited_by.push("max_tokens".to_string());
     }
     limited_by
 }
@@ -578,7 +584,11 @@ fn envelope_bounded_linear_result(
 
     let smallest = build(1, &limited_by)?;
     let smallest_output = meter(&smallest);
-    let required_output = if continuing { smallest_output } else { zero_output };
+    let required_output = if continuing {
+        smallest_output
+    } else {
+        zero_output
+    };
     Err(envelope_read_budget_error(
         loaded,
         first_selected_line,
@@ -691,18 +701,17 @@ fn limit_read_text(
     }
     let selected_bytes = text.len();
     let selected_chars = text.chars().count();
-    let selected_tokens =
-        jsonu::estimate_read_tokens_from_counts(selected_bytes, selected_chars);
+    let selected_tokens = jsonu::estimate_read_tokens_from_counts(selected_bytes, selected_chars);
     let mut limited_by: Vec<String> = Vec::new();
-    if let Some(limit) = max_bytes {
-        if selected_bytes as i64 > limit {
-            limited_by.push("max_bytes".to_string());
-        }
+    if let Some(limit) = max_bytes
+        && selected_bytes as i64 > limit
+    {
+        limited_by.push("max_bytes".to_string());
     }
-    if let Some(limit) = max_tokens {
-        if selected_tokens as i64 > limit {
-            limited_by.push("max_tokens".to_string());
-        }
+    if let Some(limit) = max_tokens
+        && selected_tokens as i64 > limit
+    {
+        limited_by.push("max_tokens".to_string());
     }
     if limited_by.is_empty() {
         return (text.to_string(), lines.len(), None);
@@ -716,23 +725,22 @@ fn limit_read_text(
         let candidate_chars = returned_chars + line.chars().count();
         let candidate_tokens =
             jsonu::estimate_read_tokens_from_counts(candidate_bytes, candidate_chars);
-        if let Some(limit) = max_bytes {
-            if candidate_bytes as i64 > limit {
-                break;
-            }
+        if let Some(limit) = max_bytes
+            && candidate_bytes as i64 > limit
+        {
+            break;
         }
-        if let Some(limit) = max_tokens {
-            if candidate_tokens as i64 > limit {
-                break;
-            }
+        if let Some(limit) = max_tokens
+            && candidate_tokens as i64 > limit
+        {
+            break;
         }
         returned.push(line);
         returned_bytes = candidate_bytes;
         returned_chars = candidate_chars;
     }
     let returned_text = returned.concat();
-    let returned_tokens =
-        jsonu::estimate_read_tokens_from_counts(returned_bytes, returned_chars);
+    let returned_tokens = jsonu::estimate_read_tokens_from_counts(returned_bytes, returned_chars);
     let returned_line_count = returned.len();
     let mut limit_map = Map::new();
     limit_map.insert(
@@ -915,7 +923,10 @@ fn literal_context_spans(
     }
 
     let selected = selected.expect("validated literal span could not be located");
-    assert!(mandatory_end_line != 0, "validated literal span could not be located");
+    assert!(
+        mandatory_end_line != 0,
+        "validated literal span could not be located"
+    );
     LiteralSpans {
         spans: window_spans,
         requested_start_line,
@@ -1069,24 +1080,22 @@ fn envelope_bounded_literal_result(
 ) -> UeResult<ReadOutcome> {
     let requested_start = 0usize;
     let requested_end = layout.spans.len() - 1;
-    let build = |returned_start: usize,
-                 returned_end: usize,
-                 limited_by: &[String]|
-     -> Map<String, Value> {
-        build_literal_context_result(
-            loaded,
-            text,
-            layout,
-            line_metrics,
-            context_lines,
-            match_count,
-            returned_start,
-            returned_end,
-            limited_by,
-            max_bytes,
-            max_tokens,
-        )
-    };
+    let build =
+        |returned_start: usize, returned_end: usize, limited_by: &[String]| -> Map<String, Value> {
+            build_literal_context_result(
+                loaded,
+                text,
+                layout,
+                line_metrics,
+                context_lines,
+                match_count,
+                returned_start,
+                returned_end,
+                limited_by,
+                max_bytes,
+                max_tokens,
+            )
+        };
     let meter = |candidate: &Map<String, Value>| -> (usize, usize) {
         let projected = agent_read_result(candidate, &loaded.profile);
         jsonu::compact_json_line_metrics(&Value::Object(projected))
@@ -1139,7 +1148,11 @@ fn envelope_bounded_literal_result(
                 ),
                 (
                     "limited_by".to_string(),
-                    json!(read_result_limit_names(mandatory_output, max_bytes, max_tokens)),
+                    json!(read_result_limit_names(
+                        mandatory_output,
+                        max_bytes,
+                        max_tokens
+                    )),
                 ),
             ],
         ));
@@ -1147,8 +1160,8 @@ fn envelope_bounded_literal_result(
 
     let mut before_open = true;
     let mut after_open = true;
-    let max_distance = (layout.mandatory_start - requested_start)
-        .max(requested_end - layout.mandatory_end);
+    let max_distance =
+        (layout.mandatory_start - requested_start).max(requested_end - layout.mandatory_end);
     for distance in 1..=max_distance {
         if before_open && layout.mandatory_start >= requested_start + distance {
             let before_index = layout.mandatory_start - distance;
@@ -1226,8 +1239,7 @@ fn fit_literal_context_window(
     let mut returned_chars = mandatory_chars;
     let mut before_open = true;
     let mut after_open = true;
-    let max_distance =
-        (mandatory_start - requested_start).max(requested_end - mandatory_end);
+    let max_distance = (mandatory_start - requested_start).max(requested_end - mandatory_end);
     for distance in 1..=max_distance {
         if before_open && mandatory_start >= requested_start + distance {
             let before_index = mandatory_start - distance;
@@ -1301,11 +1313,14 @@ fn build_literal_context_result(
         .collect();
     data.insert("lines".to_string(), Value::Array(entries));
     data.insert("matches".to_string(), json!(match_count));
-    data.insert("selected".to_string(), Value::Object(layout.selected.clone()));
-    let mandatory_start = layout.selected["line"].as_i64().unwrap_or(0)
-        - layout.requested_start_line;
-    let mandatory_end = layout.selected["end_line"].as_i64().unwrap_or(0)
-        - layout.requested_start_line;
+    data.insert(
+        "selected".to_string(),
+        Value::Object(layout.selected.clone()),
+    );
+    let mandatory_start =
+        layout.selected["line"].as_i64().unwrap_or(0) - layout.requested_start_line;
+    let mandatory_end =
+        layout.selected["end_line"].as_i64().unwrap_or(0) - layout.requested_start_line;
     data.insert(
         "context".to_string(),
         json!({
@@ -1329,19 +1344,11 @@ fn build_literal_context_result(
         read_limit.insert("limited_by".to_string(), json!(limited_by));
         read_limit.insert(
             "returned".to_string(),
-            read_content_metrics_from_counts(
-                returned_bytes,
-                returned_chars,
-                returned_spans.len(),
-            ),
+            read_content_metrics_from_counts(returned_bytes, returned_chars, returned_spans.len()),
         );
         read_limit.insert(
             "total".to_string(),
-            read_content_metrics_from_counts(
-                requested_bytes,
-                requested_chars,
-                layout.spans.len(),
-            ),
+            read_content_metrics_from_counts(requested_bytes, requested_chars, layout.spans.len()),
         );
         read_limit.insert(
             "window".to_string(),
@@ -1492,8 +1499,10 @@ fn valid_token_path_text(value: &str) -> bool {
 }
 
 fn valid_digest(value: &str) -> bool {
-    value.len() == 64 && value.chars().all(|character| character.is_ascii_hexdigit()
-        && !character.is_ascii_uppercase())
+    value.len() == 64
+        && value
+            .chars()
+            .all(|character| character.is_ascii_hexdigit() && !character.is_ascii_uppercase())
 }
 
 fn validated_token_integer(value: &Value) -> UeResult<i64> {
@@ -1602,7 +1611,9 @@ fn decode_read_continuation(token: &str) -> UeResult<ReadContinuation> {
     if !valid_digest(policy) {
         return Err(invalid_continuation());
     }
-    let line_range = object["range"].as_array().ok_or_else(invalid_continuation)?;
+    let line_range = object["range"]
+        .as_array()
+        .ok_or_else(invalid_continuation)?;
     if line_range.len() != 2 {
         return Err(invalid_continuation());
     }
@@ -1611,7 +1622,9 @@ fn decode_read_continuation(token: &str) -> UeResult<ReadContinuation> {
     if line_end < line_start {
         return Err(invalid_continuation());
     }
-    let limits = object["limits"].as_object().ok_or_else(invalid_continuation)?;
+    let limits = object["limits"]
+        .as_object()
+        .ok_or_else(invalid_continuation)?;
     if limits.len() != 2 || !limits.contains_key("max_bytes") || !limits.contains_key("max_tokens")
     {
         return Err(invalid_continuation());

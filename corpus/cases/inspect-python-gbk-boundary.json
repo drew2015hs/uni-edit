@@ -1,0 +1,45 @@
+{
+ "name": "inspect-python-gbk-boundary",
+ "files": {
+  ".uni-edit.toml": "W2RlZmF1bHRzXQplbmNvZGluZyA9ICJhdXRvIgpuZXdsaW5lID0gInByZXNlcnZlIgptYW5hZ2VkID0gdHJ1ZQo=",
+  "a.txt": "gKFACg=="
+ },
+ "steps": [
+  {
+   "argv": [
+    "inspect",
+    "a.txt",
+    "--agent"
+   ],
+   "exit": 1,
+   "stdout": "",
+   "stderr": {
+    "json": {
+     "ok": false,
+     "error": "encoding_detection_failed",
+     "message": "unable to detect a supported text encoding",
+     "next_action": "Retry with --json and inspect the reported file profile or verification issue."
+    }
+   }
+  },
+  {
+   "argv": [
+    "read",
+    "a.txt",
+    "--agent"
+   ],
+   "exit": 1,
+   "stdout": "",
+   "stderr": {
+    "json": {
+     "ok": false,
+     "error": "encoding_detection_failed",
+     "message": "unable to detect a supported text encoding",
+     "next_action": "Retry with --json and inspect the reported file profile or verification issue."
+    }
+   }
+  }
+ ],
+ "expect_files": {},
+ "expect_missing": []
+}
