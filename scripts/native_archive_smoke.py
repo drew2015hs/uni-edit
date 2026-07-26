@@ -1,0 +1,356 @@
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[1]
+if __package__ in {None, ""}:
+    sys.path.insert(0, str(ROOT))
+
+from scripts import native_smoke, package_native  # noqa: E402
+
+
+class ArchiveSmokeError(RuntimeError):
+    """A shipped-archive installation invariant did not hold."""
+
+
+def infer_target(archive: Path, version: str) -> str:
+    matches = [
+        target
+        for target in package_native.SUPPORTED_TARGETS
+        if archive.name == package_native.archive_filename(version, target)
+    ]
+    if len(matches) != 1:
+        raise ArchiveSmokeError(
+            f"cannot infer one supported target from archive name {archive.name!r}"
+        )
+    return matches[0]
+
+
+def validate_sidecar(archive: Path) -> None:
+    sidecar = archive.with_name(f"{archive.name}.sha256")
+    if not sidecar.is_file():
+        raise ArchiveSmokeError(f"archive checksum sidecar is missing: {sidecar}")
+    expected = f"{package_native.sha256(archive)}  {archive.name}\n"
+    actual = sidecar.read_text(encoding="ascii")
+    if actual != expected:
+        raise ArchiveSmokeError(
+            f"archive checksum sidecar mismatch: expected={expected!r} actual={actual!r}"
+        )
+
+
+def extract_archive(archive: Path, destination: Path) -> Path:
+    if archive.name.endswith(".tar.gz"):
+        with tarfile.open(archive, mode="r:gz") as source:
+            source.extractall(destination, filter="data")
+    elif archive.suffix == ".zip":
+        with zipfile.ZipFile(archive) as source:
+            source.extractall(destination)
+    else:
+        raise ArchiveSmokeError(f"unsupported archive format: {archive}")
+    roots = [path for path in destination.iterdir() if path.is_dir()]
+    if len(roots) != 1:
+        raise ArchiveSmokeError(
+            f"archive must extract one top-level directory, found {roots}"
+        )
+    return roots[0]
+
+
+def without_python(environment: dict[str, str]) -> dict[str, str]:
+    result = {
+        key: value
+        for key, value in environment.items()
+        if not key.upper().startswith(("PYTHON", "VIRTUAL_ENV", "CONDA"))
+    }
+    return result
+
+
+def assert_python_unavailable(environment: dict[str, str]) -> None:
+    search_path = environment.get("PATH", "")
+    found = {
+        name: shutil.which(name, path=search_path)
+        for name in ("python", "python3", "py")
+    }
+    found = {name: path for name, path in found.items() if path}
+    if found:
+        raise ArchiveSmokeError(
+            f"restricted native smoke PATH still exposes Python: {found}"
+        )
+
+
+def posix_tools(directory: Path) -> Path:
+    directory.mkdir()
+    required = (
+        "bash",
+        "cat",
+        "chmod",
+        "cp",
+        "dirname",
+        "git",
+        "ln",
+        "mkdir",
+        "mv",
+        "readlink",
+        "rm",
+        "sed",
+    )
+    for name in required:
+        source = shutil.which(name)
+        if source is None:
+            raise ArchiveSmokeError(f"required native smoke tool is missing: {name}")
+        (directory / name).symlink_to(Path(source).resolve())
+    return directory
+
+
+def windows_tool_path() -> str:
+    paths: list[str] = []
+    for name in ("bash.exe", "git.exe"):
+        executable = shutil.which(name)
+        if executable is None:
+            raise ArchiveSmokeError(
+                f"required Windows adapter smoke tool is missing: {name}"
+            )
+        parent = str(Path(executable).resolve().parent)
+        if parent not in paths:
+            paths.append(parent)
+    return os.pathsep.join(paths)
+
+
+def installer_environment(tool_path: str) -> dict[str, str]:
+    environment = without_python(dict(os.environ))
+    environment["PATH"] = tool_path
+    assert_python_unavailable(environment)
+    return environment
+
+
+def run_installer(
+    extracted: Path,
+    *,
+    prefix: Path,
+    target: str,
+    environment: dict[str, str],
+) -> subprocess.CompletedProcess[bytes]:
+    if package_native.target_contract(target).executable_suffix:
+        powershell = shutil.which("pwsh") or shutil.which("powershell")
+        if powershell is None:
+            raise ArchiveSmokeError("PowerShell is required for the Windows installer smoke")
+        command = [
+            str(Path(powershell).resolve()),
+            "-NoProfile",
+            "-File",
+            str(extracted / "install.ps1"),
+            "-Prefix",
+            str(prefix),
+        ]
+    else:
+        command = [
+            "/bin/sh",
+            str(extracted / "install.sh"),
+            "--prefix",
+            str(prefix),
+        ]
+    return subprocess.run(
+        command,
+        check=False,
+        capture_output=True,
+        env=environment,
+        timeout=30,
+    )
+
+
+def require_success(
+    completed: subprocess.CompletedProcess[bytes],
+    label: str,
+) -> None:
+    if completed.returncode != 0:
+        raise ArchiveSmokeError(
+            f"{label} failed with {completed.returncode}: "
+            f"stdout={completed.stdout!r} stderr={completed.stderr!r}"
+        )
+
+
+def installed_binary(prefix: Path, target: str) -> Path:
+    suffix = package_native.target_contract(target).executable_suffix
+    return prefix / "bin" / f"uni-edit{suffix}"
+
+
+def adapter_doctor_smoke(
+    command: str,
+    *,
+    workspace: Path,
+    environment: dict[str, str],
+) -> list[str]:
+    passed = []
+    for adapter in ("claude", "cursor", "opencode", "gemini", "codex"):
+        completed, _ = native_smoke.run_command(
+            command,
+            ["doctor", "--adapter", adapter, "--json"],
+            cwd=workspace,
+            environment=environment,
+        )
+        native_smoke.require_success(completed, f"installed {adapter} doctor")
+        payload = native_smoke.json_stdout(
+            completed,
+            f"installed {adapter} doctor",
+        )
+        adapter_payload = payload.get("adapter")
+        if not isinstance(adapter_payload, dict):
+            raise ArchiveSmokeError(f"{adapter} doctor omitted adapter evidence")
+        if adapter_payload.get("name") != adapter:
+            raise ArchiveSmokeError(
+                f"{adapter} doctor selected {adapter_payload.get('name')!r}"
+            )
+        if adapter_payload.get("artifact_issues") != []:
+            raise ArchiveSmokeError(
+                f"{adapter} doctor reported artifact issues: "
+                f"{adapter_payload.get('artifact_issues')!r}"
+            )
+        passed.append(adapter)
+    return passed
+
+
+def native_hook_smoke(
+    binary: Path,
+    *,
+    workspace: Path,
+    environment: dict[str, str],
+) -> None:
+    target = workspace / "hook-managed.txt"
+    target.write_bytes(b"managed\n")
+    payload = json.dumps(
+        {
+            "tool_name": "Edit",
+            "tool_input": {"file_path": str(target)},
+        }
+    ).encode()
+    completed = subprocess.run(
+        [str(binary), "__hook", "pre-tool-guard"],
+        input=payload,
+        cwd=workspace,
+        env=environment,
+        check=False,
+        capture_output=True,
+        timeout=10,
+    )
+    require_success(completed, "installed native hook transport")
+    response = json.loads(completed.stdout)
+    if response.get("hookSpecificOutput", {}).get("permissionDecision") != "deny":
+        raise ArchiveSmokeError(
+            f"installed native hook did not deny managed Edit: {response!r}"
+        )
+
+
+def certify_archive(archive: Path, *, performance: bool) -> dict[str, object]:
+    version = package_native.repository_version()
+    target = infer_target(archive, version)
+    package_summary = package_native.validate_archive(
+        archive,
+        version=version,
+        target=target,
+    )
+    validate_sidecar(archive)
+
+    with tempfile.TemporaryDirectory(prefix="uni-edit-archive-smoke-") as temp_dir:
+        root = Path(temp_dir)
+        extracted = extract_archive(archive, root / "extract")
+        prefix = root / "prefix"
+        if os.name == "nt":
+            tools_path = windows_tool_path()
+        else:
+            tools_path = str(posix_tools(root / "tools"))
+        install_environment = installer_environment(tools_path)
+        install = run_installer(
+            extracted,
+            prefix=prefix,
+            target=target,
+            environment=install_environment,
+        )
+        require_success(install, "archive installer")
+
+        stable = installed_binary(prefix, target)
+        if not stable.is_file():
+            raise ArchiveSmokeError(f"installer did not publish stable binary: {stable}")
+        product_environment = without_python(dict(os.environ))
+        product_environment["PATH"] = os.pathsep.join(
+            [str(prefix / "bin"), tools_path]
+        )
+        assert_python_unavailable(product_environment)
+
+        workspace = root / "workspace"
+        workspace.mkdir()
+        functional = native_smoke.certify_functional(
+            "uni-edit",
+            workspace=workspace,
+            environment=product_environment,
+            version=version,
+        )
+        adapters = adapter_doctor_smoke(
+            "uni-edit",
+            workspace=workspace,
+            environment=product_environment,
+        )
+        native_hook_smoke(
+            stable,
+            workspace=workspace,
+            environment=product_environment,
+        )
+        evidence: dict[str, object] = {
+            **package_summary,
+            **functional,
+            "adapters": adapters,
+            "checksum": True,
+            "installer": "powershell" if os.name == "nt" else "sh",
+            "native_hook": True,
+            "python_on_path": False,
+        }
+        if performance:
+            evidence.update(
+                native_smoke.certify_performance(
+                    "uni-edit",
+                    workspace=workspace,
+                    environment=product_environment,
+                )
+            )
+        return evidence
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Install and certify one shipped uni-edit native archive"
+    )
+    parser.add_argument("--archive", type=Path, required=True)
+    parser.add_argument("--performance", action="store_true")
+    return parser
+
+
+def main() -> int:
+    args = build_parser().parse_args()
+    try:
+        evidence = certify_archive(args.archive.resolve(), performance=args.performance)
+    except (
+        ArchiveSmokeError,
+        native_smoke.CertificationError,
+        package_native.NativePackageError,
+        OSError,
+        subprocess.TimeoutExpired,
+        tarfile.TarError,
+        zipfile.BadZipFile,
+        json.JSONDecodeError,
+    ) as error:
+        print(f"native archive smoke failed: {error}")
+        return 1
+    evidence["ok"] = True
+    print(json.dumps(evidence, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
