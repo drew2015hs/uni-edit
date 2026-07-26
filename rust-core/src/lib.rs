@@ -6,6 +6,7 @@
 pub mod apply_spec;
 pub mod candidate;
 pub mod config;
+pub mod creation;
 pub mod doctor;
 pub mod explain;
 pub mod fs_safety;

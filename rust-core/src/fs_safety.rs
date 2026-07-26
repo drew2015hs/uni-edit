@@ -200,7 +200,7 @@ fn snapshot_error(path: &Path, error: std::io::Error, initial: bool) -> UniEditE
     UniEditError::new(code, message)
 }
 
-fn metadata_snapshot(metadata: &Metadata) -> MetadataSnapshot {
+pub(crate) fn metadata_snapshot(metadata: &Metadata) -> MetadataSnapshot {
     platform_metadata_snapshot(metadata)
 }
 
