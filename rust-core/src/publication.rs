@@ -200,18 +200,15 @@ pub fn publish_prepared_with<I: PublicationIo>(
     Ok(write_payload(candidate, &refreshed, verification))
 }
 
-fn publish_changed<I: PublicationIo>(candidate: &PreparedCandidate, io: &mut I) -> UeResult<()> {
-    let target = &candidate.loaded.path;
-    let metadata = candidate.loaded.metadata.as_ref().ok_or_else(|| {
-        UniEditError::new(
-            "concurrent_modification",
-            format!("missing file snapshot for {}", target.display()),
-        )
-    })?;
+pub fn stage_bytes_with<I: PublicationIo>(
+    target: &Path,
+    data: &[u8],
+    metadata: &MetadataSnapshot,
+    io: &mut I,
+) -> UeResult<PathBuf> {
     fs_safety::ensure_supported_metadata(target, Some(metadata))?;
-
     let (staged, mut handle) = io.create_stage(target)?;
-    if let Err(error) = io.write_all(target, &mut handle, &candidate.output_bytes) {
+    if let Err(error) = io.write_all(target, &mut handle, data) {
         drop(handle);
         return Err(cleanup_after_failure(io, &staged, error));
     }
@@ -228,6 +225,18 @@ fn publish_changed<I: PublicationIo>(candidate: &PreparedCandidate, io: &mut I) 
     if let Err(error) = io.sync_metadata(target, &staged) {
         return Err(cleanup_after_failure(io, &staged, error));
     }
+    Ok(staged)
+}
+
+fn publish_changed<I: PublicationIo>(candidate: &PreparedCandidate, io: &mut I) -> UeResult<()> {
+    let target = &candidate.loaded.path;
+    let metadata = candidate.loaded.metadata.as_ref().ok_or_else(|| {
+        UniEditError::new(
+            "concurrent_modification",
+            format!("missing file snapshot for {}", target.display()),
+        )
+    })?;
+    let staged = stage_bytes_with(target, &candidate.output_bytes, metadata, io)?;
     if let Err(error) = io.target_barrier(candidate) {
         return Err(cleanup_after_failure(io, &staged, error));
     }

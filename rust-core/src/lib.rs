@@ -4,6 +4,7 @@
 // external-process boundaries, and mutation state machines live here.
 
 pub mod apply_spec;
+pub mod batch_publication;
 pub mod candidate;
 pub mod config;
 pub mod creation;
