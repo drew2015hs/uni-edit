@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
 import sys
 import unittest
 from pathlib import Path
+
+from corpus.runner import missing_capabilities
 
 ROOT = Path(__file__).resolve().parent.parent
 RUST_CORE_DIR = ROOT / "rust-core"
@@ -147,8 +150,24 @@ class RustCorpusTests(unittest.TestCase):
             timeout=600,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        expected = len(RUST_NATIVE_CASES)
-        self.assertIn(f"{expected}/{expected} corpus cases passed", result.stdout)
+        unavailable: list[tuple[str, list[str]]] = []
+        for case_name in RUST_NATIVE_CASES:
+            case_path = ROOT / "corpus" / "cases" / f"{case_name}.json"
+            case = json.loads(case_path.read_text(encoding="utf-8"))
+            missing = missing_capabilities(case)
+            if missing:
+                unavailable.append((case_name, missing))
+        runnable = len(RUST_NATIVE_CASES) - len(unavailable)
+        self.assertIn(f"{runnable}/{runnable} corpus cases passed", result.stdout)
+        if unavailable:
+            self.assertIn(f"; {len(unavailable)} skipped", result.stdout)
+            for case_name, missing in unavailable:
+                self.assertIn(
+                    f"skip {case_name}: unavailable capabilities {', '.join(missing)}",
+                    result.stdout,
+                )
+        else:
+            self.assertNotIn(" skipped", result.stdout)
 
 
 if __name__ == "__main__":

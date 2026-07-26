@@ -74,6 +74,10 @@ jobs:
         run: cargo test --manifest-path rust-core/Cargo.toml --locked
       - name: Build release core
         run: cargo build --manifest-path rust-core/Cargo.toml --release --locked
+      - name: Release manifest consistency
+        run: python scripts/release_checks.py
+      - name: Installed native certification
+        run: python scripts/native_smoke.py --binary rust-core/target/release/uni-edit-rs --performance
       - name: Python/Rust differential corpus
         env:
           UNI_EDIT_REQUIRE_RUST: "1"
