@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import os
-import shlex
 import subprocess
 import tempfile
 import unittest
@@ -14,14 +13,34 @@ HOOKS_DIR = REPO_ROOT / "hooks"
 HOOK_TEST_TMP = REPO_ROOT / "tests" / "_hook_tmp"
 
 
+def native_binary() -> Path:
+    explicit = os.environ.get("UNI_EDIT_NATIVE_BIN")
+    if explicit:
+        candidate = Path(explicit).resolve()
+        if candidate.is_file():
+            return candidate
+        raise RuntimeError(f"UNI_EDIT_NATIVE_BIN does not exist: {candidate}")
+
+    suffix = ".exe" if os.name == "nt" else ""
+    for profile in ("release", "debug"):
+        candidate = REPO_ROOT / "rust-core" / "target" / profile / f"uni-edit-rs{suffix}"
+        if candidate.is_file():
+            return candidate
+    raise RuntimeError(
+        "native hook tests require a built Rust CLI; run "
+        "cargo build --manifest-path rust-core/Cargo.toml --locked"
+    )
+
+
 def run_hook(
     name: str,
-    payload: dict,
+    payload: dict[str, object],
     *,
     cwd: Path | None = None,
     env: dict[str, str] | None = None,
 ) -> tuple[int, str]:
     run_env = os.environ.copy()
+    run_env["UNI_EDIT_NATIVE_BIN"] = str(native_binary())
     run_env["UNI_EDIT_REPO_ROOT"] = str(REPO_ROOT)
     run_env.pop("CLAUDE_PLUGIN_ROOT", None)
     if env:
@@ -33,31 +52,6 @@ def run_hook(
         capture_output=True,
         check=False,
         cwd=str(cwd or REPO_ROOT),
-        env=run_env,
-    )
-    return completed.returncode, completed.stdout.strip()
-
-
-def run_lib_python(
-    command: str,
-    arg: str = "",
-    *,
-    env: dict[str, str] | None = None,
-) -> tuple[int, str]:
-    run_env = os.environ.copy()
-    run_env["UNI_EDIT_REPO_ROOT"] = str(REPO_ROOT)
-    run_env.pop("CLAUDE_PLUGIN_ROOT", None)
-    if env:
-        run_env.update(env)
-    script = f'source "{HOOKS_DIR}/lib.sh" && _hook_python {shlex.quote(command)}'
-    if arg:
-        script += f" {shlex.quote(arg)}"
-    completed = subprocess.run(
-        ["bash", "-c", script],
-        text=True,
-        capture_output=True,
-        check=False,
-        cwd=str(REPO_ROOT),
         env=run_env,
     )
     return completed.returncode, completed.stdout.strip()
@@ -158,16 +152,23 @@ class HookTests(unittest.TestCase):
         self.assertNotIn("# Using uni-edit", context)
         self.assertNotIn("next_action", payload)
 
-    def test_entry_hooks_use_one_python_decision_and_windows_fails_visibly(self) -> None:
+    def test_entry_hooks_delegate_once_to_native_transport(self) -> None:
         for name in ("pre-tool-guard", "pre-tool-bash-guard", "post-tool-verify"):
             with self.subTest(name=name):
                 hook_text = (HOOKS_DIR / name).read_text(encoding="utf-8")
-                self.assertEqual(hook_text.count("_hook_python"), 1)
-                self.assertNotIn("$(cat", hook_text)
+                self.assertEqual(hook_text.count("run_native_hook"), 1)
+                self.assertNotIn("_hook_python", hook_text)
+                self.assertNotIn("HOOK_INPUT", hook_text)
+
+        library = (HOOKS_DIR / "lib.sh").read_text(encoding="utf-8")
+        self.assertIn('exec "${cli}" __hook "${kind}"', library)
+        self.assertNotIn("python3", library)
+        self.assertNotIn("_hook_python", library)
 
         windows_runner = (HOOKS_DIR / "run-hook.cmd").read_text(encoding="utf-8")
-        self.assertIn("Git Bash was not found", windows_runner)
-        self.assertIn("exit /b 1", windows_runner)
+        self.assertIn('__hook "%HOOK_NAME%"', windows_runner)
+        self.assertIn("native hook unavailable", windows_runner)
+        self.assertIn("SessionStart unavailable", windows_runner)
 
     def test_pre_tool_guard_allows_file_without_config(self) -> None:
         with tempfile.TemporaryDirectory(
@@ -336,100 +337,6 @@ class HookTests(unittest.TestCase):
                     "deny",
                 )
 
-    def test_bash_should_verify_changed(self) -> None:
-        cases = [
-            ("uni-edit read file.txt --json", 1),
-            ("uni-edit read file.txt --find anchor --agent", 1),
-            ("uni-edit read file.txt --find=--dry-run --agent", 1),
-            ("uni-edit read file.txt --find 'a > b; c | d' --agent", 1),
-            ("uni-edit inspect file.txt --json", 1),
-            ("uni-edit verify file.txt --json", 1),
-            ("uni-edit preview edit.json --agent", 1),
-            ("uni-edit diff file.txt --agent", 1),
-            ("uni-edit apply edit.json --dry-run --agent", 1),
-            (
-                "uni-edit apply - --agent <<'JSON'\n"
-                '{"file":"x","edits":[{"new":"--dry-run"}]}\n'
-                "JSON",
-                0,
-            ),
-            ("uni-edit init --scan --agent", 1),
-            ("uni-edit config check --agent", 1),
-            ("uni-edit explain file.txt --agent", 1),
-            ("uni-edit doctor --agent", 1),
-            ("uni-edit create new.txt --content hello --agent", 0),
-            ("uni-edit create --help", 1),
-            (
-                "uni-edit patch sample.txt change.diff "
-                "--expect-hash abc123 --agent",
-                0,
-            ),
-            (
-                "uni-edit patch sample.txt change.diff "
-                "--expect-hash abc123 --dry-run --agent",
-                1,
-            ),
-            (
-                "uni-edit patch sample.txt - --expect-hash abc123 --agent <<'PATCH'\n"
-                "@@ -1 +1 @@\n-before\n+--dry-run\nPATCH",
-                0,
-            ),
-            (
-                "uni-edit patch --expect-hash abc123 sample.txt -- --dry-run",
-                0,
-            ),
-            (
-                "uni-edit patch --expect-hash abc123 sample.txt -- --help",
-                0,
-            ),
-            ("uni-edit apply -- --dry-run", 0),
-            ("uni-edit patch --help", 1),
-            ("uni-edit replace file.txt --old-file /tmp/o --new-file /tmp/n", 0),
-            ("uni-edit replace --help", 1),
-            ("uni-edit apply --help", 1),
-            ("ls -la LegacySrc", 1),
-            ("sed -i 's/a/b/' file.txt", 0),
-            ("echo $CLAUDE_PLUGIN_ROOT 2>/dev/null || true", 1),
-            ("echo hi > /tmp/out.txt", 0),
-            ("cp source.txt target.txt", 0),
-            ("truncate -s 0 target.txt", 0),
-            ("dd if=/dev/null of=target.txt", 0),
-            ("touch target.txt", 0),
-            ("rm target.txt", 0),
-            ('python3 -c \'open("target.txt","w").write("x")\'', 0),
-            ('node -e \'require("fs").writeFileSync("target.txt", "x")\'', 0),
-        ]
-        for command, expected_rc in cases:
-            with self.subTest(command=command):
-                rc, _ = run_lib_python("bash_should_verify_changed", command)
-                self.assertEqual(rc, expected_rc)
-
-    def test_has_write_pattern_quote_aware_redirects(self) -> None:
-        cases = [
-            # Quoted/escaped > should not be treated as redirect.
-            ('git commit -m "Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>"', 1),
-            ("git commit -m 'ticket: foo > bar'", 1),
-            ('echo "x > y"', 1),
-            ('echo "x >> y"', 1),
-            ('echo "foo \\u003e bar"', 1),
-            ('echo \\u003e file.txt', 1),
-            # Real redirects outside quotes are still caught.
-            ("echo hi > /tmp/out.txt", 0),
-            ("echo hi >> /tmp/out.txt", 0),
-            ("echo hi 2> managed.txt", 0),
-            ("echo hi 2>/dev/null", 1),
-            # Code-level writes inside strings are still caught.
-            ('python3 -c \'open("managed.txt","w").write("x")\'', 0),
-            ('bash -c "echo x | tee managed.txt"', 0),
-            ("cp source.txt managed.txt", 0),
-            ("truncate -s 0 managed.txt", 0),
-            ("dd if=/dev/null of=managed.txt", 0),
-        ]
-        for command, expected_rc in cases:
-            with self.subTest(command=command):
-                rc, _ = run_lib_python("has_write_pattern", command)
-                self.assertEqual(rc, expected_rc)
-
     def test_post_tool_verify_skips_read_only_bash(self) -> None:
         with self.isolated_temp_dir() as temp_dir:
             root = Path(temp_dir)
@@ -468,22 +375,6 @@ class HookTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(output, "{}")
 
-    def test_filter_new_messages_dedupes_session_warnings(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="uni-edit-dedup-", dir="/tmp") as temp_dir:
-            env = {
-                "TMPDIR": temp_dir,
-                "CLAUDE_CODE_SESSION_ID": "dedup-test",
-            }
-            payload = json.dumps(["same issue", "same issue", "new issue"])
-            _, first = run_lib_python("filter_new_messages_report", payload, env=env)
-            _, second = run_lib_python(
-                "filter_new_messages_report",
-                json.dumps(["same issue", "another new issue"]),
-                env=env,
-            )
-            self.assertEqual(first.splitlines(), ["same issue", "new issue"])
-            self.assertEqual(second.splitlines(), ["another new issue"])
-
     def test_post_tool_verify_skips_write_outside_managed_scope(self) -> None:
         with tempfile.TemporaryDirectory(
             dir="/tmp",
@@ -517,47 +408,6 @@ class HookTests(unittest.TestCase):
 
         self.assertEqual(code, 0)
         self.assertEqual(output, "{}")
-
-    def test_allows_compound_uni_edit_only(self) -> None:
-        cases = [
-            ("uni-edit read file.txt --json", 0),
-            ("uni-edit read file.txt --find anchor --agent", 0),
-            ("uni-edit read --continue uec2.abc_def-123.xyz --agent", 0),
-            ("uni-edit read file.txt --find 'a > b; c | d < e $()' --agent", 0),
-            ("uni-edit read file.txt --find '>' --agent", 0),
-            ('uni-edit read file.txt --find "a > b" --agent', 0),
-            ("uni-edit read file.txt --json && uni-edit verify file.txt --json", 0),
-            ("uni-edit preview edit.json --agent && uni-edit diff file.txt --agent", 0),
-            ("uni-edit replace file.txt --old a --new b && git commit -m msg", 1),
-            ("uni-edit read file.txt --json; git status", 1),
-            ("uni-edit read file.txt --json || true", 1),
-            ("uni-edit read file.txt --json | tee file.txt", 1),
-            ("uni-edit read file.txt --json & git status", 1),
-            ("uni-edit read file.txt --json\ngit status", 1),
-            ("uni-edit read file.txt --json > file.txt", 1),
-            ("uni-edit read file.txt --find anchor --agent > output.json", 1),
-            ("uni-edit read --continue uec2.abc.xyz --agent > output.json", 1),
-            ('uni-edit read --continue "$(cp source.txt file.txt)" --agent', 1),
-            ('uni-edit read file.txt --find "$(cp source.txt file.txt)" --agent', 1),
-            ('uni-edit read "$(cp source.txt file.txt)" --json', 1),
-            ("uni-edit read 'name;with|operators.txt' --json", 0),
-            (
-                "uni-edit apply - --json <<'JSON'\n"
-                '{"file":"x","edits":[]}\n'
-                "JSON",
-                0,
-            ),
-            (
-                "uni-edit apply - --json <<'JSON'\n"
-                '{"file":"x","edits":[]}\n'
-                "JSON\ncp source.txt file.txt",
-                1,
-            ),
-        ]
-        for command, expected_rc in cases:
-            with self.subTest(command=command):
-                rc, _ = run_lib_python("allows_compound_uni_edit", command)
-                self.assertEqual(rc, expected_rc)
 
     def test_pre_tool_bash_guard_denies_compound_uni_edit_with_git(self) -> None:
         code, output = run_hook(

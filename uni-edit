@@ -1,16 +1,27 @@
-#!/usr/bin/env python3
-from __future__ import annotations
+#!/bin/sh
 
-import sys
-from pathlib import Path
+set -eu
 
-ROOT = Path(__file__).resolve().parent
-SRC = ROOT / "src"
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
+REPO_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 
-from uni_edit.cli import main
+if [ -n "${UNI_EDIT_NATIVE_BIN:-}" ]; then
+  if [ ! -x "${UNI_EDIT_NATIVE_BIN}" ]; then
+    printf 'uni-edit: UNI_EDIT_NATIVE_BIN is not executable: %s\n' "${UNI_EDIT_NATIVE_BIN}" >&2
+    exit 126
+  fi
+  exec "${UNI_EDIT_NATIVE_BIN}" "$@"
+fi
 
+for candidate in \
+  "${REPO_ROOT}/rust-core/target/release/uni-edit-rs" \
+  "${REPO_ROOT}/rust-core/target/release/uni-edit-rs.exe" \
+  "${REPO_ROOT}/rust-core/target/debug/uni-edit-rs" \
+  "${REPO_ROOT}/rust-core/target/debug/uni-edit-rs.exe"; do
+  if [ -x "${candidate}" ]; then
+    exec "${candidate}" "$@"
+  fi
+done
 
-if __name__ == "__main__":
-    raise SystemExit(main())
+printf '%s\n' 'uni-edit: native development binary is not built.' >&2
+printf '%s\n' 'next_action: cargo build --manifest-path rust-core/Cargo.toml --locked' >&2
+exit 127

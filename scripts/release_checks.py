@@ -82,6 +82,12 @@ def check_repository(root: Path = ROOT) -> str:
     )
     if dynamic_version != "uni_edit.__version__":
         errors.append("setuptools dynamic version must read uni_edit.__version__")
+    expected_scripts = {"uni-edit-reference": "uni_edit.cli:main"}
+    if project.get("scripts") != expected_scripts:
+        errors.append(
+            "Python distribution must publish only the uni-edit-reference "
+            "console script"
+        )
 
     for relative_path, keys in VERSION_MIRRORS:
         path = root / relative_path
@@ -164,6 +170,7 @@ def check_artifacts(dist_dir: Path, version: str) -> None:
                 "uni_edit/cli.py",
                 "uni_edit/py.typed",
                 ".dist-info/METADATA",
+                ".dist-info/entry_points.txt",
                 "LICENSE",
             ),
             "wheel",
@@ -172,7 +179,23 @@ def check_artifacts(dist_dir: Path, version: str) -> None:
             raise ReleaseCheckError("wheel contains Python cache artifacts")
         if any(name.startswith("tests/") for name in wheel_names):
             raise ReleaseCheckError("wheel contains repository tests")
-        metadata_name = next(name for name in wheel_names if name.endswith(".dist-info/METADATA"))
+
+        entry_name = next(
+            name for name in wheel_names if name.endswith(".dist-info/entry_points.txt")
+        )
+        entry_points = archive.read(entry_name).decode("utf-8")
+        expected_entry_points = (
+            "[console_scripts]\n"
+            "uni-edit-reference = uni_edit.cli:main\n"
+        )
+        if entry_points != expected_entry_points:
+            raise ReleaseCheckError(
+                f"wheel console-script boundary mismatch: {entry_points!r}"
+            )
+
+        metadata_name = next(
+            name for name in wheel_names if name.endswith(".dist-info/METADATA")
+        )
         metadata = archive.read(metadata_name).decode("utf-8")
         for field in (
             "Name: uni-edit",

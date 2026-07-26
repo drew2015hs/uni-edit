@@ -5,8 +5,4 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=lib.sh
 source "${SCRIPT_DIR}/lib.sh"
-export UNI_EDIT_REPO_ROOT="${_REPO_ROOT}"
-
-input="$(</dev/stdin)"
-export HOOK_INPUT="$input"
-_hook_python pre_tool_guard_decision
+run_native_hook pre-tool-guard

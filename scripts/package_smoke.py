@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from importlib.metadata import distribution
 import os
 from pathlib import Path
 import subprocess
@@ -9,8 +10,16 @@ from uni_edit import __version__
 
 
 def main() -> int:
+    entry_points = {
+        entry.name
+        for entry in distribution("uni-edit").entry_points
+        if entry.group == "console_scripts"
+    }
+    if entry_points != {"uni-edit-reference"}:
+        raise SystemExit(f"unexpected installed console scripts: {sorted(entry_points)}")
+
     scripts_dir = Path(sysconfig.get_path("scripts"))
-    script_name = "uni-edit.exe" if os.name == "nt" else "uni-edit"
+    script_name = "uni-edit-reference.exe" if os.name == "nt" else "uni-edit-reference"
     executable = scripts_dir / script_name
     if not executable.is_file():
         raise SystemExit(f"installed console script was not found at {executable}")

@@ -1237,6 +1237,9 @@ mod tests {
             "uni-edit read file.txt --json\ngit status",
             "uni-edit read file.txt --json > file.txt",
             "uni-edit read file.txt --find anchor --agent > output.json",
+            "uni-edit read --continue uec2.abc.xyz --agent > output.json",
+            r#"uni-edit read --continue "$(cp source.txt file.txt)" --agent"#,
+            r#"uni-edit read file.txt --find "$(cp source.txt file.txt)" --agent"#,
             r#"uni-edit read "$(cp source.txt file.txt)" --json"#,
             "uni-edit apply - --json <<'JSON'\n{}\nJSON\ncp source.txt file.txt",
             "uni-edit patch sample.txt - --expect-hash abc --agent <<PATCH\n@@ -1 +1 @@\n-a\n+b\nPATCH",
@@ -1250,6 +1253,9 @@ mod tests {
     fn changed_verification_is_limited_to_real_writes() {
         let no_verify = [
             "uni-edit read file.txt --json",
+            "uni-edit read file.txt --find anchor --agent",
+            "uni-edit read file.txt --find=--dry-run --agent",
+            "uni-edit read file.txt --find 'a > b; c | d' --agent",
             "uni-edit inspect file.txt --json",
             "uni-edit verify file.txt --json",
             "uni-edit preview edit.json --agent",
@@ -1263,7 +1269,9 @@ mod tests {
             "uni-edit patch sample.txt change.diff --expect-hash abc --dry-run --agent",
             "uni-edit patch --help",
             "uni-edit replace --help",
+            "uni-edit apply --help",
             "ls -la LegacySrc",
+            "echo $CLAUDE_PLUGIN_ROOT 2>/dev/null || true",
         ];
         for command in no_verify {
             assert!(!bash_should_verify_changed(command), "{command}");
@@ -1272,14 +1280,21 @@ mod tests {
         let verify = [
             "uni-edit create new.txt --content hello --agent",
             "uni-edit patch sample.txt change.diff --expect-hash abc --agent",
-            "uni-edit replace file.txt --old a --new b --expect-hash abc --agent",
+            "uni-edit patch sample.txt - --expect-hash abc --agent <<'PATCH'\n@@ -1 +1 @@\n-a\n+--dry-run\nPATCH",
+            "uni-edit patch --expect-hash abc sample.txt -- --dry-run",
+            "uni-edit patch --expect-hash abc sample.txt -- --help",
+            "uni-edit replace file.txt --old-file /tmp/o --new-file /tmp/n",
             "uni-edit apply edit.json --agent",
+            "uni-edit apply - --agent <<'JSON'\n{\"file\":\"x\",\"edits\":[{\"new\":\"--dry-run\"}]}\nJSON",
+            "uni-edit apply -- --dry-run",
             "echo hi > /tmp/out.txt",
             "cp source.txt target.txt",
             "truncate -s 0 target.txt",
             "dd if=/dev/null of=target.txt",
             "touch target.txt",
             "rm target.txt",
+            "sed -i 's/a/b/' file.txt",
+            r#"python3 -c 'open("target.txt","w").write("x")'"#,
             r#"node -e 'require("fs").writeFileSync("target.txt", "x")'"#,
         ];
         for command in verify {

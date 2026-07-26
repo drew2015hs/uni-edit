@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-UNI_EDIT = ROOT / "uni-edit"
+UNI_EDIT = ROOT / "uni-edit-reference"
 
 
 class CliEntryTests(unittest.TestCase):

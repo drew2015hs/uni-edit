@@ -16,6 +16,14 @@
 2. agent adapter：把“必须通过 `uni-edit`”注入 Claude Code、Codex、OpenCode 等工具。
 3. project policy：通过配置、文档和测试把行为固定下来。
 
+用户默认 CLI 与 adapter hook 均由 Rust 实现，不依赖 Python。发行归档把
+`bin/uni-edit[.exe]` 与 `share/uni-edit` 作为同版本 payload 安装；稳定入口切换
+时二者保持配对，旧 payload 留作显式离线回滚。四个受支持 target 必须在匹配
+原生主机上通过归档安装、完整 corpus、doctor 和无 Python hook 冒烟。
+
+Python 实现仅以 `uni-edit-reference` 存在，作为夹具录制和差分 oracle；产品
+`uni-edit`、hooks 与安装器没有 reference dispatch 或自动 fallback。
+
 ## 设计原则
 
 ### 1. bytes 才是真相
@@ -326,7 +334,7 @@ BOM 或编码的纯画像变化单独输出，不靠不可见字符制造噪声�
   遮蔽的规则；
 - `explain FILE` 汇总配置根、命中规则、managed 决策、文件画像、风险与
   建议，不执行编码迁移；
-- `doctor` 检查 Python/CLI/config/Git/adapter，并明确报告
+- `doctor` 检查原生 executable、安装布局、config、Git 与 adapter，并明确报告
   `hard_guardrail`、`guidance_only` 或 `unavailable`；adapter 证据按宿主
   分离为 bootstrap、skill、hook、native-write guard、post-write verify
   及精确 artifact issue，不能用 Claude 文件替别的宿主证明能力。

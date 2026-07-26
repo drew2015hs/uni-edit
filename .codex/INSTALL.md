@@ -1,23 +1,29 @@
 # Installing uni-edit support in Codex
 
-If you are working inside this repository, `AGENTS.md` is already enough to establish the policy.
+Install the matching native release archive first and put its `bin` directory
+on PATH. Codex uses the Rust `uni-edit` executable; Python is not required.
 
-For reusable skill discovery, expose the skill directory to Codex:
+If the current repository contains this project's `AGENTS.md`, its policy
+automatically routes managed-file reads and writes through `./uni-edit`.
+For reusable discovery in other repositories, link the actual skill directory:
 
 ```bash
 mkdir -p ~/.agents/skills
-ln -s /ABS/PATH/TO/uni_edit_tool/skills ~/.agents/skills/uni-edit
+ln -s ~/.local/share/uni-edit/skills/using-uni-edit \
+  ~/.agents/skills/using-uni-edit
 ```
 
-Restart Codex after creating the symlink.
+For a source checkout, replace the source path with
+`/ABS/PATH/TO/uni_edit_tool/skills/using-uni-edit`. Restart Codex after creating
+the link.
 
-Once installed, Codex can discover `using-uni-edit`; its compact
-`BOOTSTRAP.md` covers routine edits and the full `SKILL.md` provides details on
-demand. `AGENTS.md` remains the repository-policy transport.
+Codex selects `using-uni-edit` automatically when its description matches a
+mixed-encoding, BOM-sensitive, or line-ending-sensitive task; the user does not
+need to name the skill on every request. `BOOTSTRAP.md` covers routine work and
+`SKILL.md` provides the detailed two-call workflow.
 
-This integration is guidance-only and does not prove a native-write guard or
-post-write hook. Check its artifacts without borrowing another host's hook
-status:
+This adapter is guidance-only and does not claim a host-native pre/post hook.
+Verify its exact installed capability with:
 
 ```bash
 uni-edit doctor --adapter codex --agent

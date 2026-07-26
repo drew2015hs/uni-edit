@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted (2026-06-17)
+Superseded (2026-07-27 by ADR-0051)
 
 ## Context
 
@@ -32,6 +32,15 @@ Resolution order by layer:
 - consumer-repo-b and similar repos ship `./uni-edit` for collaborators who skip global install.
 - Plugin cache version bumps require re-running `install-cli-path.sh` (symlink target updates automatically if pointed at cache; reinstall picks newest version).
 - ADR-0002 (defer MCP) unchanged; PATH install is orthogonal to Phase 2 MCP.
+
+## Superseding outcome
+
+ADR-0051 keeps PATH as the agent-facing command boundary but replaces the
+plugin-cache launcher and unversioned symlink installation. Native archives now
+install a version-matched Rust binary and adapter tree; enforcing hooks resolve
+that binary or the native PATH command and never dispatch to Python. The
+source-only `scripts/install-cli-path.sh` accepts an already-built native binary
+and is not the release installer.
 
 ## References
 

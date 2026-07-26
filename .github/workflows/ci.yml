@@ -16,15 +16,20 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
+      - uses: dtolnay/rust-toolchain@1.94.1
       - name: Install quality tools
         run: python -m pip install --disable-pip-version-check -e ".[quality]"
+      - name: Build native hook test binary
+        run: cargo build --manifest-path rust-core/Cargo.toml --locked
       - name: Ruff
         run: python -m ruff check .
       - name: Mypy
-        run: python -m mypy src scripts/package_native.py scripts/native_archive_smoke.py scripts/native_manifest.py
+        run: python -m mypy src scripts/package_native.py scripts/native_archive_smoke.py scripts/native_manifest.py tests/test_hooks.py
       - name: Documentation consistency
         run: python scripts/docs_checks.py
       - name: Unit tests
+        env:
+          UNI_EDIT_NATIVE_BIN: rust-core/target/debug/uni-edit-rs
         run: python -m unittest discover -v
 
   package-smoke:

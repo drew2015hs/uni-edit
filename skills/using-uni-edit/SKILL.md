@@ -37,24 +37,32 @@ omitted material is required. Never assemble an anchor from partial output.
 
 ## CLI command
 
-Run `uni-edit` as a normal shell command. Claude Code Bash does **not** inherit `$CLAUDE_PLUGIN_ROOT`.
+Run the installed native `uni-edit` as a normal shell command. User-side commands
+and enforcing hooks require no Python runtime.
 
 Resolution order for **agent Bash** (first match wins):
 
-1. `uni-edit` on `PATH` (recommended: `scripts/install-cli-path.sh` from the plugin repo)
-2. `./uni-edit` in the consumer project root (thin wrapper; ship this in consumer repos)
-3. **Never** hardcode absolute paths such as `/Users/.../uni_edit_tool/uni-edit` or plugin-cache directories
-4. **Never** search the filesystem for `uni-edit`
+1. native `uni-edit` on `PATH` (recommended)
+2. `./uni-edit` in the consumer project root, only when it is a thin wrapper to the PATH command
+3. **Never** invoke `uni-edit-reference` for repository work
+4. **Never** hardcode plugin-cache or source-checkout paths
+5. **Never** search the filesystem for `uni-edit`
 
-Hooks resolve `$CLAUDE_PLUGIN_ROOT/uni-edit` internally; agents should not depend on that variable.
+Install a release by extracting the matching native archive and running its
+`install.sh` or `install.ps1`. The versioned installer publishes the binary and
+adapter assets as one unit and retains explicit offline rollback.
 
-After plugin install, run once:
+For source development only, build first and link the actual binary:
 
 ```bash
-/path/to/uni_edit_tool/scripts/install-cli-path.sh
+cargo build --manifest-path rust-core/Cargo.toml --release --locked
+/path/to/uni_edit_tool/scripts/install-cli-path.sh \
+  /path/to/uni_edit_tool/rust-core/target/release/uni-edit-rs
 ```
 
-Ensure `~/.local/bin` is on `PATH` in shells that Claude Code uses.
+Ensure the selected prefix's `bin` directory is on `PATH` in shells used by the
+agent. Hooks resolve the version-matched native binary beside their installed
+`share/uni-edit` tree and fail visibly if it is unavailable.
 
 ## Consumer repo setup
 

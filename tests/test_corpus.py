@@ -110,7 +110,7 @@ class CorpusTests(unittest.TestCase):
                 sys.executable,
                 str(ROOT / "corpus" / "runner.py"),
                 "--cli",
-                str(ROOT / "uni-edit"),
+                str(ROOT / "uni-edit-reference"),
             ],
             capture_output=True,
             text=True,

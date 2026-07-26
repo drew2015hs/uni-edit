@@ -48,6 +48,25 @@ class ReleaseChecksTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.strip(), f"uni-edit {version}")
 
+    def test_default_and_reference_launchers_are_explicitly_separated(self) -> None:
+        version = release_checks.check_repository(ROOT)
+        native_launcher = (ROOT / "uni-edit").read_text(encoding="ascii")
+        reference_launcher = (ROOT / "uni-edit-reference").read_text(encoding="ascii")
+
+        self.assertNotIn("python", native_launcher.lower())
+        self.assertNotIn("uni-edit-reference", native_launcher)
+        self.assertIn("rust-core/target/release/uni-edit-rs", native_launcher)
+        self.assertTrue(reference_launcher.startswith("#!/usr/bin/env python3\n"))
+
+        reference = subprocess.run(
+            [str(ROOT / "uni-edit-reference"), "--version"],
+            capture_output=True,
+            check=False,
+            text=True,
+        )
+        self.assertEqual(reference.returncode, 0, reference.stderr)
+        self.assertEqual(reference.stdout.strip(), f"uni-edit {version}")
+
     def test_sdist_normalization_removes_archive_metadata_drift(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)

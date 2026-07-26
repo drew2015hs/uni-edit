@@ -77,11 +77,11 @@ Ship in the consumer repo (repo root):
 
 ## Setup checklist
 
-1. Run `scripts/install-cli-path.sh` once so `uni-edit` is on PATH.
+1. Run the matching native archive's `install.sh` / `install.ps1` and put its `bin` directory on PATH.
 2. Add global allowlist (read-only subcommands).
 3. Copy [`consumer-uni-edit.toml`](consumer-uni-edit.toml) to `.uni-edit.toml` in the consumer repo.
 4. Copy project template into `.claude/settings.local.json`.
-5. Add `./uni-edit` wrapper in consumer repo.
+5. Optionally add a `./uni-edit` wrapper that delegates only to the native PATH command.
 6. Prefer `uni-edit patch FILE -` for known-position edits and `uni-edit apply -`
    for structured edits. Both accept one quoted heredoc (for example,
    `<<'PATCH'`) without temporary files, repeated path fields, or compound Bash

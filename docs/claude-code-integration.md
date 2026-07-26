@@ -4,6 +4,12 @@
 优先级只在 [`findings/2026-07-23-deep-audit-and-roadmap.md`](findings/2026-07-23-deep-audit-and-roadmap.md)
 维护；下方 Phase 1/1.5 checklist 是历史证据，不是未完成计划。
 
+当前运行时边界由 ADR-0051 覆盖：用户 `uni-edit`、PreToolUse 与
+PostToolUse 判定全部由 Rust 执行；版本化原生归档同时安装 binary 与 adapter
+tree，hooks 不调用 Python，也不自动构建或 fallback。Python 只以
+`uni-edit-reference` 作为维护者差分 oracle。历史表格中关于早期 Python
+hook、plugin-cache launcher 或旧安装脚本的描述只记录当时 rollout。
+
 本文档整理 uni-edit 与 Claude Code 的集成设计，基于：
 
 - uni-edit 当前实现（CLI、plugin、skill、hooks）
@@ -543,7 +549,7 @@ flowchart TB
 | 2 | Bash 拦截 | **引号感知词法守卫** + 目标路径策略；仅作 guardrail，不是 shell sandbox |
 | 3 | verify 失败 | **软反馈**（`additionalContext`，不阻断） |
 | 4 | verify 触发 | Bash：**仅写操作后** `verify --changed` + **受管过滤** + **会话去重**；Edit/Write：每次 `verify FILE` |
-| 5 | CLI 路径 | **Plugin-bundled CLI 优先** → PATH fallback |
+| 5 | CLI 路径 | **版本匹配的已安装 Rust binary** → PATH 上的原生 `uni-edit`；缺失时可见失败，不转 Python |
 | 6 | plugin.json | **skills** 声明；Claude Code **自动加载** `hooks/hooks.json`，manifest 中勿重复声明 `hooks` |
 | 13 | MCP 时机 | ADR-0002 的验证门槛已满足；MCP 仅获得独立提案资格，并未自动进入路线图（ADR-0020） |
 | 7 | 平台范围 | **仅 Claude Code**（Cursor 暂不纳入） |
@@ -706,15 +712,21 @@ guard/post verify；仅有说明文件或别的宿主 hook 不会被误认为强
 
 ## 安装 plugin
 
-见 `.claude/INSTALL.md`。本地开发快速路径：
+见 `.claude/INSTALL.md`。发行用户先运行归档内的 `install.sh` /
+`install.ps1`，把 native `uni-edit` 放到 PATH，再将稳定的
+`share/uni-edit` 注册为 marketplace。
+
+本地开发快速路径必须先构建 Rust binary：
 
 ```bash
+cargo build --manifest-path rust-core/Cargo.toml --release --locked
 claude plugin marketplace add /path/to/uni_edit_tool
 claude plugin install uni-edit@uni-edit-dev --scope project
 claude plugin list   # 确认 uni-edit@uni-edit-dev enabled
 ```
 
-安装后在新会话中执行 `/reload-plugins` 以加载 hooks。
+安装后在新会话中执行 `/reload-plugins` 以加载 hooks，并运行
+`uni-edit doctor --adapter claude --agent` 验证版本匹配的原生运行时。
 
 ### MCP 候选（验证门槛已满足，仍需独立批准）
 

@@ -2,7 +2,7 @@
 
 > 面向 AI Agent 的字节保真文件编辑工具 —— 在混合编码（GBK / UTF-16 / BOM / CRLF）的仓库里，让 AI 改一行代码时不再悄悄毁掉整个文件。
 
-![Python](https://img.shields.io/badge/Python-3.12%2B-blue) ![Rust core](https://img.shields.io/badge/Rust%20core-read--only%20v1-orange) ![License](https://img.shields.io/badge/License-MIT-green)
+![Rust](https://img.shields.io/badge/Rust-native%20default-orange) ![Platforms](https://img.shields.io/badge/native-Linux%20%7C%20macOS%20%7C%20Windows-blue) ![License](https://img.shields.io/badge/License-MIT-green)
 
 ## 它解决什么问题
 
@@ -28,35 +28,70 @@ AI Agent 编辑文件时有一个典型的失败模式：
 - **精确输出预算**：`--agent` 模式按最终 compact JSON 字节/token 精确计量，超限按整行边界截断并发续读 token
 - **零模糊补丁**：`patch` 是严格 unified diff（无 offset 搜索、无 fuzz），坐标不符即拒绝
 - **策略即配置**：`.uni-edit.toml` 按 glob 定义每类路径的编码/换行/托管策略，首条匹配生效
-- **双核架构**：Python 参考实现 + Rust 并行核心（只读命令面，快 16–32 倍），共享同一份录制式黄金夹具库保证行为逐字节一致
+- **原生交付**：Rust 实现全部读写、诊断与 hook 能力；Python 仅保留为显式 maintainer reference，80/80 录制式黄金夹具逐字节锁定双实现契约
 
 ## 安装
 
-需要 Python 3.12+。仓库内可直接使用本地运行器，无需安装：
+用户侧不需要 Python。发行版提供四个经过原生主机安装认证的归档：
+
+| 平台 | Target | 归档 |
+|---|---|---|
+| Linux x64 | `x86_64-unknown-linux-gnu` | `.tar.gz` |
+| macOS Apple Silicon | `aarch64-apple-darwin` | `.tar.gz` |
+| macOS Intel | `x86_64-apple-darwin` | `.tar.gz` |
+| Windows x64 | `x86_64-pc-windows-msvc` | `.zip` |
+
+从同一 release 下载目标归档、对应 `.sha256` sidecar 和 `SHA256SUMS`，校验后安装。
+
+POSIX：
 
 ```bash
-./uni-edit --version
-```
-
-或安装为全局 CLI：
-
-```bash
-python3 -m pip install .
+tar -xzf uni-edit-<version>-<target>.tar.gz
+cd uni-edit-<version>-<target>
+./install.sh                         # 默认前缀 $HOME/.local
+export PATH="${HOME}/.local/bin:${PATH}"
 uni-edit --version
 ```
 
-贡献者使用可编辑安装并带上质量/发布工具：
+Windows PowerShell：
 
-```bash
-python3 -m pip install -e ".[quality,release]"
+```powershell
+Expand-Archive uni-edit-<version>-x86_64-pc-windows-msvc.zip
+cd uni-edit-<version>-x86_64-pc-windows-msvc
+.\install.ps1                       # 默认 %LOCALAPPDATA%\Programs\uni-edit
+uni-edit.exe --version
 ```
 
-可选：构建 Rust 只读核心（`read` / `inspect` / `config check` / `policy`，输出与 Python 核心逐字节一致）：
+安装器保留不可变旧版本，不联网、不改 shell profile。可离线列出并显式回滚：
+
+```bash
+./install.sh --list
+./install.sh --rollback <version-target>
+```
+
+```powershell
+.\install.ps1 -List
+.\install.ps1 -Rollback <version-target>
+```
+
+### 从源码开发
+
+仓库根目录的 `./uni-edit` 是 fail-closed Rust 开发入口；它只运行显式、release
+或 debug 原生二进制，缺失时提示构建，绝不自动调用 Cargo 或降级到 Python：
 
 ```bash
 cargo build --manifest-path rust-core/Cargo.toml --release --locked
-./rust-core/target/release/uni-edit-rs read path/to/file --agent
+./uni-edit --version
 ```
+
+贡献者需要 Python 参考实现、质量和发布工具时：
+
+```bash
+python3 -m pip install -e ".[quality,release]"
+uni-edit-reference --version
+```
+
+`uni-edit-reference` 仅用于差分、夹具录制和维护诊断，不是用户侧运行时。
 
 ## 快速开始
 
@@ -193,6 +228,9 @@ managed = true
 
 本仓库自带多层适配：
 
+所有适配器资产与 native binary 由同一个版本化 payload 发布；Claude 的 enforcing
+hooks 直接调用 Rust，其他宿主只声明自身实际具备的引导能力。
+
 | 宿主 | 形态 | 能力 |
 |---|---|---|
 | Claude Code | 插件（hooks + skill） | 硬护栏：拦截原生写 + 写后验证 |
@@ -223,19 +261,19 @@ CLI/hooks/skill 后的刷新清单见 [docs/claude-code-integration.md](docs/cla
 Bash hook 是防御性护栏而非 shell 解析器：对 `sed -i`、重定向、混合命令等按启发式
 拦截，配合最小权限与写后验证使用，不应把 hook 放行当作命令安全的证明。
 
-## 双核架构与性能
+## 原生核心、参考实现与性能
 
 CLI 的 JSON 输出就是 ABI（见 [docs/cli-json-contract.md](docs/cli-json-contract.md)）。
 行为由 80 个录制式黄金夹具（`corpus/`）冻结，其中 27 个富写入夹具会核对完整
 文件树、原始 stdin、模式与链接；任何实现只要给出可执行路径就能被
 `corpus/runner.py` 通过纯 subprocess 验证，纯转换另由五组共享向量锁定。
 
-在此契约下，`rust-core/` 提供与 Python 参考核心**并存**的纯 Rust 实现。它已原生
-实现全部 CLI 命令、编码/换行引擎和安全写入状态机，80/80 黄金夹具逐字节差分通过；
-覆盖 plain/JSON/agent、Python 严格 GBK、独占创建、零模糊 patch，以及批量 apply 的
-全量预检与条件回滚。S4.6 的三平台认证门禁还约束安装 smoke、恶意输入和性能预算：
+用户默认入口现为 `rust-core/` 产出的纯 Rust CLI；Python 实现只以
+`uni-edit-reference` 作为独立行为 oracle。两者共同通过 80/80 黄金夹具，Rust
+原生覆盖全部命令、编码/换行引擎、安全写入状态机和 adapter hook。四个受支持
+target 均在匹配原生主机上完成构建、安装、无 Python hook 与性能认证：
 
-| 场景（macOS，中位数） | Python 核心 | Rust 核心 | 原生工具参照 |
+| 场景（macOS，中位数） | Python reference | Rust 默认 CLI | 原生工具参照 |
 |---|---:|---:|---:|
 | `inspect`（GBK 小文件） | 88.8 ms | 5.5 ms | `cat` 2.4 ms |
 | `read --lines`（230KB） | 109.3 ms | 3.6 ms | `sed -n` 3.0 ms |
@@ -243,14 +281,14 @@ CLI 的 JSON 输出就是 ABI（见 [docs/cli-json-contract.md](docs/cli-json-co
 | `read --agent` 截断分页（5MB） | 1311.9 ms | 45.8 ms | `cat` 6.2 ms |
 | `read --find`（5MB，近末尾） | 1442.9 ms | 28.9 ms | `grep -n` 51.1 ms |
 
-Rust 核心的启动开销与 `cat` 同级（约 2.7 ms），搜索场景反超 `grep`；且每次调用
+Rust 默认 CLI 的启动开销与 `cat` 同级（约 2.7 ms），搜索场景反超 `grep`；且每次调用
 都附带编码检测、SHA-256 revision、换行分析与 JSON 计量这些原生工具不做的保障。
 
 ## 开发
 
 ```bash
 python -m ruff check .            # 静态检查
-python -m mypy src                # 严格类型检查
+python -m mypy src scripts/package_native.py scripts/native_archive_smoke.py scripts/native_manifest.py
 python scripts/docs_checks.py     # 文档不变量
 python -m unittest discover -v    # 全量测试（含 corpus 双核差分）
 python scripts/release_checks.py  # 版本一致性
@@ -261,15 +299,15 @@ cargo test --manifest-path rust-core/Cargo.toml --locked
 
 - `src/uni_edit/__init__.py` 是唯一版本源，`package.json`、插件清单与
   `rust-core/Cargo.toml` 是受检镜像；Rust 工具链由 `rust-toolchain.toml` 固定；
-- CI 在 Linux/macOS/Windows + Python 3.12 上安装冒烟，并在三平台强制执行 Rust
-  fmt、clippy、单元测试、release 构建和双核差分；Python 包构建可复现（同
-  `SOURCE_DATE_EPOCH` 双次构建字节一致），仅对 `v<版本>` 标签发布产物；
+- CI 在 Linux x64、macOS arm64、macOS Intel、Windows x64 上强制执行 Rust
+  fmt、clippy、单元/差分测试、release 构建、归档安装和无 Python adapter/hook
+  冒烟；汇总 job 校验完整四目标集合并生成 `SHA256SUMS`，标签发布只消费认证产物；
 - 设计文档见 [docs/architecture.md](docs/architecture.md)，决策记录见
   [docs/adr/](docs/adr/)，文档地图与生命周期见 [docs/README.md](docs/README.md)。
 
 ## 尚未实现
 
-AST 感知编辑、批量写入的持久恢复、MCP server，以及 Rust 核心的写命令面。
+AST 感知编辑、批量写入的跨进程持久恢复、MCP server，以及发行签名/平台 notarization。
 
 ## License
 

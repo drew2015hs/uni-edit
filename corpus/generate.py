@@ -5,7 +5,7 @@ masked streams, and final file bytes as corpus cases. Recording imports
 only runner helpers; validation (runner.py) never imports this module or
 uni_edit itself.
 
-Usage: python3 corpus/generate.py --cli ./uni-edit [--only NAME]
+Usage: python3 corpus/generate.py --cli ./uni-edit-reference [--only NAME]
 """
 
 from __future__ import annotations

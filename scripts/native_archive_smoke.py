@@ -217,35 +217,67 @@ def adapter_doctor_smoke(
     return passed
 
 
+def hook_wrapper_command(prefix: Path, target: str) -> list[str]:
+    hooks = prefix / "share" / "uni-edit" / "hooks"
+    if package_native.target_contract(target).executable_suffix:
+        command_processor = os.environ.get("COMSPEC") or shutil.which("cmd.exe")
+        if not command_processor:
+            raise ArchiveSmokeError("cmd.exe is required for the Windows hook smoke")
+        return [
+            str(Path(command_processor).resolve()),
+            "/d",
+            "/c",
+            str(hooks / "run-hook.cmd"),
+            "pre-tool-guard",
+        ]
+    return [str(hooks / "pre-tool-guard")]
+
+
 def native_hook_smoke(
     binary: Path,
     *,
+    prefix: Path,
+    target: str,
     workspace: Path,
     environment: dict[str, str],
 ) -> None:
-    target = workspace / "hook-managed.txt"
-    target.write_bytes(b"managed\n")
+    hooks = prefix / "share" / "uni-edit" / "hooks"
+    for asset in hooks.iterdir():
+        if asset.is_file() and "python" in asset.read_text(encoding="utf-8").lower():
+            raise ArchiveSmokeError(f"installed hook still references Python: {asset.name}")
+
+    managed_path = workspace / "hook-managed.txt"
+    managed_path.write_bytes(b"managed\n")
     payload = json.dumps(
         {
             "tool_name": "Edit",
-            "tool_input": {"file_path": str(target)},
+            "tool_input": {"file_path": str(managed_path)},
         }
     ).encode()
-    completed = subprocess.run(
-        [str(binary), "__hook", "pre-tool-guard"],
-        input=payload,
-        cwd=workspace,
-        env=environment,
-        check=False,
-        capture_output=True,
-        timeout=10,
-    )
-    require_success(completed, "installed native hook transport")
-    response = json.loads(completed.stdout)
-    if response.get("hookSpecificOutput", {}).get("permissionDecision") != "deny":
-        raise ArchiveSmokeError(
-            f"installed native hook did not deny managed Edit: {response!r}"
+    commands = {
+        "native transport": [str(binary), "__hook", "pre-tool-guard"],
+        "installed wrapper": hook_wrapper_command(prefix, target),
+    }
+    responses: dict[str, object] = {}
+    for label, command in commands.items():
+        completed = subprocess.run(
+            command,
+            input=payload,
+            cwd=workspace,
+            env=environment,
+            check=False,
+            capture_output=True,
+            timeout=10,
         )
+        require_success(completed, f"installed hook {label}")
+        response = json.loads(completed.stdout)
+        if response.get("hookSpecificOutput", {}).get("permissionDecision") != "deny":
+            raise ArchiveSmokeError(
+                f"installed hook {label} did not deny managed Edit: {response!r}"
+            )
+        responses[label] = response
+    if responses["native transport"] != responses["installed wrapper"]:
+        raise ArchiveSmokeError("installed hook wrapper changed the native hook response")
 
 
 def certify_archive(archive: Path, *, performance: bool) -> dict[str, object]:
@@ -279,6 +311,7 @@ def certify_archive(archive: Path, *, performance: bool) -> dict[str, object]:
         if not stable.is_file():
             raise ArchiveSmokeError(f"installer did not publish stable binary: {stable}")
         product_environment = without_python(dict(os.environ))
+        product_environment.pop("UNI_EDIT_NATIVE_BIN", None)
         product_environment["PATH"] = os.pathsep.join(
             [str(prefix / "bin"), tools_path]
         )
@@ -299,6 +332,8 @@ def certify_archive(archive: Path, *, performance: bool) -> dict[str, object]:
         )
         native_hook_smoke(
             stable,
+            prefix=prefix,
+            target=target,
             workspace=workspace,
             environment=product_environment,
         )
@@ -307,6 +342,7 @@ def certify_archive(archive: Path, *, performance: bool) -> dict[str, object]:
             **functional,
             "adapters": adapters,
             "checksum": True,
+            "hook_wrapper": True,
             "installer": "powershell" if os.name == "nt" else "sh",
             "native_hook": True,
             "python_on_path": False,

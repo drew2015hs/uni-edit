@@ -8,7 +8,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "uni-edit"
 dynamic = ["version"]
-description = "Byte-preserving editing tool for AI agents working with mixed encodings and line endings."
+description = "Python reference implementation for the native uni-edit byte-preserving CLI."
 readme = "README.md"
 requires-python = ">=3.12"
 license = { file = "LICENSE" }
@@ -40,7 +40,7 @@ release = [
 ]
 
 [project.scripts]
-uni-edit = "uni_edit.cli:main"
+uni-edit-reference = "uni_edit.cli:main"
 
 [tool.setuptools]
 package-dir = {"" = "src"}
