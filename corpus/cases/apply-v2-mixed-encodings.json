@@ -1,0 +1,100 @@
+{
+ "name": "apply-v2-mixed-encodings",
+ "files": {
+  ".uni-edit.toml": "W2RlZmF1bHRzXQplbmNvZGluZyA9ICJ1dGYtOCIKbmV3bGluZSA9ICJwcmVzZXJ2ZSIKbWFuYWdlZCA9IHRydWUKCltbcnVsZXNdXQpnbG9iID0gIiouY3BwIgplbmNvZGluZyA9ICJnYmsiCm5ld2xpbmUgPSAicHJlc2VydmUiCm1hbmFnZWQgPSB0cnVlCg==",
+  "one.txt": "Zmlyc3QK",
+  "two.cpp": "Ly8gxeTWw8Sjv+kNCmludCB2YWx1ZSA9IDE7DQppbnQgb3RoZXIgPSAyOw0K"
+ },
+ "steps": [
+  {
+   "argv": [
+    "read",
+    "one.txt",
+    "--agent"
+   ],
+   "exit": 0,
+   "stdout": {
+    "json": {
+     "revision": "b640e840b19d378660b32fb51ae18d67dccb4a8596a29e7bd72c1b2ae5928f41",
+     "risks": [],
+     "text": "first\n"
+    }
+   },
+   "stderr": ""
+  },
+  {
+   "argv": [
+    "read",
+    "two.cpp",
+    "--agent"
+   ],
+   "exit": 0,
+   "stdout": {
+    "json": {
+     "revision": "73b33ebba1bc3b18bc3be48da56ecf2e34c9a17b7c85267c2cad9519bdee8498",
+     "risks": [
+      "encoding:gbk",
+      "newline:crlf"
+     ],
+     "text": "// 配置模块\r\nint value = 1;\r\nint other = 2;\r\n"
+    }
+   },
+   "stderr": ""
+  },
+  {
+   "argv": [
+    "apply",
+    "-",
+    "--agent"
+   ],
+   "stdin_b64": "eyJ2ZXJzaW9uIjogMiwgImZpbGVzIjogW3siZmlsZSI6ICJvbmUudHh0IiwgImV4cGVjdF9oYXNoIjogIntzdGVwMC5yZXZpc2lvbn0iLCAiZWRpdHMiOiBbeyJvbGQiOiAiZmlyc3QiLCAibmV3IjogIkZJUlNUIn1dfSwgeyJmaWxlIjogInR3by5jcHAiLCAiZXhwZWN0X2hhc2giOiAie3N0ZXAxLnJldmlzaW9ufSIsICJlZGl0cyI6IFt7Im9sZCI6ICJpbnQgdmFsdWUgPSAxOyIsICJuZXciOiAiaW50IHZhbHVlID0gNDI7In1dfV19",
+   "exit": 0,
+   "stdout": {
+    "json": {
+     "ok": true,
+     "batch": true,
+     "status": "committed",
+     "preview": false,
+     "atomic_visibility": "per_file_only",
+     "count": 2,
+     "changed": 2,
+     "files": [
+      {
+       "path": "one.txt",
+       "status": "committed",
+       "changed": true,
+       "revision": "769de7aa90420fc20b613b9dba39e234821b286f19d63b9298583750d6359335",
+       "candidate_revision": "769de7aa90420fc20b613b9dba39e234821b286f19d63b9298583750d6359335",
+       "matches": 1
+      },
+      {
+       "path": "two.cpp",
+       "status": "committed",
+       "changed": true,
+       "revision": "f2e9ebe3a54e122301622ad45ba0a2b7df53ebe4fb268c53aa5052e508c6a221",
+       "candidate_revision": "f2e9ebe3a54e122301622ad45ba0a2b7df53ebe4fb268c53aa5052e508c6a221",
+       "matches": 1
+      }
+     ]
+    }
+   },
+   "stderr": ""
+  }
+ ],
+ "expect_files": {},
+ "expect_missing": [],
+ "expect_tree": {
+  ".uni-edit.toml": {
+   "type": "file",
+   "bytes_b64": "W2RlZmF1bHRzXQplbmNvZGluZyA9ICJ1dGYtOCIKbmV3bGluZSA9ICJwcmVzZXJ2ZSIKbWFuYWdlZCA9IHRydWUKCltbcnVsZXNdXQpnbG9iID0gIiouY3BwIgplbmNvZGluZyA9ICJnYmsiCm5ld2xpbmUgPSAicHJlc2VydmUiCm1hbmFnZWQgPSB0cnVlCg=="
+  },
+  "one.txt": {
+   "type": "file",
+   "bytes_b64": "RklSU1QK"
+  },
+  "two.cpp": {
+   "type": "file",
+   "bytes_b64": "Ly8gxeTWw8Sjv+kNCmludCB2YWx1ZSA9IDQyOw0KaW50IG90aGVyID0gMjsNCg=="
+  }
+ }
+}

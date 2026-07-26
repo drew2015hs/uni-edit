@@ -1,0 +1,62 @@
+{
+ "name": "patch-file-backed-source",
+ "files": {
+  ".uni-edit.toml": "W2RlZmF1bHRzXQplbmNvZGluZyA9ICJ1dGYtOCIKbmV3bGluZSA9ICJwcmVzZXJ2ZSIKbWFuYWdlZCA9IHRydWUK",
+  "a.txt": "YWxwaGEKYmV0YQpnYW1tYQo=",
+  "change.diff": "QEAgLTIgKzIgQEAKLWJldGEKK0JFVEEK"
+ },
+ "steps": [
+  {
+   "argv": [
+    "read",
+    "a.txt",
+    "--agent"
+   ],
+   "exit": 0,
+   "stdout": {
+    "json": {
+     "revision": "4fdbc441ea7b546100e086ac1e4fc5ae6749b7314311c99db05be450eca12996",
+     "risks": [],
+     "text": "alpha\nbeta\ngamma\n"
+    }
+   },
+   "stderr": ""
+  },
+  {
+   "argv": [
+    "patch",
+    "a.txt",
+    "change.diff",
+    "--expect-hash",
+    "{step0.revision}",
+    "--agent"
+   ],
+   "exit": 0,
+   "stdout": {
+    "json": {
+     "ok": true,
+     "changed": true,
+     "revision": "b0d5fcac7492427d0767380786c6d7843c342299a8a447ac2ccc8deaa78ca153",
+     "hunks": 1
+    }
+   },
+   "stderr": ""
+  }
+ ],
+ "expect_files": {},
+ "expect_missing": [],
+ "expect_tree": {
+  ".uni-edit.toml": {
+   "type": "file",
+   "bytes_b64": "W2RlZmF1bHRzXQplbmNvZGluZyA9ICJ1dGYtOCIKbmV3bGluZSA9ICJwcmVzZXJ2ZSIKbWFuYWdlZCA9IHRydWUK"
+  },
+  "a.txt": {
+   "type": "file",
+   "bytes_b64": "YWxwaGEKQkVUQQpnYW1tYQo="
+  },
+  "change.diff": {
+   "type": "file",
+   "bytes_b64": "QEAgLTIgKzIgQEAKLWJldGEKK0JFVEEK"
+  }
+ }
+}

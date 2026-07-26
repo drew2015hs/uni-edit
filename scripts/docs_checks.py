@@ -21,7 +21,6 @@ ALLOWED_ADR_STATUSES = {
 ALLOWED_ISSUE_STATUSES = {"accepted", "done", "in_progress", "open"}
 EXPECTED_OPEN_ISSUES = {
     "A30",
-    "A49",
     "A50",
     "A51",
     "A52",
@@ -30,7 +29,7 @@ EXPECTED_OPEN_ISSUES = {
     "A55",
 }
 EXPECTED_IN_PROGRESS_ISSUES = {
-    "A48",
+    "A49",
 }
 CURRENT_DOCS = (
     Path("README.md"),
@@ -268,7 +267,6 @@ def check_active_register(root: Path) -> list[str]:
     unchecked = re.findall(r"^- \[ ] (?P<item>.+)$", plan_text, re.MULTILINE)
     expected_unchecked = {
         "S3.2 additional encodings with consumer fixtures (A30)",
-        "S4.0 contract-first write corpus and harness (A48)",
         "S4.1 complete non-mutating Rust surfaces (A49)",
         "S4.2 safe existing-file writer and replace (A50)",
         "S4.3 exclusive create and proposal init (A51)",

@@ -1,0 +1,44 @@
+{
+ "name": "create-gbk-crlf",
+ "files": {
+  ".uni-edit.toml": "W2RlZmF1bHRzXQplbmNvZGluZyA9ICJ1dGYtOCIKbmV3bGluZSA9ICJwcmVzZXJ2ZSIKbWFuYWdlZCA9IHRydWUKCltbcnVsZXNdXQpnbG9iID0gIiouY3BwIgplbmNvZGluZyA9ICJnYmsiCm5ld2xpbmUgPSAicHJlc2VydmUiCm1hbmFnZWQgPSB0cnVlCg=="
+ },
+ "steps": [
+  {
+   "argv": [
+    "create",
+    "fresh.cpp",
+    "--content-file",
+    "-",
+    "--newline",
+    "crlf",
+    "--agent"
+   ],
+   "stdin_b64": "Ly8g5Lit5paHCmludCB2YWx1ZSA9IDE7Cg==",
+   "exit": 0,
+   "stdout": {
+    "json": {
+     "ok": true,
+     "created": true,
+     "revision": "6fc7913c797cedc26f6f93d5c9f98dbd396758bda8f9c85b46153decd036a67b",
+     "encoding": "gbk",
+     "bom": "none",
+     "newline": "crlf"
+    }
+   },
+   "stderr": ""
+  }
+ ],
+ "expect_files": {},
+ "expect_missing": [],
+ "expect_tree": {
+  ".uni-edit.toml": {
+   "type": "file",
+   "bytes_b64": "W2RlZmF1bHRzXQplbmNvZGluZyA9ICJ1dGYtOCIKbmV3bGluZSA9ICJwcmVzZXJ2ZSIKbWFuYWdlZCA9IHRydWUKCltbcnVsZXNdXQpnbG9iID0gIiouY3BwIgplbmNvZGluZyA9ICJnYmsiCm5ld2xpbmUgPSAicHJlc2VydmUiCm1hbmFnZWQgPSB0cnVlCg=="
+  },
+  "fresh.cpp": {
+   "type": "file",
+   "bytes_b64": "Ly8g1tDOxA0KaW50IHZhbHVlID0gMTsNCg=="
+  }
+ }
+}

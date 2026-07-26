@@ -71,8 +71,18 @@ subprocess corpus.
   legacy schema.
 - Deterministic low-level failure coverage remains duplicated per
   implementation, while outputs and final public states remain differential.
-- The generator must gain descriptor capture before rich cases can be recorded
-  automatically; hand-authored runner self-tests establish the format first.
+- The generator captures descriptors into reviewable exact-tree expectations
+  while preserving byte-identical output for every legacy scenario.
+
+## Outcome (2026-07-27)
+
+All 53 pre-existing cases re-record byte-for-byte unchanged. Twenty-six rich
+public write cases bring the executable corpus to 79 and cover complete state,
+raw invalid stdin, modes, hardlinks, symlinks, write presentations, encoding
+failures, patch authority, batch preflight, and non-overwriting creation.
+Four portable suites freeze codec, newline, structured-edit, and strict-patch
+transformations. Runner self-tests, the Python oracle, Ruff, and strict Mypy
+all pass.
 
 ## Alternatives considered
 

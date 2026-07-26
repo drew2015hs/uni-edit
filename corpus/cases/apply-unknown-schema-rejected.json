@@ -1,0 +1,39 @@
+{
+ "name": "apply-unknown-schema-rejected",
+ "files": {
+  ".uni-edit.toml": "W2RlZmF1bHRzXQplbmNvZGluZyA9ICJ1dGYtOCIKbmV3bGluZSA9ICJwcmVzZXJ2ZSIKbWFuYWdlZCA9IHRydWUK",
+  "a.txt": "YWxwaGEKYmV0YQpnYW1tYQo="
+ },
+ "steps": [
+  {
+   "argv": [
+    "apply",
+    "-",
+    "--agent"
+   ],
+   "stdin_b64": "eyJmaWxlIjogImEudHh0IiwgImV4cGVjdF9oYXNoIjogIjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCAiZWRpdHMiOiBbXSwgInVuZXhwZWN0ZWQiOiB0cnVlfQ==",
+   "exit": 1,
+   "stdout": "",
+   "stderr": {
+    "json": {
+     "ok": false,
+     "error": "invalid_spec",
+     "message": "unknown field(s) in apply spec: 'unexpected'",
+     "next_action": "Check the command or spec with uni-edit <command> --help, then retry."
+    }
+   }
+  }
+ ],
+ "expect_files": {},
+ "expect_missing": [],
+ "expect_tree": {
+  ".uni-edit.toml": {
+   "type": "file",
+   "bytes_b64": "W2RlZmF1bHRzXQplbmNvZGluZyA9ICJ1dGYtOCIKbmV3bGluZSA9ICJwcmVzZXJ2ZSIKbWFuYWdlZCA9IHRydWUK"
+  },
+  "a.txt": {
+   "type": "file",
+   "bytes_b64": "YWxwaGEKYmV0YQpnYW1tYQo="
+  }
+ }
+}

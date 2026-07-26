@@ -162,6 +162,11 @@ Exit gate:
 
 Commit boundary: contract and harness only; no Rust write implementation.
 
+Outcome (2026-07-27): complete. All 53 original cases remain byte-identical,
+26 rich write cases bring the executable corpus to 79, and four portable vector
+suites cover codec, newline, structured-edit, and strict-patch transformations.
+The Python oracle, runner self-tests, Ruff, and strict Mypy gates are green.
+
 ## Stage S4.1 / A49: complete non-mutating Rust surfaces
 
 Implement explain, verify, verify changed, diff, doctor, preview, remaining

@@ -1,0 +1,82 @@
+{
+  "version": 1,
+  "kind": "unified_patch",
+  "cases": [
+    {
+      "name": "hunk-only",
+      "text": "one\ntwo\nthree\n",
+      "patch": "@@ -2 +2 @@\n-two\n+TWO\n",
+      "addition_newline": "lf",
+      "result": "one\nTWO\nthree\n",
+      "hunks": 1,
+      "added": 1,
+      "removed": 1,
+      "context": 0
+    },
+    {
+      "name": "headers-are-diagnostic",
+      "text": "one\ntwo\n",
+      "patch": "--- wrong.txt\n+++ also-wrong.txt\n@@ -1,2 +1,2 @@\n one\n-two\n+TWO\n",
+      "addition_newline": "lf",
+      "result": "one\nTWO\n",
+      "hunks": 1,
+      "added": 1,
+      "removed": 1,
+      "context": 1
+    },
+    {
+      "name": "two-exact-hunks",
+      "text": "one\ntwo\nthree\nfour\n",
+      "patch": "@@ -1 +1 @@\n-one\n+ONE\n@@ -4 +4 @@\n-four\n+FOUR\n",
+      "addition_newline": "lf",
+      "result": "ONE\ntwo\nthree\nFOUR\n",
+      "hunks": 2,
+      "added": 2,
+      "removed": 2,
+      "context": 0
+    },
+    {
+      "name": "added-lines-use-target-crlf",
+      "text": "one\r\ntwo\r\n",
+      "patch": "@@ -2 +2,2 @@\n-two\n+TWO\n+three\n",
+      "addition_newline": "crlf",
+      "result": "one\r\nTWO\r\nthree\r\n",
+      "hunks": 1,
+      "added": 2,
+      "removed": 1,
+      "context": 0
+    },
+    {
+      "name": "preserve-no-final-newline",
+      "text": "one\nend",
+      "patch": "@@ -2 +2 @@\n-end\n\\ No newline at end of file\n+END\n\\ No newline at end of file\n",
+      "addition_newline": "lf",
+      "result": "one\nEND",
+      "hunks": 1,
+      "added": 1,
+      "removed": 1,
+      "context": 0
+    },
+    {
+      "name": "context-mismatch",
+      "text": "one\ntwo\n",
+      "patch": "@@ -2 +2 @@\n-wrong\n+TWO\n",
+      "addition_newline": "lf",
+      "error": "patch_context_mismatch"
+    },
+    {
+      "name": "coordinate-mismatch",
+      "text": "one\n",
+      "patch": "@@ -3 +3 @@\n-one\n+ONE\n",
+      "addition_newline": "lf",
+      "error": "patch_coordinate_mismatch"
+    },
+    {
+      "name": "multiple-file-sections",
+      "text": "one\n",
+      "patch": "--- a\n+++ a\n@@ -1 +1 @@\n-one\n+ONE\n--- b\n+++ b\n@@ -1 +1 @@\n-two\n+TWO\n",
+      "addition_newline": "lf",
+      "error": "unsupported_patch_operation"
+    }
+  ]
+}

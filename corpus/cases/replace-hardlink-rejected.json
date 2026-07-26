@@ -1,0 +1,81 @@
+{
+ "name": "replace-hardlink-rejected",
+ "files": {
+  ".uni-edit.toml": "W2RlZmF1bHRzXQplbmNvZGluZyA9ICJ1dGYtOCIKbmV3bGluZSA9ICJwcmVzZXJ2ZSIKbWFuYWdlZCA9IHRydWUK"
+ },
+ "setup": [
+  {
+   "path": "original.txt",
+   "type": "file",
+   "bytes_b64": "b25lCg=="
+  },
+  {
+   "path": "linked.txt",
+   "type": "hardlink",
+   "target": "original.txt"
+  }
+ ],
+ "requires": [
+  "hardlink"
+ ],
+ "steps": [
+  {
+   "argv": [
+    "read",
+    "original.txt",
+    "--agent"
+   ],
+   "exit": 0,
+   "stdout": {
+    "json": {
+     "revision": "2c8b08da5ce60398e1f19af0e5dccc744df274b826abe585eaba68c525434806",
+     "risks": [],
+     "text": "one\n"
+    }
+   },
+   "stderr": ""
+  },
+  {
+   "argv": [
+    "replace",
+    "original.txt",
+    "--old",
+    "one",
+    "--new",
+    "two",
+    "--expect-hash",
+    "{step0.revision}",
+    "--agent"
+   ],
+   "exit": 1,
+   "stdout": "",
+   "stderr": {
+    "json": {
+     "ok": false,
+     "error": "unsupported_metadata",
+     "message": "refusing atomic replacement of hard-linked file (2 links): __WS__/original.txt",
+     "next_action": "Retry with --json and inspect the reported file profile or verification issue."
+    }
+   }
+  }
+ ],
+ "expect_files": {},
+ "expect_missing": [],
+ "expect_tree": {
+  ".uni-edit.toml": {
+   "type": "file",
+   "bytes_b64": "W2RlZmF1bHRzXQplbmNvZGluZyA9ICJ1dGYtOCIKbmV3bGluZSA9ICJwcmVzZXJ2ZSIKbWFuYWdlZCA9IHRydWUK"
+  },
+  "linked.txt": {
+   "type": "file",
+   "bytes_b64": "b25lCg==",
+   "link_count": 2,
+   "same_file_as": "original.txt"
+  },
+  "original.txt": {
+   "type": "file",
+   "bytes_b64": "b25lCg==",
+   "link_count": 2
+  }
+ }
+}

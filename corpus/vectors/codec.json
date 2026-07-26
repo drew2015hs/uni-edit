@@ -1,0 +1,62 @@
+{
+  "version": 1,
+  "kind": "codec",
+  "cases": [
+    {
+      "name": "utf8-no-bom",
+      "operation": "roundtrip",
+      "text": "hello\n汉字\n",
+      "encoding": "utf-8",
+      "bom": "none",
+      "bytes_b64": "aGVsbG8K5rGJ5a2XCg=="
+    },
+    {
+      "name": "utf8-with-bom",
+      "operation": "roundtrip",
+      "text": "héllo\n",
+      "encoding": "utf-8",
+      "bom": "utf-8",
+      "bytes_b64": "77u/aMOpbGxvCg=="
+    },
+    {
+      "name": "utf16le-with-bom",
+      "operation": "roundtrip",
+      "text": "hi\r\n",
+      "encoding": "utf-16-le",
+      "bom": "utf-16-le",
+      "bytes_b64": "//5oAGkADQAKAA=="
+    },
+    {
+      "name": "utf16be-without-bom",
+      "operation": "roundtrip",
+      "text": "汉\n",
+      "encoding": "utf-16-be",
+      "bom": "none",
+      "bytes_b64": "bEkACg=="
+    },
+    {
+      "name": "gbk-crlf",
+      "operation": "roundtrip",
+      "text": "中文\r\n",
+      "encoding": "gbk",
+      "bom": "none",
+      "bytes_b64": "1tDOxA0K"
+    },
+    {
+      "name": "gbk-unencodable",
+      "operation": "encode_error",
+      "text": "emoji 😀",
+      "encoding": "gbk",
+      "bom": "none",
+      "error": "encode_failed"
+    },
+    {
+      "name": "invalid-utf8",
+      "operation": "decode_error",
+      "encoding": "utf-8",
+      "bom": "none",
+      "bytes_b64": "/w==",
+      "error": "decode_failed"
+    }
+  ]
+}

@@ -1,0 +1,98 @@
+{
+ "name": "cli-help-write-surface",
+ "files": {},
+ "steps": [
+  {
+   "argv": [
+    "create",
+    "--help"
+   ],
+   "exit": 0,
+   "stdout": "usage: uni-edit create [-h] (--content CONTENT | --content-file CONTENT_FILE)\n                       [--encoding ENCODING] [--newline {lf,crlf,cr}]\n                       [--config CONFIG] [--json | --agent]\n                       file\n\npositional arguments:\n  file\n\noptions:\n  -h, --help            show this help message and exit\n  --content CONTENT\n  --content-file CONTENT_FILE\n                        Read UTF-8 content from FILE, or use - for stdin\n  --encoding ENCODING   Candidate encoding when policy is auto (default:\n                        utf-8); ambiguous output still requires an explicit\n                        config rule\n  --newline {lf,crlf,cr}\n                        Normalize creation content when policy preserves input\n                        newlines\n  --config CONFIG\n  --json                Emit detailed JSON\n  --agent               Emit compact one-line JSON for agent workflows\n",
+   "stderr": ""
+  },
+  {
+   "argv": [
+    "replace",
+    "--help"
+   ],
+   "exit": 0,
+   "stdout": "usage: uni-edit replace [-h] [--old OLD] [--old-file OLD_FILE] [--new NEW]\n                        [--new-file NEW_FILE] [--occurrence OCCURRENCE]\n                        [--expect-hash EXPECT_HASH] [--no-require-hash]\n                        [--config CONFIG] [--json | --agent]\n                        file\n\npositional arguments:\n  file\n\noptions:\n  -h, --help            show this help message and exit\n  --old OLD\n  --old-file OLD_FILE\n  --new NEW\n  --new-file NEW_FILE\n  --occurrence OCCURRENCE\n  --expect-hash EXPECT_HASH\n  --no-require-hash     Allow hashless writes only for unmanaged paths\n                        (default: required)\n  --config CONFIG\n  --json                Emit detailed JSON\n  --agent               Emit compact one-line JSON for agent workflows\n",
+   "stderr": ""
+  },
+  {
+   "argv": [
+    "patch",
+    "--help"
+   ],
+   "exit": 0,
+   "stdout": "usage: uni-edit patch [-h] [--expect-hash EXPECT_HASH] [--dry-run]\n                      [--max-diff-lines MAX_DIFF_LINES] [--config CONFIG]\n                      [--json | --agent]\n                      file patch_source\n\nApply one exact unified diff to FILE. FILE is authoritative; headers are\noptional diagnostics, and no offset, fuzz, or whitespace matching is\nperformed.\n\npositional arguments:\n  file\n  patch_source          Read a UTF-8 unified diff from FILE, or use - for\n                        stdin\n\noptions:\n  -h, --help            show this help message and exit\n  --expect-hash EXPECT_HASH\n                        Required revision returned by the read that\n                        established this patch\n  --dry-run             Validate and preview the patched candidate without\n                        writing\n  --max-diff-lines MAX_DIFF_LINES\n                        Maximum preview diff lines to emit (default: 120)\n  --config CONFIG\n  --json                Emit detailed JSON\n  --agent               Emit compact one-line JSON for agent workflows\n",
+   "stderr": ""
+  },
+  {
+   "argv": [
+    "apply",
+    "--help"
+   ],
+   "exit": 0,
+   "stdout": "usage: uni-edit apply [-h] [--no-require-hash] [--dry-run]\n                      [--max-diff-lines MAX_DIFF_LINES] [--config CONFIG]\n                      [--json | --agent]\n                      spec\n\npositional arguments:\n  spec\n\noptions:\n  -h, --help            show this help message and exit\n  --no-require-hash     Allow hashless specs only for unmanaged paths\n                        (default: required)\n  --dry-run             Validate and preview the candidate without writing\n  --max-diff-lines MAX_DIFF_LINES\n                        Maximum preview diff lines to emit (default: 120)\n  --config CONFIG\n  --json                Emit detailed JSON\n  --agent               Emit compact one-line JSON for agent workflows\n",
+   "stderr": ""
+  },
+  {
+   "argv": [
+    "preview",
+    "--help"
+   ],
+   "exit": 0,
+   "stdout": "usage: uni-edit preview [-h] [--no-require-hash]\n                        [--max-diff-lines MAX_DIFF_LINES] [--config CONFIG]\n                        [--json | --agent]\n                        spec\n\npositional arguments:\n  spec\n\noptions:\n  -h, --help            show this help message and exit\n  --no-require-hash     Allow hashless specs only for unmanaged paths\n                        (default: required)\n  --max-diff-lines MAX_DIFF_LINES\n                        Maximum preview diff lines to emit (default: 120)\n  --config CONFIG\n  --json                Emit detailed JSON\n  --agent               Emit compact one-line JSON for agent workflows\n",
+   "stderr": ""
+  },
+  {
+   "argv": [
+    "init",
+    "--help"
+   ],
+   "exit": 0,
+   "stdout": "usage: uni-edit init [-h] [--scan] [--output OUTPUT] [--max-files MAX_FILES]\n                     [--max-bytes MAX_BYTES] [--json | --agent]\n                     [path]\n\npositional arguments:\n  path\n\noptions:\n  -h, --help            show this help message and exit\n  --scan\n  --output OUTPUT\n  --max-files MAX_FILES\n  --max-bytes MAX_BYTES\n  --json                Emit detailed JSON\n  --agent               Emit compact one-line JSON for agent workflows\n",
+   "stderr": ""
+  },
+  {
+   "argv": [
+    "explain",
+    "--help"
+   ],
+   "exit": 0,
+   "stdout": "usage: uni-edit explain [-h] [--config CONFIG] [--json | --agent] file\n\npositional arguments:\n  file\n\noptions:\n  -h, --help       show this help message and exit\n  --config CONFIG\n  --json           Emit detailed JSON\n  --agent          Emit compact one-line JSON for agent workflows\n",
+   "stderr": ""
+  },
+  {
+   "argv": [
+    "doctor",
+    "--help"
+   ],
+   "exit": 0,
+   "stdout": "usage: uni-edit doctor [-h] [--config CONFIG]\n                       [--adapter {auto,standalone,claude,cursor,opencode,gemini,codex}]\n                       [--json | --agent]\n                       [path]\n\npositional arguments:\n  path\n\noptions:\n  -h, --help            show this help message and exit\n  --config CONFIG\n  --adapter {auto,standalone,claude,cursor,opencode,gemini,codex}\n  --json                Emit detailed JSON\n  --agent               Emit compact one-line JSON for agent workflows\n",
+   "stderr": ""
+  },
+  {
+   "argv": [
+    "diff",
+    "--help"
+   ],
+   "exit": 0,
+   "stdout": "usage: uni-edit diff [-h] [--config CONFIG] [--max-diff-lines MAX_DIFF_LINES]\n                     [--json | --agent]\n                     file\n\npositional arguments:\n  file\n\noptions:\n  -h, --help            show this help message and exit\n  --config CONFIG\n  --max-diff-lines MAX_DIFF_LINES\n                        Maximum unified-diff lines to emit (default: 120)\n  --json                Emit detailed JSON\n  --agent               Emit compact one-line JSON for agent workflows\n",
+   "stderr": ""
+  },
+  {
+   "argv": [
+    "verify",
+    "--help"
+   ],
+   "exit": 0,
+   "stdout": "usage: uni-edit verify [-h] [--changed] [--all-files] [--config CONFIG]\n                       [--json | --agent]\n                       [file]\n\npositional arguments:\n  file\n\noptions:\n  -h, --help       show this help message and exit\n  --changed        Verify changed Git files\n  --all-files      With --changed, include unmanaged files (default: managed\n                   files only)\n  --config CONFIG\n  --json           Emit detailed JSON\n  --agent          Emit compact one-line JSON for agent workflows\n",
+   "stderr": ""
+  }
+ ],
+ "expect_files": {},
+ "expect_missing": []
+}

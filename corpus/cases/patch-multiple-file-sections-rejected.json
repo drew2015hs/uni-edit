@@ -1,0 +1,63 @@
+{
+ "name": "patch-multiple-file-sections-rejected",
+ "files": {
+  ".uni-edit.toml": "W2RlZmF1bHRzXQplbmNvZGluZyA9ICJ1dGYtOCIKbmV3bGluZSA9ICJwcmVzZXJ2ZSIKbWFuYWdlZCA9IHRydWUK",
+  "a.txt": "b25lCg==",
+  "b.txt": "dHdvCg=="
+ },
+ "steps": [
+  {
+   "argv": [
+    "read",
+    "a.txt",
+    "--agent"
+   ],
+   "exit": 0,
+   "stdout": {
+    "json": {
+     "revision": "2c8b08da5ce60398e1f19af0e5dccc744df274b826abe585eaba68c525434806",
+     "risks": [],
+     "text": "one\n"
+    }
+   },
+   "stderr": ""
+  },
+  {
+   "argv": [
+    "patch",
+    "a.txt",
+    "-",
+    "--expect-hash",
+    "{step0.revision}",
+    "--agent"
+   ],
+   "stdin_b64": "LS0tIGEudHh0CisrKyBhLnR4dApAQCAtMSArMSBAQAotb25lCitPTkUKLS0tIGIudHh0CisrKyBiLnR4dApAQCAtMSArMSBAQAotdHdvCitUV08K",
+   "exit": 1,
+   "stdout": "",
+   "stderr": {
+    "json": {
+     "ok": false,
+     "error": "unsupported_patch_operation",
+     "message": "multiple file sections are not supported",
+     "next_action": "Regenerate one strict unified diff for this exact revision, then retry without fuzz."
+    }
+   }
+  }
+ ],
+ "expect_files": {},
+ "expect_missing": [],
+ "expect_tree": {
+  ".uni-edit.toml": {
+   "type": "file",
+   "bytes_b64": "W2RlZmF1bHRzXQplbmNvZGluZyA9ICJ1dGYtOCIKbmV3bGluZSA9ICJwcmVzZXJ2ZSIKbWFuYWdlZCA9IHRydWUK"
+  },
+  "a.txt": {
+   "type": "file",
+   "bytes_b64": "b25lCg=="
+  },
+  "b.txt": {
+   "type": "file",
+   "bytes_b64": "dHdvCg=="
+  }
+ }
+}

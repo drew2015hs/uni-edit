@@ -1,0 +1,161 @@
+{
+ "name": "apply-presentations",
+ "files": {
+  ".uni-edit.toml": "W2RlZmF1bHRzXQplbmNvZGluZyA9ICJ1dGYtOCIKbmV3bGluZSA9ICJwcmVzZXJ2ZSIKbWFuYWdlZCA9IHRydWUK",
+  "plain.txt": "YmVmb3JlCg==",
+  "json.txt": "YmVmb3JlCg==",
+  "agent.txt": "YmVmb3JlCg=="
+ },
+ "steps": [
+  {
+   "argv": [
+    "read",
+    "plain.txt",
+    "--agent"
+   ],
+   "exit": 0,
+   "stdout": {
+    "json": {
+     "revision": "9160d4be34c8695bd172a76c7c7966587ea5a4d991ad22c87b2b91af54aa9ebb",
+     "risks": [],
+     "text": "before\n"
+    }
+   },
+   "stderr": ""
+  },
+  {
+   "argv": [
+    "read",
+    "json.txt",
+    "--agent"
+   ],
+   "exit": 0,
+   "stdout": {
+    "json": {
+     "revision": "9160d4be34c8695bd172a76c7c7966587ea5a4d991ad22c87b2b91af54aa9ebb",
+     "risks": [],
+     "text": "before\n"
+    }
+   },
+   "stderr": ""
+  },
+  {
+   "argv": [
+    "read",
+    "agent.txt",
+    "--agent"
+   ],
+   "exit": 0,
+   "stdout": {
+    "json": {
+     "revision": "9160d4be34c8695bd172a76c7c7966587ea5a4d991ad22c87b2b91af54aa9ebb",
+     "risks": [],
+     "text": "before\n"
+    }
+   },
+   "stderr": ""
+  },
+  {
+   "argv": [
+    "apply",
+    "-"
+   ],
+   "stdin_b64": "eyJmaWxlIjogInBsYWluLnR4dCIsICJleHBlY3RfaGFzaCI6ICJ7c3RlcDAucmV2aXNpb259IiwgImVkaXRzIjogW3sib2xkIjogImJlZm9yZSIsICJuZXciOiAiYWZ0ZXIifV19",
+   "exit": 0,
+   "stdout": "changed: True\nbefore_sha256: 9160d4be34c8695bd172a76c7c7966587ea5a4d991ad22c87b2b91af54aa9ebb\nafter_sha256: 7b9a72466d3960eb2aacccfc848939453490db0678bd4725def3f789b891c919\nmatch_count: 1\npath: __WS__/plain.txt\nencoding: utf-8\nbom: none\nnewline: lf\nverified.ok: True\n",
+   "stderr": ""
+  },
+  {
+   "argv": [
+    "apply",
+    "-",
+    "--json"
+   ],
+   "stdin_b64": "eyJmaWxlIjogImpzb24udHh0IiwgImV4cGVjdF9oYXNoIjogIntzdGVwMS5yZXZpc2lvbn0iLCAiZWRpdHMiOiBbeyJvbGQiOiAiYmVmb3JlIiwgIm5ldyI6ICJhZnRlciJ9XX0=",
+   "exit": 0,
+   "stdout": {
+    "json": {
+     "changed": true,
+     "before_sha256": "9160d4be34c8695bd172a76c7c7966587ea5a4d991ad22c87b2b91af54aa9ebb",
+     "after_sha256": "7b9a72466d3960eb2aacccfc848939453490db0678bd4725def3f789b891c919",
+     "match_count": 1,
+     "matched_text": "before",
+     "profile": {
+      "path": "__WS__/json.txt",
+      "sha256": "7b9a72466d3960eb2aacccfc848939453490db0678bd4725def3f789b891c919",
+      "size": 6,
+      "encoding": "utf-8",
+      "encoding_source": "config",
+      "bom": "none",
+      "newline": "lf",
+      "dominant_newline": "lf",
+      "trailing_newline": "lf",
+      "mixed_newlines": false,
+      "newline_counts": {
+       "crlf": 0,
+       "lf": 1,
+       "cr": 0
+      },
+      "text_like": true,
+      "config_path": "__WS__/.uni-edit.toml",
+      "matched_rule": "*",
+      "managed": true,
+      "encoding_candidates": [
+       "utf-8"
+      ],
+      "ambiguous_encoding": false,
+      "encoding_confidence": "certain",
+      "encoding_requires_rule": false,
+      "encoding_evidence": {
+       "method": "configured",
+       "configured_encoding": "utf-8"
+      }
+     },
+     "verified": {
+      "ok": true,
+      "issues": []
+     }
+    }
+   },
+   "stderr": ""
+  },
+  {
+   "argv": [
+    "apply",
+    "-",
+    "--agent"
+   ],
+   "stdin_b64": "eyJmaWxlIjogImFnZW50LnR4dCIsICJleHBlY3RfaGFzaCI6ICJ7c3RlcDIucmV2aXNpb259IiwgImVkaXRzIjogW3sib2xkIjogImJlZm9yZSIsICJuZXciOiAiYWZ0ZXIifV19",
+   "exit": 0,
+   "stdout": {
+    "json": {
+     "ok": true,
+     "changed": true,
+     "revision": "7b9a72466d3960eb2aacccfc848939453490db0678bd4725def3f789b891c919",
+     "matches": 1
+    }
+   },
+   "stderr": ""
+  }
+ ],
+ "expect_files": {},
+ "expect_missing": [],
+ "expect_tree": {
+  ".uni-edit.toml": {
+   "type": "file",
+   "bytes_b64": "W2RlZmF1bHRzXQplbmNvZGluZyA9ICJ1dGYtOCIKbmV3bGluZSA9ICJwcmVzZXJ2ZSIKbWFuYWdlZCA9IHRydWUK"
+  },
+  "agent.txt": {
+   "type": "file",
+   "bytes_b64": "YWZ0ZXIK"
+  },
+  "json.txt": {
+   "type": "file",
+   "bytes_b64": "YWZ0ZXIK"
+  },
+  "plain.txt": {
+   "type": "file",
+   "bytes_b64": "YWZ0ZXIK"
+  }
+ }
+}

@@ -163,7 +163,7 @@ S3.2/A30 继续等待真实消费者编码需求，不构成阶段阻塞：
 
 ## S4: complete native Rust product
 
-- [ ] S4.0 contract-first write corpus and harness (A48)
+- [x] S4.0 contract-first write corpus and harness (A48)
   - Backward-compatible complete-state, raw-stdin, mode/link/metadata, artifact,
     write-presentation, portable-vector, and harness self-test coverage.
 - [ ] S4.1 complete non-mutating Rust surfaces (A49)

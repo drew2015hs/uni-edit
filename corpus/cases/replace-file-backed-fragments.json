@@ -1,0 +1,70 @@
+{
+ "name": "replace-file-backed-fragments",
+ "files": {
+  ".uni-edit.toml": "W2RlZmF1bHRzXQplbmNvZGluZyA9ICJ1dGYtOCIKbmV3bGluZSA9ICJwcmVzZXJ2ZSIKbWFuYWdlZCA9IHRydWUK",
+  "a.txt": "b25lCnR3bwp0aHJlZQo=",
+  "old.fragment": "dHdvCg==",
+  "new.fragment": "VFdPCmluc2VydGVkCg=="
+ },
+ "steps": [
+  {
+   "argv": [
+    "read",
+    "a.txt",
+    "--agent"
+   ],
+   "exit": 0,
+   "stdout": {
+    "json": {
+     "revision": "b6285c57e8797db5d4c51c80d6f11938afda9b11c6a003549709189e9b4b92a2",
+     "risks": [],
+     "text": "one\ntwo\nthree\n"
+    }
+   },
+   "stderr": ""
+  },
+  {
+   "argv": [
+    "replace",
+    "a.txt",
+    "--old-file",
+    "old.fragment",
+    "--new-file",
+    "new.fragment",
+    "--expect-hash",
+    "{step0.revision}",
+    "--agent"
+   ],
+   "exit": 0,
+   "stdout": {
+    "json": {
+     "ok": true,
+     "changed": true,
+     "revision": "078f62bea0ca04ef407b2a1ae572c3d74d92c593a70ec421e02fb5d9ec86939e",
+     "matches": 1
+    }
+   },
+   "stderr": ""
+  }
+ ],
+ "expect_files": {},
+ "expect_missing": [],
+ "expect_tree": {
+  ".uni-edit.toml": {
+   "type": "file",
+   "bytes_b64": "W2RlZmF1bHRzXQplbmNvZGluZyA9ICJ1dGYtOCIKbmV3bGluZSA9ICJwcmVzZXJ2ZSIKbWFuYWdlZCA9IHRydWUK"
+  },
+  "a.txt": {
+   "type": "file",
+   "bytes_b64": "b25lClRXTwppbnNlcnRlZAp0aHJlZQo="
+  },
+  "new.fragment": {
+   "type": "file",
+   "bytes_b64": "VFdPCmluc2VydGVkCg=="
+  },
+  "old.fragment": {
+   "type": "file",
+   "bytes_b64": "dHdvCg=="
+  }
+ }
+}

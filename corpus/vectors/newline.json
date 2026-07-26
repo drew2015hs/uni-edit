@@ -1,0 +1,100 @@
+{
+  "version": 1,
+  "kind": "newline",
+  "analyze": [
+    {
+      "name": "none",
+      "text": "alpha",
+      "profile": "none",
+      "dominant": "none",
+      "mixed": false,
+      "trailing": "none",
+      "counts": {"crlf": 0, "lf": 0, "cr": 0}
+    },
+    {
+      "name": "lf",
+      "text": "a\nb\n",
+      "profile": "lf",
+      "dominant": "lf",
+      "mixed": false,
+      "trailing": "lf",
+      "counts": {"crlf": 0, "lf": 2, "cr": 0}
+    },
+    {
+      "name": "crlf",
+      "text": "a\r\nb\r\n",
+      "profile": "crlf",
+      "dominant": "crlf",
+      "mixed": false,
+      "trailing": "crlf",
+      "counts": {"crlf": 2, "lf": 0, "cr": 0}
+    },
+    {
+      "name": "cr",
+      "text": "a\rb\r",
+      "profile": "cr",
+      "dominant": "cr",
+      "mixed": false,
+      "trailing": "cr",
+      "counts": {"crlf": 0, "lf": 0, "cr": 2}
+    },
+    {
+      "name": "mixed-tie-prefers-crlf",
+      "text": "a\r\nb\nc\r",
+      "profile": "mixed",
+      "dominant": "crlf",
+      "mixed": true,
+      "trailing": "cr",
+      "counts": {"crlf": 1, "lf": 1, "cr": 1}
+    },
+    {
+      "name": "mixed-lf-dominant",
+      "text": "a\nb\nc\r\n",
+      "profile": "mixed",
+      "dominant": "lf",
+      "mixed": true,
+      "trailing": "crlf",
+      "counts": {"crlf": 1, "lf": 2, "cr": 0}
+    }
+  ],
+  "normalize": [
+    {
+      "name": "all-to-lf",
+      "text": "a\r\nb\rc\n",
+      "style": "lf",
+      "result": "a\nb\nc\n"
+    },
+    {
+      "name": "all-to-crlf",
+      "text": "a\r\nb\rc\n",
+      "style": "crlf",
+      "result": "a\r\nb\r\nc\r\n"
+    },
+    {
+      "name": "all-to-cr",
+      "text": "a\r\nb\rc\n",
+      "style": "cr",
+      "result": "a\rb\rc\r"
+    }
+  ],
+  "write_policy": [
+    {
+      "name": "preserve-is-byte-shape-neutral",
+      "policy": "preserve",
+      "text": "a\r\nb\n",
+      "result": "a\r\nb\n"
+    },
+    {
+      "name": "require-does-not-migrate",
+      "policy": "require-crlf",
+      "text": "a\nb\n",
+      "result": "a\nb\n"
+    },
+    {
+      "name": "migrate-to-crlf",
+      "policy": "migrate-crlf",
+      "text": "a\nb\r",
+      "result": "a\r\nb\r\n"
+    }
+  ]
+}

@@ -1,0 +1,60 @@
+{
+ "name": "apply-v2-late-stale-preflight-is-atomic",
+ "files": {
+  ".uni-edit.toml": "W2RlZmF1bHRzXQplbmNvZGluZyA9ICJ1dGYtOCIKbmV3bGluZSA9ICJwcmVzZXJ2ZSIKbWFuYWdlZCA9IHRydWUK",
+  "one.txt": "Zmlyc3QK",
+  "two.txt": "c2Vjb25kCg=="
+ },
+ "steps": [
+  {
+   "argv": [
+    "read",
+    "one.txt",
+    "--agent"
+   ],
+   "exit": 0,
+   "stdout": {
+    "json": {
+     "revision": "b640e840b19d378660b32fb51ae18d67dccb4a8596a29e7bd72c1b2ae5928f41",
+     "risks": [],
+     "text": "first\n"
+    }
+   },
+   "stderr": ""
+  },
+  {
+   "argv": [
+    "apply",
+    "-",
+    "--agent"
+   ],
+   "stdin_b64": "eyJ2ZXJzaW9uIjogMiwgImZpbGVzIjogW3siZmlsZSI6ICJvbmUudHh0IiwgImV4cGVjdF9oYXNoIjogIntzdGVwMC5yZXZpc2lvbn0iLCAiZWRpdHMiOiBbeyJvbGQiOiAiZmlyc3QiLCAibmV3IjogIkZJUlNUIn1dfSwgeyJmaWxlIjogInR3by50eHQiLCAiZXhwZWN0X2hhc2giOiAiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCIsICJlZGl0cyI6IFt7Im9sZCI6ICJzZWNvbmQiLCAibmV3IjogIlNFQ09ORCJ9XX1dfQ==",
+   "exit": 1,
+   "stdout": "",
+   "stderr": {
+    "json": {
+     "ok": false,
+     "error": "hash_mismatch",
+     "message": "hash mismatch for __WS__/two.txt: expected 0000000000000000000000000000000000000000000000000000000000000000, got 480c2336b410f1ad5f8bf1b28944490255804b65350c527787e74ebdd511e3a4",
+     "next_action": "Re-read the target with read --agent, then retry with its new revision."
+    }
+   }
+  }
+ ],
+ "expect_files": {},
+ "expect_missing": [],
+ "expect_tree": {
+  ".uni-edit.toml": {
+   "type": "file",
+   "bytes_b64": "W2RlZmF1bHRzXQplbmNvZGluZyA9ICJ1dGYtOCIKbmV3bGluZSA9ICJwcmVzZXJ2ZSIKbWFuYWdlZCA9IHRydWUK"
+  },
+  "one.txt": {
+   "type": "file",
+   "bytes_b64": "Zmlyc3QK"
+  },
+  "two.txt": {
+   "type": "file",
+   "bytes_b64": "c2Vjb25kCg=="
+  }
+ }
+}

@@ -1,0 +1,38 @@
+{
+ "name": "init-existing-proposal-is-not-overwritten",
+ "files": {
+  "legacy.cpp": "Ly8gxeTWw8Sjv+kNCmludCB2YWx1ZSA9IDE7DQppbnQgb3RoZXIgPSAyOw0K",
+  ".uni-edit.proposed.toml": "a2VlcC10aGlzLXByb3Bvc2FsCg=="
+ },
+ "steps": [
+  {
+   "argv": [
+    "init",
+    "--scan",
+    "--agent"
+   ],
+   "exit": 1,
+   "stdout": "",
+   "stderr": {
+    "json": {
+     "ok": false,
+     "error": "proposal_exists",
+     "message": "proposal already exists: __WS__/.uni-edit.proposed.toml",
+     "next_action": "Review the existing proposal or choose a different --output path."
+    }
+   }
+  }
+ ],
+ "expect_files": {},
+ "expect_missing": [],
+ "expect_tree": {
+  ".uni-edit.proposed.toml": {
+   "type": "file",
+   "bytes_b64": "a2VlcC10aGlzLXByb3Bvc2FsCg=="
+  },
+  "legacy.cpp": {
+   "type": "file",
+   "bytes_b64": "Ly8gxeTWw8Sjv+kNCmludCB2YWx1ZSA9IDE7DQppbnQgb3RoZXIgPSAyOw0K"
+  }
+ }
+}

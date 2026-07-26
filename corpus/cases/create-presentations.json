@@ -1,0 +1,120 @@
+{
+ "name": "create-presentations",
+ "files": {
+  ".uni-edit.toml": "W2RlZmF1bHRzXQplbmNvZGluZyA9ICJ1dGYtOCIKbmV3bGluZSA9ICJwcmVzZXJ2ZSIKbWFuYWdlZCA9IHRydWUK"
+ },
+ "steps": [
+  {
+   "argv": [
+    "create",
+    "plain.txt",
+    "--content",
+    "plain\n"
+   ],
+   "exit": 0,
+   "stdout": "created: True\npath: __WS__/plain.txt\nrevision: dacf36547c7774a0a170806363b5d412991fbc0d6260b2c00b1d3a80a816c23f\nencoding: utf-8\nbom: none\nnewline: lf\nverified.ok: True\n",
+   "stderr": ""
+  },
+  {
+   "argv": [
+    "create",
+    "json.txt",
+    "--content",
+    "json\n",
+    "--json"
+   ],
+   "exit": 0,
+   "stdout": {
+    "json": {
+     "created": true,
+     "changed": true,
+     "before_sha256": null,
+     "after_sha256": "e6d4186a938579ceed4ed5b2fccd42a32448dcda6b0ddbcfd49fc70177bbe9ae",
+     "match_count": 0,
+     "matched_text": "",
+     "requested_encoding": "utf-8",
+     "profile": {
+      "path": "__WS__/json.txt",
+      "sha256": "e6d4186a938579ceed4ed5b2fccd42a32448dcda6b0ddbcfd49fc70177bbe9ae",
+      "size": 5,
+      "encoding": "utf-8",
+      "encoding_source": "config",
+      "bom": "none",
+      "newline": "lf",
+      "dominant_newline": "lf",
+      "trailing_newline": "lf",
+      "mixed_newlines": false,
+      "newline_counts": {
+       "crlf": 0,
+       "lf": 1,
+       "cr": 0
+      },
+      "text_like": true,
+      "config_path": "__WS__/.uni-edit.toml",
+      "matched_rule": "*",
+      "managed": true,
+      "encoding_candidates": [
+       "utf-8"
+      ],
+      "ambiguous_encoding": false,
+      "encoding_confidence": "certain",
+      "encoding_requires_rule": false,
+      "encoding_evidence": {
+       "method": "configured",
+       "configured_encoding": "utf-8"
+      }
+     },
+     "verified": {
+      "ok": true,
+      "issues": []
+     }
+    }
+   },
+   "stderr": ""
+  },
+  {
+   "argv": [
+    "create",
+    "agent.txt",
+    "--content",
+    "agent\n",
+    "--agent"
+   ],
+   "exit": 0,
+   "stdout": {
+    "json": {
+     "ok": true,
+     "created": true,
+     "revision": "d20bc21bb3c7736d8d03ade3ddb4c68b665cdfbca6f6df0f7fdd192f37f59060",
+     "encoding": "utf-8",
+     "bom": "none",
+     "newline": "lf"
+    }
+   },
+   "stderr": ""
+  }
+ ],
+ "expect_files": {},
+ "expect_missing": [],
+ "expect_no_globs": [
+  ".*.tmp"
+ ],
+ "expect_tree": {
+  ".uni-edit.toml": {
+   "type": "file",
+   "bytes_b64": "W2RlZmF1bHRzXQplbmNvZGluZyA9ICJ1dGYtOCIKbmV3bGluZSA9ICJwcmVzZXJ2ZSIKbWFuYWdlZCA9IHRydWUK"
+  },
+  "agent.txt": {
+   "type": "file",
+   "bytes_b64": "YWdlbnQK"
+  },
+  "json.txt": {
+   "type": "file",
+   "bytes_b64": "anNvbgo="
+  },
+  "plain.txt": {
+   "type": "file",
+   "bytes_b64": "cGxhaW4K"
+  }
+ }
+}

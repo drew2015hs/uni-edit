@@ -14,16 +14,25 @@ import argparse
 import base64
 import copy
 import json
+import os
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from typing import cast
 
 sys.path.insert(0, str(Path(__file__).parent))
-from runner import (  # noqa: E402
+from runner import (  # type: ignore[import-not-found]  # noqa: E402
     mask_workspace,
+    missing_capabilities,
     normalized_workspace,
+    path_kind,
+    relative_target,
+    setup_workspace,
+    step_environment,
+    step_stdin,
     substitute_references,
+    workspace_entries,
 )
 
 MASKED_KEYS = {"continuation"}
@@ -80,6 +89,25 @@ BIG_ASCII = "".join(
 ).encode("utf-8")
 
 
+def setup_file(
+    path: str,
+    data: bytes,
+    *,
+    mode: int | None = None,
+    xattrs: dict[str, bytes] | None = None,
+) -> dict[str, object]:
+    descriptor: dict[str, object] = {
+        "path": path,
+        "type": "file",
+        "bytes_b64": b64(data),
+    }
+    if mode is not None:
+        descriptor["mode"] = mode
+    if xattrs:
+        descriptor["xattrs_b64"] = {name: b64(value) for name, value in xattrs.items()}
+    return descriptor
+
+
 def scenarios() -> list[dict[str, object]]:
     cases: list[dict[str, object]] = []
 
@@ -89,21 +117,49 @@ def scenarios() -> list[dict[str, object]]:
         steps: list[dict[str, object]],
         expect_files: list[str] | None = None,
         expect_missing: list[str] | None = None,
+        *,
+        setup: list[dict[str, object]] | None = None,
+        capture_tree: bool = False,
+        tree_overrides: dict[str, dict[str, object]] | None = None,
+        requires: list[str] | None = None,
+        expect_no_globs: list[str] | None = None,
+        env: dict[str, str] | None = None,
     ) -> None:
         cases.append(
             {
                 "name": name,
                 "files": files,
+                "setup": setup or [],
                 "steps": steps,
                 "capture_files": expect_files or [],
+                "capture_tree": capture_tree,
+                "tree_overrides": tree_overrides or {},
                 "expect_missing": expect_missing or [],
+                "expect_no_globs": expect_no_globs or [],
+                "requires": requires or [],
+                "env": env or {},
             }
         )
 
-    def step(argv: list[str], stdin: str | None = None) -> dict[str, object]:
+    def step(
+        argv: list[str],
+        stdin: str | None = None,
+        *,
+        stdin_raw: bytes | None = None,
+        cwd: str | None = None,
+        env: dict[str, str] | None = None,
+    ) -> dict[str, object]:
+        if stdin is not None and stdin_raw is not None:
+            raise ValueError("text and raw stdin are mutually exclusive")
         built: dict[str, object] = {"argv": argv}
         if stdin is not None:
             built["stdin_b64"] = b64(stdin.encode("utf-8"))
+        if stdin_raw is not None:
+            built["stdin_raw_b64"] = b64(stdin_raw)
+        if cwd is not None:
+            built["cwd"] = cwd
+        if env:
+            built["env"] = env
         return built
 
     # --- inspect / policy / explain across encodings ---
@@ -547,32 +603,676 @@ def scenarios() -> list[dict[str, object]]:
         [step(["init", "--scan"])],
         expect_files=[".uni-edit.proposed.toml"],
     )
+    # --- complete write-contract expansion ---
+    case(
+        "cli-help-write-surface",
+        {},
+        [
+            step(["create", "--help"]),
+            step(["replace", "--help"]),
+            step(["patch", "--help"]),
+            step(["apply", "--help"]),
+            step(["preview", "--help"]),
+            step(["init", "--help"]),
+            step(["explain", "--help"]),
+            step(["doctor", "--help"]),
+            step(["diff", "--help"]),
+            step(["verify", "--help"]),
+        ],
+    )
+    case(
+        "replace-presentations",
+        {
+            **UTF8_CFG,
+            "plain.txt": b"before\n",
+            "json.txt": b"before\n",
+            "agent.txt": b"before\n",
+        },
+        [
+            step(["read", "plain.txt", "--agent"]),
+            step(["read", "json.txt", "--agent"]),
+            step(["read", "agent.txt", "--agent"]),
+            step(
+                [
+                    "replace",
+                    "plain.txt",
+                    "--old",
+                    "before",
+                    "--new",
+                    "after",
+                    "--expect-hash",
+                    "{step0.revision}",
+                ]
+            ),
+            step(
+                [
+                    "replace",
+                    "json.txt",
+                    "--old",
+                    "before",
+                    "--new",
+                    "after",
+                    "--expect-hash",
+                    "{step1.revision}",
+                    "--json",
+                ]
+            ),
+            step(
+                [
+                    "replace",
+                    "agent.txt",
+                    "--old",
+                    "before",
+                    "--new",
+                    "after",
+                    "--expect-hash",
+                    "{step2.revision}",
+                    "--agent",
+                ]
+            ),
+        ],
+        capture_tree=True,
+        expect_no_globs=[".*.tmp", ".*.bak"],
+    )
+    case(
+        "replace-utf8-bom-preserved",
+        {**SIG_CFG, "a.sig": b"\xef\xbb\xbfone\r\ntwo\r\n"},
+        [
+            step(["read", "a.sig", "--agent"]),
+            step(
+                [
+                    "replace",
+                    "a.sig",
+                    "--old",
+                    "two",
+                    "--new",
+                    "TWO",
+                    "--expect-hash",
+                    "{step0.revision}",
+                    "--agent",
+                ]
+            ),
+        ],
+        capture_tree=True,
+    )
+    case(
+        "replace-utf16be-bom-preserved",
+        {
+            **UTF16BE_CFG,
+            "a.u16": b"\xfe\xff" + "one\r\ntwo\r\n".encode("utf-16-be"),
+        },
+        [
+            step(["read", "a.u16", "--agent"]),
+            step(
+                [
+                    "replace",
+                    "a.u16",
+                    "--old",
+                    "two",
+                    "--new",
+                    "TWO",
+                    "--expect-hash",
+                    "{step0.revision}",
+                    "--agent",
+                ]
+            ),
+        ],
+        capture_tree=True,
+    )
+    case(
+        "replace-file-backed-fragments",
+        {
+            **UTF8_CFG,
+            "a.txt": b"one\ntwo\nthree\n",
+            "old.fragment": b"two\n",
+            "new.fragment": b"TWO\ninserted\n",
+        },
+        [
+            step(["read", "a.txt", "--agent"]),
+            step(
+                [
+                    "replace",
+                    "a.txt",
+                    "--old-file",
+                    "old.fragment",
+                    "--new-file",
+                    "new.fragment",
+                    "--expect-hash",
+                    "{step0.revision}",
+                    "--agent",
+                ]
+            ),
+        ],
+        capture_tree=True,
+    )
+    case(
+        "replace-gbk-unencodable-rejected",
+        {**GBK_CFG, "a.cpp": GBK_BYTES},
+        [
+            step(["read", "a.cpp", "--agent"]),
+            step(
+                [
+                    "replace",
+                    "a.cpp",
+                    "--old",
+                    "int value = 1;",
+                    "--new",
+                    "emoji = 😀;",
+                    "--expect-hash",
+                    "{step0.revision}",
+                    "--agent",
+                ]
+            ),
+        ],
+        capture_tree=True,
+    )
+    case(
+        "replace-preserves-posix-mode",
+        UTF8_CFG,
+        [
+            step(["read", "script.txt", "--agent"]),
+            step(
+                [
+                    "replace",
+                    "script.txt",
+                    "--old",
+                    "one",
+                    "--new",
+                    "two",
+                    "--expect-hash",
+                    "{step0.revision}",
+                    "--agent",
+                ]
+            ),
+        ],
+        setup=[setup_file("script.txt", b"one\n", mode=0o755)],
+        capture_tree=True,
+        tree_overrides={"script.txt": {"mode": 0o755}},
+        requires=["posix_mode"],
+    )
+    case(
+        "replace-hardlink-rejected",
+        UTF8_CFG,
+        [
+            step(["read", "original.txt", "--agent"]),
+            step(
+                [
+                    "replace",
+                    "original.txt",
+                    "--old",
+                    "one",
+                    "--new",
+                    "two",
+                    "--expect-hash",
+                    "{step0.revision}",
+                    "--agent",
+                ]
+            ),
+        ],
+        setup=[
+            setup_file("original.txt", b"one\n"),
+            {"path": "linked.txt", "type": "hardlink", "target": "original.txt"},
+        ],
+        capture_tree=True,
+        tree_overrides={
+            "original.txt": {"link_count": 2},
+            "linked.txt": {"link_count": 2, "same_file_as": "original.txt"},
+        },
+        requires=["hardlink"],
+    )
+    case(
+        "create-presentations",
+        UTF8_CFG,
+        [
+            step(["create", "plain.txt", "--content", "plain\n"]),
+            step(["create", "json.txt", "--content", "json\n", "--json"]),
+            step(["create", "agent.txt", "--content", "agent\n", "--agent"]),
+        ],
+        capture_tree=True,
+        expect_no_globs=[".*.tmp"],
+    )
+    case(
+        "create-gbk-crlf",
+        GBK_CFG,
+        [
+            step(
+                [
+                    "create",
+                    "fresh.cpp",
+                    "--content-file",
+                    "-",
+                    "--newline",
+                    "crlf",
+                    "--agent",
+                ],
+                stdin="// 中文\nint value = 1;\n",
+            )
+        ],
+        capture_tree=True,
+    )
+    case(
+        "create-invalid-utf8-stdin-rejected",
+        UTF8_CFG,
+        [
+            step(
+                ["create", "invalid.txt", "--content-file", "-", "--agent"],
+                stdin_raw=b"valid\xffinvalid",
+            )
+        ],
+        capture_tree=True,
+        expect_missing=["invalid.txt"],
+    )
+    case(
+        "create-dangling-symlink-rejected",
+        UTF8_CFG,
+        [step(["create", "dangling.txt", "--content", "new\n", "--agent"])],
+        setup=[
+            {
+                "path": "dangling.txt",
+                "type": "symlink",
+                "target": "missing.txt",
+                "target_is_directory": False,
+            }
+        ],
+        capture_tree=True,
+        requires=["symlink"],
+        expect_missing=["missing.txt"],
+    )
+    case(
+        "create-directory-collision-rejected",
+        UTF8_CFG,
+        [step(["create", "occupied", "--content", "new\n", "--agent"])],
+        setup=[{"path": "occupied", "type": "directory", "mode": 0o755}],
+        capture_tree=True,
+        tree_overrides={"occupied": {"mode": 0o755}},
+        requires=["posix_mode"],
+    )
+    case(
+        "create-preserves-mixed-newlines",
+        UTF8_CFG,
+        [
+            step(
+                [
+                    "create",
+                    "mixed.txt",
+                    "--content-file",
+                    "-",
+                    "--agent",
+                ],
+                stdin="first\r\nsecond\rthird\nno-trailing-newline",
+            )
+        ],
+        capture_tree=True,
+    )
+    case(
+        "patch-presentations",
+        {
+            **UTF8_CFG,
+            "plain.txt": b"before\n",
+            "json.txt": b"before\n",
+            "agent.txt": b"before\n",
+        },
+        [
+            step(["read", "plain.txt", "--agent"]),
+            step(["read", "json.txt", "--agent"]),
+            step(["read", "agent.txt", "--agent"]),
+            step(
+                [
+                    "patch",
+                    "plain.txt",
+                    "-",
+                    "--expect-hash",
+                    "{step0.revision}",
+                ],
+                stdin="@@ -1 +1 @@\n-before\n+after\n",
+            ),
+            step(
+                [
+                    "patch",
+                    "json.txt",
+                    "-",
+                    "--expect-hash",
+                    "{step1.revision}",
+                    "--json",
+                ],
+                stdin="@@ -1 +1 @@\n-before\n+after\n",
+            ),
+            step(
+                [
+                    "patch",
+                    "agent.txt",
+                    "-",
+                    "--expect-hash",
+                    "{step2.revision}",
+                    "--agent",
+                ],
+                stdin="@@ -1 +1 @@\n-before\n+after\n",
+            ),
+        ],
+        capture_tree=True,
+    )
+    case(
+        "patch-target-is-authoritative",
+        {**UTF8_CFG, "actual.txt": ASCII_LF},
+        [
+            step(["read", "actual.txt", "--agent"]),
+            step(
+                [
+                    "patch",
+                    "actual.txt",
+                    "-",
+                    "--expect-hash",
+                    "{step0.revision}",
+                    "--agent",
+                ],
+                stdin=(
+                    "--- misleading-old.txt\n"
+                    "+++ misleading-new.txt\n"
+                    "@@ -2 +2 @@\n"
+                    "-beta\n"
+                    "+BETA\n"
+                ),
+            ),
+        ],
+        capture_tree=True,
+    )
+    case(
+        "patch-file-backed-source",
+        {
+            **UTF8_CFG,
+            "a.txt": ASCII_LF,
+            "change.diff": b"@@ -2 +2 @@\n-beta\n+BETA\n",
+        },
+        [
+            step(["read", "a.txt", "--agent"]),
+            step(
+                [
+                    "patch",
+                    "a.txt",
+                    "change.diff",
+                    "--expect-hash",
+                    "{step0.revision}",
+                    "--agent",
+                ]
+            ),
+        ],
+        capture_tree=True,
+    )
+    case(
+        "patch-multiple-file-sections-rejected",
+        {**UTF8_CFG, "a.txt": b"one\n", "b.txt": b"two\n"},
+        [
+            step(["read", "a.txt", "--agent"]),
+            step(
+                [
+                    "patch",
+                    "a.txt",
+                    "-",
+                    "--expect-hash",
+                    "{step0.revision}",
+                    "--agent",
+                ],
+                stdin=(
+                    "--- a.txt\n"
+                    "+++ a.txt\n"
+                    "@@ -1 +1 @@\n"
+                    "-one\n"
+                    "+ONE\n"
+                    "--- b.txt\n"
+                    "+++ b.txt\n"
+                    "@@ -1 +1 @@\n"
+                    "-two\n"
+                    "+TWO\n"
+                ),
+            ),
+        ],
+        capture_tree=True,
+    )
+    case(
+        "patch-gbk-unencodable-rejected",
+        {**GBK_CFG, "a.cpp": GBK_BYTES},
+        [
+            step(["read", "a.cpp", "--agent"]),
+            step(
+                [
+                    "patch",
+                    "a.cpp",
+                    "-",
+                    "--expect-hash",
+                    "{step0.revision}",
+                    "--agent",
+                ],
+                stdin="@@ -2 +2 @@\n-int value = 1;\n+emoji = 😀;\n",
+            ),
+        ],
+        capture_tree=True,
+    )
+    case(
+        "apply-presentations",
+        {
+            **UTF8_CFG,
+            "plain.txt": b"before\n",
+            "json.txt": b"before\n",
+            "agent.txt": b"before\n",
+        },
+        [
+            step(["read", "plain.txt", "--agent"]),
+            step(["read", "json.txt", "--agent"]),
+            step(["read", "agent.txt", "--agent"]),
+            step(
+                ["apply", "-"],
+                stdin=json.dumps(
+                    {
+                        "file": "plain.txt",
+                        "expect_hash": "{step0.revision}",
+                        "edits": [{"old": "before", "new": "after"}],
+                    }
+                ),
+            ),
+            step(
+                ["apply", "-", "--json"],
+                stdin=json.dumps(
+                    {
+                        "file": "json.txt",
+                        "expect_hash": "{step1.revision}",
+                        "edits": [{"old": "before", "new": "after"}],
+                    }
+                ),
+            ),
+            step(
+                ["apply", "-", "--agent"],
+                stdin=json.dumps(
+                    {
+                        "file": "agent.txt",
+                        "expect_hash": "{step2.revision}",
+                        "edits": [{"old": "before", "new": "after"}],
+                    }
+                ),
+            ),
+        ],
+        capture_tree=True,
+    )
+    case(
+        "preview-command-does-not-write",
+        {**UTF8_CFG, "a.txt": ASCII_LF},
+        [
+            step(["read", "a.txt", "--agent"]),
+            step(
+                ["preview", "-", "--agent"],
+                stdin=json.dumps(
+                    {
+                        "file": "a.txt",
+                        "expect_hash": "{step0.revision}",
+                        "edits": [{"old": "beta", "new": "BETA"}],
+                    }
+                ),
+            ),
+        ],
+        capture_tree=True,
+    )
+    case(
+        "apply-unknown-schema-rejected",
+        {**UTF8_CFG, "a.txt": ASCII_LF},
+        [
+            step(
+                ["apply", "-", "--agent"],
+                stdin=json.dumps(
+                    {
+                        "file": "a.txt",
+                        "expect_hash": "0" * 64,
+                        "edits": [],
+                        "unexpected": True,
+                    }
+                ),
+            )
+        ],
+        capture_tree=True,
+    )
+    case(
+        "apply-v2-late-stale-preflight-is-atomic",
+        {**UTF8_CFG, "one.txt": b"first\n", "two.txt": b"second\n"},
+        [
+            step(["read", "one.txt", "--agent"]),
+            step(
+                ["apply", "-", "--agent"],
+                stdin=json.dumps(
+                    {
+                        "version": 2,
+                        "files": [
+                            {
+                                "file": "one.txt",
+                                "expect_hash": "{step0.revision}",
+                                "edits": [{"old": "first", "new": "FIRST"}],
+                            },
+                            {
+                                "file": "two.txt",
+                                "expect_hash": "0" * 64,
+                                "edits": [{"old": "second", "new": "SECOND"}],
+                            },
+                        ],
+                    }
+                ),
+            ),
+        ],
+        capture_tree=True,
+    )
+    case(
+        "apply-v2-mixed-encodings",
+        {
+            **GBK_CFG,
+            "one.txt": b"first\n",
+            "two.cpp": GBK_BYTES,
+        },
+        [
+            step(["read", "one.txt", "--agent"]),
+            step(["read", "two.cpp", "--agent"]),
+            step(
+                ["apply", "-", "--agent"],
+                stdin=json.dumps(
+                    {
+                        "version": 2,
+                        "files": [
+                            {
+                                "file": "one.txt",
+                                "expect_hash": "{step0.revision}",
+                                "edits": [{"old": "first", "new": "FIRST"}],
+                            },
+                            {
+                                "file": "two.cpp",
+                                "expect_hash": "{step1.revision}",
+                                "edits": [
+                                    {
+                                        "old": "int value = 1;",
+                                        "new": "int value = 42;",
+                                    }
+                                ],
+                            },
+                        ],
+                    }
+                ),
+            ),
+        ],
+        capture_tree=True,
+    )
+    case(
+        "verify-presentations",
+        {**UTF8_CFG, "a.txt": ASCII_LF},
+        [
+            step(["verify", "a.txt"]),
+            step(["verify", "a.txt", "--json"]),
+            step(["verify", "a.txt", "--agent"]),
+        ],
+    )
+    case(
+        "init-existing-proposal-is-not-overwritten",
+        {
+            "legacy.cpp": GBK_BYTES,
+            ".uni-edit.proposed.toml": b"keep-this-proposal\n",
+        },
+        [step(["init", "--scan", "--agent"])],
+        capture_tree=True,
+    )
     return cases
 
 
+
+def capture_tree(
+    workspace: Path,
+    overrides: dict[str, dict[str, object]],
+) -> dict[str, dict[str, object]]:
+    captured: dict[str, dict[str, object]] = {}
+    for relative, path in workspace_entries(workspace).items():
+        kind = path_kind(path)
+        descriptor: dict[str, object] = {"type": kind}
+        if kind == "file":
+            descriptor["bytes_b64"] = b64(path.read_bytes())
+        elif kind == "symlink":
+            descriptor["target"] = os.readlink(path)
+        descriptor.update(copy.deepcopy(overrides.get(relative, {})))
+        captured[relative] = descriptor
+    return captured
+
+
 def record(case_definition: dict[str, object], cli: Path) -> dict[str, object]:
-    files = dict(case_definition["files"])  # type: ignore[arg-type]
+    files = cast(dict[str, bytes], case_definition["files"])
+    encoded_files = {relative: b64(data) for relative, data in files.items()}
+    setup = copy.deepcopy(case_definition.get("setup", []))
     with tempfile.TemporaryDirectory(prefix="uec-gen-") as temp_dir:
         workspace = normalized_workspace(temp_dir)
-        for relative, data in files.items():
-            target = workspace / relative
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(data)
+        setup_workspace(
+            workspace,
+            {
+                "files": encoded_files,
+                "setup": setup,
+            },
+        )
         recorded_steps: list[dict[str, object]] = []
         step_outputs: list[dict[str, object]] = []
-        for template in case_definition["steps"]:  # type: ignore[union-attr]
+        steps = cast(list[dict[str, object]], case_definition["steps"])
+        for raw_template in steps:
+            template = raw_template
+            raw_argv = template["argv"]
+            if not isinstance(raw_argv, list):
+                raise ValueError("scenario argv must be a list")
             argv = [
-                substitute_references(argument, step_outputs)
-                for argument in template["argv"]
+                substitute_references(str(argument), step_outputs)
+                for argument in raw_argv
             ]
-            stdin_bytes = None
-            if "stdin_b64" in template:
-                raw = base64.b64decode(template["stdin_b64"]).decode("utf-8")
-                stdin_bytes = substitute_references(raw, step_outputs).encode("utf-8")
+            raw_cwd = template.get("cwd")
+            cwd = (
+                workspace
+                if raw_cwd is None
+                else relative_target(
+                    workspace,
+                    substitute_references(str(raw_cwd), step_outputs),
+                    "scenario cwd",
+                )
+            )
             completed = subprocess.run(
                 [str(cli), *argv],
-                cwd=workspace,
-                input=stdin_bytes,
+                cwd=cwd,
+                env=step_environment(case_definition, template, step_outputs),
+                input=step_stdin(template, step_outputs),
                 capture_output=True,
                 timeout=120,
             )
@@ -608,30 +1308,67 @@ def record(case_definition: dict[str, object], cli: Path) -> dict[str, object]:
                     break
             step_outputs.append(parsed)
             recorded_steps.append(recorded)
+        capture_files = cast(list[str], case_definition["capture_files"])
         expect_files = {
-            relative: b64((workspace / relative).read_bytes())
-            for relative in case_definition["capture_files"]  # type: ignore[union-attr]
+            relative: b64(relative_target(workspace, relative, "capture_files").read_bytes())
+            for relative in capture_files
         }
-    return {
+        raw_overrides = case_definition.get("tree_overrides", {})
+        tree_overrides = cast(dict[str, dict[str, object]], raw_overrides)
+        expected_tree = (
+            capture_tree(workspace, tree_overrides)
+            if case_definition.get("capture_tree") is True
+            else None
+        )
+
+    result: dict[str, object] = {
         "name": case_definition["name"],
-        "files": {relative: b64(data) for relative, data in files.items()},
-        "steps": recorded_steps,
-        "expect_files": expect_files,
-        "expect_missing": case_definition["expect_missing"],
+        "files": encoded_files,
     }
+    if setup:
+        result["setup"] = setup
+    requires = case_definition.get("requires", [])
+    if requires:
+        result["requires"] = requires
+    environment = case_definition.get("env", {})
+    if environment:
+        result["env"] = environment
+    result["steps"] = recorded_steps
+    result["expect_files"] = expect_files
+    result["expect_missing"] = case_definition["expect_missing"]
+    no_globs = case_definition.get("expect_no_globs", [])
+    if no_globs:
+        result["expect_no_globs"] = no_globs
+    if expected_tree is not None:
+        result["expect_tree"] = expected_tree
+    return result
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cli", required=True)
     parser.add_argument("--only")
+    parser.add_argument(
+        "--output-dir",
+        default=str(Path(__file__).parent / "cases"),
+        help="write recorded cases here; use a temporary directory for review",
+    )
     arguments = parser.parse_args()
     cli = Path(arguments.cli).resolve()
-    output_dir = Path(__file__).parent / "cases"
+    output_dir = Path(arguments.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     count = 0
+    skipped = 0
     for definition in scenarios():
         if arguments.only and arguments.only not in str(definition["name"]):
+            continue
+        unavailable = missing_capabilities(definition)
+        if unavailable:
+            skipped += 1
+            print(
+                f"skipped {definition['name']}: unavailable capabilities "
+                f"{', '.join(unavailable)}"
+            )
             continue
         recorded = record(definition, cli)
         target = output_dir / f"{definition['name']}.json"
@@ -641,7 +1378,7 @@ def main() -> int:
         )
         count += 1
         print(f"recorded {definition['name']}")
-    print(f"{count} cases recorded into {output_dir}")
+    print(f"{count} cases recorded into {output_dir}; {skipped} skipped")
     return 0
 
 

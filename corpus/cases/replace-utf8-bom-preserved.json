@@ -1,0 +1,63 @@
+{
+ "name": "replace-utf8-bom-preserved",
+ "files": {
+  ".uni-edit.toml": "W2RlZmF1bHRzXQplbmNvZGluZyA9ICJ1dGYtOCIKbWFuYWdlZCA9IHRydWUKCltbcnVsZXNdXQpnbG9iID0gIiouc2lnIgplbmNvZGluZyA9ICJ1dGYtOC1zaWciCm1hbmFnZWQgPSB0cnVlCg==",
+  "a.sig": "77u/b25lDQp0d28NCg=="
+ },
+ "steps": [
+  {
+   "argv": [
+    "read",
+    "a.sig",
+    "--agent"
+   ],
+   "exit": 0,
+   "stdout": {
+    "json": {
+     "revision": "a9a5637007682248b93591487526cc6783e927916db7c68ebcc8ef5852587d02",
+     "risks": [
+      "bom:utf-8",
+      "newline:crlf"
+     ],
+     "text": "one\r\ntwo\r\n"
+    }
+   },
+   "stderr": ""
+  },
+  {
+   "argv": [
+    "replace",
+    "a.sig",
+    "--old",
+    "two",
+    "--new",
+    "TWO",
+    "--expect-hash",
+    "{step0.revision}",
+    "--agent"
+   ],
+   "exit": 0,
+   "stdout": {
+    "json": {
+     "ok": true,
+     "changed": true,
+     "revision": "445d0a461c71c166243bacf1c2b84bdd16873b0df88d21a2bffb67c1a567d07d",
+     "matches": 1
+    }
+   },
+   "stderr": ""
+  }
+ ],
+ "expect_files": {},
+ "expect_missing": [],
+ "expect_tree": {
+  ".uni-edit.toml": {
+   "type": "file",
+   "bytes_b64": "W2RlZmF1bHRzXQplbmNvZGluZyA9ICJ1dGYtOCIKbWFuYWdlZCA9IHRydWUKCltbcnVsZXNdXQpnbG9iID0gIiouc2lnIgplbmNvZGluZyA9ICJ1dGYtOC1zaWciCm1hbmFnZWQgPSB0cnVlCg=="
+  },
+  "a.sig": {
+   "type": "file",
+   "bytes_b64": "77u/b25lDQpUV08NCg=="
+  }
+ }
+}

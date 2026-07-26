@@ -1,0 +1,49 @@
+{
+ "name": "create-directory-collision-rejected",
+ "files": {
+  ".uni-edit.toml": "W2RlZmF1bHRzXQplbmNvZGluZyA9ICJ1dGYtOCIKbmV3bGluZSA9ICJwcmVzZXJ2ZSIKbWFuYWdlZCA9IHRydWUK"
+ },
+ "setup": [
+  {
+   "path": "occupied",
+   "type": "directory",
+   "mode": 493
+  }
+ ],
+ "requires": [
+  "posix_mode"
+ ],
+ "steps": [
+  {
+   "argv": [
+    "create",
+    "occupied",
+    "--content",
+    "new\n",
+    "--agent"
+   ],
+   "exit": 1,
+   "stdout": "",
+   "stderr": {
+    "json": {
+     "ok": false,
+     "error": "path_exists",
+     "message": "refusing to overwrite existing path: __WS__/occupied",
+     "next_action": "Choose an absent path for create, or read the existing file and use a verified write command."
+    }
+   }
+  }
+ ],
+ "expect_files": {},
+ "expect_missing": [],
+ "expect_tree": {
+  ".uni-edit.toml": {
+   "type": "file",
+   "bytes_b64": "W2RlZmF1bHRzXQplbmNvZGluZyA9ICJ1dGYtOCIKbmV3bGluZSA9ICJwcmVzZXJ2ZSIKbWFuYWdlZCA9IHRydWUK"
+  },
+  "occupied": {
+   "type": "directory",
+   "mode": 493
+  }
+ }
+}

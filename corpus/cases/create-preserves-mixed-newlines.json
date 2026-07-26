@@ -1,0 +1,42 @@
+{
+ "name": "create-preserves-mixed-newlines",
+ "files": {
+  ".uni-edit.toml": "W2RlZmF1bHRzXQplbmNvZGluZyA9ICJ1dGYtOCIKbmV3bGluZSA9ICJwcmVzZXJ2ZSIKbWFuYWdlZCA9IHRydWUK"
+ },
+ "steps": [
+  {
+   "argv": [
+    "create",
+    "mixed.txt",
+    "--content-file",
+    "-",
+    "--agent"
+   ],
+   "stdin_b64": "Zmlyc3QNCnNlY29uZA10aGlyZApuby10cmFpbGluZy1uZXdsaW5l",
+   "exit": 0,
+   "stdout": {
+    "json": {
+     "ok": true,
+     "created": true,
+     "revision": "29726659d48df9a1ffbbbb0cfc4240cedef8f2e15b31b91405b5fbea790fab7e",
+     "encoding": "utf-8",
+     "bom": "none",
+     "newline": "mixed"
+    }
+   },
+   "stderr": ""
+  }
+ ],
+ "expect_files": {},
+ "expect_missing": [],
+ "expect_tree": {
+  ".uni-edit.toml": {
+   "type": "file",
+   "bytes_b64": "W2RlZmF1bHRzXQplbmNvZGluZyA9ICJ1dGYtOCIKbmV3bGluZSA9ICJwcmVzZXJ2ZSIKbWFuYWdlZCA9IHRydWUK"
+  },
+  "mixed.txt": {
+   "type": "file",
+   "bytes_b64": "Zmlyc3QNCnNlY29uZA10aGlyZApuby10cmFpbGluZy1uZXdsaW5l"
+  }
+ }
+}

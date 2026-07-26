@@ -1,0 +1,116 @@
+{
+  "version": 1,
+  "kind": "structured_edit",
+  "cases": [
+    {
+      "name": "unique-replace",
+      "text": "one\ntwo\nthree\n",
+      "edit": {"type": "replace", "old": "two", "new": "TWO"},
+      "target_newline": "lf",
+      "encoding": "utf-8",
+      "bom": "none",
+      "result": "one\nTWO\nthree\n",
+      "matches": 1,
+      "active_old": "two"
+    },
+    {
+      "name": "replacement-normalizes-to-crlf",
+      "text": "one\r\ntwo\r\n",
+      "edit": {"old": "two\n", "new": "TWO\nadded\n"},
+      "target_newline": "crlf",
+      "encoding": "utf-8",
+      "bom": "none",
+      "result": "one\r\nTWO\r\nadded\r\n",
+      "matches": 1,
+      "active_old": "two\r\n"
+    },
+    {
+      "name": "second-occurrence",
+      "text": "x\nx\n",
+      "edit": {"type": "replace", "old": "x", "new": "y", "occurrence": 2},
+      "target_newline": "lf",
+      "encoding": "utf-8",
+      "bom": "none",
+      "result": "x\ny\n",
+      "matches": 2,
+      "active_old": "x"
+    },
+    {
+      "name": "insert-before",
+      "text": "one\ntwo\n",
+      "edit": {"type": "insert_before", "anchor": "two\n", "text": "middle\n"},
+      "target_newline": "lf",
+      "encoding": "utf-8",
+      "bom": "none",
+      "result": "one\nmiddle\ntwo\n",
+      "matches": 1,
+      "active_old": "two\n"
+    },
+    {
+      "name": "insert-after-crlf",
+      "text": "one\r\ntwo\r\n",
+      "edit": {"type": "insert_after", "anchor": "one\n", "text": "middle\n"},
+      "target_newline": "crlf",
+      "encoding": "utf-8",
+      "bom": "none",
+      "result": "one\r\nmiddle\r\ntwo\r\n",
+      "matches": 1,
+      "active_old": "one\r\n"
+    },
+    {
+      "name": "unicode-character-span",
+      "text": "a😀b",
+      "edit": {"type": "replace_span", "start": 1, "end": 2, "old": "😀", "new": "X"},
+      "target_newline": "lf",
+      "encoding": "utf-8",
+      "bom": "none",
+      "result": "aXb",
+      "matches": 1,
+      "active_old": "😀"
+    },
+    {
+      "name": "utf8-bom-byte-span",
+      "text": "éx\n",
+      "edit": {
+        "type": "replace_bytes",
+        "start_byte": 5,
+        "end_byte": 6,
+        "old_hex": "78",
+        "new": "X"
+      },
+      "target_newline": "lf",
+      "encoding": "utf-8",
+      "bom": "utf-8",
+      "result": "éX\n",
+      "matches": 1,
+      "active_old": "78"
+    },
+    {
+      "name": "ambiguous-replace",
+      "text": "x\nx\n",
+      "edit": {"type": "replace", "old": "x", "new": "y"},
+      "target_newline": "lf",
+      "encoding": "utf-8",
+      "bom": "none",
+      "error": "ambiguous_match"
+    },
+    {
+      "name": "missing-target",
+      "text": "x\n",
+      "edit": {"type": "replace", "old": "absent", "new": "y"},
+      "target_newline": "lf",
+      "encoding": "utf-8",
+      "bom": "none",
+      "error": "target_not_found"
+    },
+    {
+      "name": "span-guard-mismatch",
+      "text": "abc",
+      "edit": {"type": "replace_span", "start": 1, "end": 2, "old": "z", "new": "X"},
+      "target_newline": "lf",
+      "encoding": "utf-8",
+      "bom": "none",
+      "error": "span_mismatch"
+    }
+  ]
+}
