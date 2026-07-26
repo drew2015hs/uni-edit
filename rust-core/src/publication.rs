@@ -1,0 +1,542 @@
+// Fail-closed existing-file publication shared by replace, patch, and apply.
+//
+// The state machine consumes only immutable PreparedCandidate bytes. ADR-0045
+// defines target/config barriers, cleanup reporting, and post-commit semantics.
+
+use crate::candidate::PreparedCandidate;
+use crate::config;
+use crate::fs_safety::{self, MetadataSnapshot};
+use crate::profile::{self, LoadedFile};
+use crate::verify;
+use crate::{UeResult, UniEditError};
+use serde_json::{Map, Value, json};
+use std::fs::{self, File, OpenOptions};
+use std::io::{ErrorKind, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_STAGE: AtomicU64 = AtomicU64::new(0);
+
+pub trait PublicationIo {
+    type StageHandle;
+
+    fn create_stage(&mut self, target: &Path) -> UeResult<(PathBuf, Self::StageHandle)>;
+    fn write_all(
+        &mut self,
+        target: &Path,
+        handle: &mut Self::StageHandle,
+        data: &[u8],
+    ) -> UeResult<()>;
+    fn sync_data(&mut self, target: &Path, handle: &mut Self::StageHandle) -> UeResult<()>;
+    fn close_stage(&mut self, target: &Path, handle: Self::StageHandle) -> UeResult<()>;
+    fn preserve_metadata(
+        &mut self,
+        target: &Path,
+        staged: &Path,
+        metadata: &MetadataSnapshot,
+    ) -> UeResult<()>;
+    fn sync_metadata(&mut self, target: &Path, staged: &Path) -> UeResult<()>;
+    fn target_barrier(&mut self, candidate: &PreparedCandidate) -> UeResult<()>;
+    fn config_barrier(&mut self, candidate: &PreparedCandidate) -> UeResult<()>;
+    fn replace(&mut self, staged: &Path, target: &Path) -> UeResult<()>;
+    fn reload(&mut self, candidate: &PreparedCandidate) -> UeResult<LoadedFile>;
+    fn verify(&mut self, loaded: &LoadedFile) -> UeResult<Map<String, Value>>;
+    fn cleanup_stage(&mut self, staged: &Path) -> UeResult<()>;
+}
+
+pub struct RealPublicationIo;
+
+impl PublicationIo for RealPublicationIo {
+    type StageHandle = File;
+
+    fn create_stage(&mut self, target: &Path) -> UeResult<(PathBuf, Self::StageHandle)> {
+        let parent = target.parent().ok_or_else(|| {
+            UniEditError::new(
+                "write_failed",
+                format!("target has no parent directory: {}", target.display()),
+            )
+        })?;
+        for _ in 0..128 {
+            let serial = NEXT_STAGE.fetch_add(1, Ordering::Relaxed);
+            let staged = parent.join(format!(
+                ".uni-edit-stage-{}-{serial}.tmp",
+                std::process::id()
+            ));
+            match OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&staged)
+            {
+                Ok(handle) => return Ok((staged, handle)),
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+                Err(error) => {
+                    return Err(write_error(target, "create sibling staging file", error));
+                }
+            }
+        }
+        Err(UniEditError::new(
+            "write_failed",
+            format!(
+                "cannot allocate a unique sibling staging file for {}",
+                target.display()
+            ),
+        ))
+    }
+
+    fn write_all(
+        &mut self,
+        target: &Path,
+        handle: &mut Self::StageHandle,
+        data: &[u8],
+    ) -> UeResult<()> {
+        handle
+            .write_all(data)
+            .map_err(|error| write_error(target, "write staged candidate", error))
+    }
+
+    fn sync_data(&mut self, target: &Path, handle: &mut Self::StageHandle) -> UeResult<()> {
+        handle
+            .sync_all()
+            .map_err(|error| write_error(target, "sync staged candidate", error))
+    }
+
+    fn close_stage(&mut self, target: &Path, handle: Self::StageHandle) -> UeResult<()> {
+        close_file(handle).map_err(|error| write_error(target, "close staged candidate", error))
+    }
+
+    fn preserve_metadata(
+        &mut self,
+        target: &Path,
+        staged: &Path,
+        metadata: &MetadataSnapshot,
+    ) -> UeResult<()> {
+        preserve_platform_metadata(target, staged, metadata)
+    }
+
+    fn sync_metadata(&mut self, target: &Path, staged: &Path) -> UeResult<()> {
+        let handle = File::open(staged)
+            .map_err(|error| metadata_error(target, "open prepared staging file", error))?;
+        handle
+            .sync_all()
+            .map_err(|error| metadata_error(target, "sync prepared staging file", error))
+    }
+
+    fn target_barrier(&mut self, candidate: &PreparedCandidate) -> UeResult<()> {
+        fs_safety::assert_path_unchanged(
+            &candidate.loaded.path,
+            &candidate.loaded.raw,
+            candidate.loaded.metadata.as_ref(),
+        )
+    }
+
+    fn config_barrier(&mut self, candidate: &PreparedCandidate) -> UeResult<()> {
+        assert_configuration_unchanged(&candidate.loaded)
+    }
+
+    fn replace(&mut self, staged: &Path, target: &Path) -> UeResult<()> {
+        fs::rename(staged, target).map_err(|error| {
+            UniEditError::new(
+                "write_failed",
+                format!(
+                    "cannot atomically replace {} from {}: {error}",
+                    target.display(),
+                    staged.display()
+                ),
+            )
+        })
+    }
+
+    fn reload(&mut self, candidate: &PreparedCandidate) -> UeResult<LoadedFile> {
+        let explicit = if candidate.loaded.config.explicit {
+            candidate.loaded.config.config_path.as_ref()
+        } else {
+            None
+        };
+        profile::load_file(&candidate.loaded.path, explicit)
+    }
+
+    fn verify(&mut self, loaded: &LoadedFile) -> UeResult<Map<String, Value>> {
+        verify::verify_loaded(loaded)
+    }
+
+    fn cleanup_stage(&mut self, staged: &Path) -> UeResult<()> {
+        match fs::remove_file(staged) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(UniEditError::new(
+                "write_cleanup_failed",
+                format!("cannot remove staging file {}: {error}", staged.display()),
+            )),
+        }
+    }
+}
+
+pub fn publish_prepared(candidate: &PreparedCandidate) -> UeResult<Map<String, Value>> {
+    publish_prepared_with(candidate, &mut RealPublicationIo)
+}
+
+pub fn publish_prepared_with<I: PublicationIo>(
+    candidate: &PreparedCandidate,
+    io: &mut I,
+) -> UeResult<Map<String, Value>> {
+    let changed = candidate.changed();
+    if changed {
+        publish_changed(candidate, io)?;
+    } else {
+        io.target_barrier(candidate)?;
+        io.config_barrier(candidate)?;
+    }
+
+    let refreshed = match post_publication(candidate, io) {
+        Ok(value) => value,
+        Err(error) if changed => return Err(committed_error(error, candidate)),
+        Err(error) => return Err(error),
+    };
+    let verification = match io.verify(&refreshed) {
+        Ok(value) => value,
+        Err(error) if changed => return Err(committed_error(error, candidate)),
+        Err(error) => return Err(error),
+    };
+    Ok(write_payload(candidate, &refreshed, verification))
+}
+
+fn publish_changed<I: PublicationIo>(candidate: &PreparedCandidate, io: &mut I) -> UeResult<()> {
+    let target = &candidate.loaded.path;
+    let metadata = candidate.loaded.metadata.as_ref().ok_or_else(|| {
+        UniEditError::new(
+            "concurrent_modification",
+            format!("missing file snapshot for {}", target.display()),
+        )
+    })?;
+    fs_safety::ensure_supported_metadata(target, Some(metadata))?;
+
+    let (staged, mut handle) = io.create_stage(target)?;
+    if let Err(error) = io.write_all(target, &mut handle, &candidate.output_bytes) {
+        drop(handle);
+        return Err(cleanup_after_failure(io, &staged, error));
+    }
+    if let Err(error) = io.sync_data(target, &mut handle) {
+        drop(handle);
+        return Err(cleanup_after_failure(io, &staged, error));
+    }
+    if let Err(error) = io.close_stage(target, handle) {
+        return Err(cleanup_after_failure(io, &staged, error));
+    }
+    if let Err(error) = io.preserve_metadata(target, &staged, metadata) {
+        return Err(cleanup_after_failure(io, &staged, error));
+    }
+    if let Err(error) = io.sync_metadata(target, &staged) {
+        return Err(cleanup_after_failure(io, &staged, error));
+    }
+    if let Err(error) = io.target_barrier(candidate) {
+        return Err(cleanup_after_failure(io, &staged, error));
+    }
+    if let Err(error) = io.config_barrier(candidate) {
+        return Err(cleanup_after_failure(io, &staged, error));
+    }
+    if let Err(error) = io.replace(&staged, target) {
+        return Err(cleanup_after_failure(io, &staged, error));
+    }
+    Ok(())
+}
+
+fn post_publication<I: PublicationIo>(
+    candidate: &PreparedCandidate,
+    io: &mut I,
+) -> UeResult<LoadedFile> {
+    let refreshed = io.reload(candidate)?;
+    if refreshed.raw != candidate.output_bytes {
+        return Err(UniEditError::new(
+            "concurrent_modification",
+            format!(
+                "file changed while completing write: {}",
+                candidate.loaded.path.display()
+            ),
+        ));
+    }
+    io.config_barrier(candidate)?;
+    Ok(refreshed)
+}
+
+fn write_payload(
+    candidate: &PreparedCandidate,
+    refreshed: &LoadedFile,
+    verification: Map<String, Value>,
+) -> Map<String, Value> {
+    let mut payload = Map::new();
+    payload.insert("changed".to_string(), json!(candidate.changed()));
+    payload.insert(
+        "before_sha256".to_string(),
+        json!(candidate.loaded.profile.sha256),
+    );
+    payload.insert("after_sha256".to_string(), json!(refreshed.profile.sha256));
+    payload.insert("match_count".to_string(), json!(candidate.match_count));
+    payload.insert("matched_text".to_string(), json!(candidate.last_active_old));
+    payload.insert(
+        "profile".to_string(),
+        Value::Object(candidate.candidate.profile.to_map()),
+    );
+    let mut verified = Map::new();
+    verified.insert(
+        "ok".to_string(),
+        verification
+            .get("ok")
+            .cloned()
+            .unwrap_or(Value::Bool(false)),
+    );
+    verified.insert(
+        "issues".to_string(),
+        verification
+            .get("issues")
+            .cloned()
+            .unwrap_or_else(|| Value::Array(Vec::new())),
+    );
+    payload.insert("verified".to_string(), Value::Object(verified));
+    payload
+}
+
+pub fn assert_configuration_unchanged(loaded: &LoadedFile) -> UeResult<()> {
+    if let Some(source) = &loaded.config.source {
+        let config_path = loaded.config.config_path.as_ref().ok_or_else(|| {
+            stale_policy_error(
+                loaded,
+                "loaded configuration has a source snapshot but no path",
+            )
+        })?;
+        fs_safety::assert_snapshot_unchanged(config_path, &source.raw, Some(&source.metadata))
+            .map_err(|error| stale_policy_from_error(loaded, error))?;
+    } else if loaded.config.config_path.is_some() {
+        return Err(stale_policy_error(
+            loaded,
+            "loaded configuration has a path but no source snapshot",
+        ));
+    }
+
+    let explicit = if loaded.config.explicit {
+        loaded.config.config_path.as_ref()
+    } else {
+        None
+    };
+    let live = config::discover_config(&loaded.path, explicit)
+        .map_err(|error| stale_policy_from_error(loaded, error))?;
+    if live.config_path != loaded.config.config_path
+        || config::resolve_lexical(&live.root_dir)
+            != config::resolve_lexical(&loaded.config.root_dir)
+    {
+        return Err(stale_policy_error(
+            loaded,
+            "active configuration path or root changed",
+        ));
+    }
+    let live_rule = live
+        .resolve_for(&loaded.path)
+        .map_err(|error| stale_policy_from_error(loaded, error))?;
+    if live_rule != loaded.rule {
+        return Err(stale_policy_error(
+            loaded,
+            "effective encoding, newline, managed state, or matched rule changed",
+        ));
+    }
+    Ok(())
+}
+
+fn stale_policy_from_error(loaded: &LoadedFile, error: UniEditError) -> UniEditError {
+    let mut stale = stale_policy_error(
+        loaded,
+        format!("cannot prove active configuration: {}", error.message),
+    );
+    stale
+        .details
+        .push(("cause_error".to_string(), json!(error.code)));
+    stale
+}
+
+fn stale_policy_error(loaded: &LoadedFile, reason: impl AsRef<str>) -> UniEditError {
+    UniEditError::new(
+        "concurrent_modification",
+        format!(
+            "configuration changed after planning {}: {}",
+            loaded.path.display(),
+            reason.as_ref()
+        ),
+    )
+}
+
+fn cleanup_after_failure<I: PublicationIo>(
+    io: &mut I,
+    staged: &Path,
+    cause: UniEditError,
+) -> UniEditError {
+    match io.cleanup_stage(staged) {
+        Ok(()) => cause,
+        Err(cleanup) => UniEditError::with_details(
+            "write_recovery_required",
+            format!(
+                "{}; staging file was retained at {}; inspect before recovery",
+                cause.message,
+                staged.display()
+            ),
+            vec![
+                ("cause_error".to_string(), json!(cause.code)),
+                ("cleanup_error".to_string(), json!(cleanup.message)),
+                ("staging_path".to_string(), json!(staged.to_string_lossy())),
+                (
+                    "recovery_required".to_string(),
+                    json!([staged.to_string_lossy()]),
+                ),
+            ],
+        ),
+    }
+}
+
+fn committed_error(mut error: UniEditError, candidate: &PreparedCandidate) -> UniEditError {
+    push_detail(
+        &mut error,
+        "publication_state",
+        json!("committed_unverified"),
+    );
+    push_detail(
+        &mut error,
+        "candidate_revision",
+        json!(candidate.candidate.profile.sha256),
+    );
+    push_detail(
+        &mut error,
+        "recovery_required",
+        json!([candidate.loaded.path.to_string_lossy()]),
+    );
+    error
+}
+
+fn push_detail(error: &mut UniEditError, key: &str, value: Value) {
+    if !error.details.iter().any(|(existing, _)| existing == key) {
+        error.details.push((key.to_string(), value));
+    }
+}
+
+fn write_error(target: &Path, operation: &str, error: std::io::Error) -> UniEditError {
+    UniEditError::new(
+        "write_failed",
+        format!("cannot {operation} for {}: {error}", target.display()),
+    )
+}
+
+fn metadata_error(target: &Path, operation: &str, error: std::io::Error) -> UniEditError {
+    UniEditError::new(
+        "metadata_preservation_failed",
+        format!("cannot {operation} for {}: {error}", target.display()),
+    )
+}
+
+#[cfg(unix)]
+fn close_file(handle: File) -> std::io::Result<()> {
+    use std::os::fd::IntoRawFd;
+
+    let descriptor = handle.into_raw_fd();
+    // SAFETY: into_raw_fd transfers unique ownership of a live descriptor to
+    // this function, and close is called exactly once.
+    if unsafe { libc::close(descriptor) } == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(not(unix))]
+fn close_file(handle: File) -> std::io::Result<()> {
+    drop(handle);
+    Ok(())
+}
+
+#[cfg(unix)]
+fn preserve_platform_metadata(
+    source: &Path,
+    target: &Path,
+    source_metadata: &MetadataSnapshot,
+) -> UeResult<()> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, chown};
+
+    fs_safety::ensure_supported_metadata(source, Some(source_metadata))?;
+    let owner = source_metadata.owner.ok_or_else(|| {
+        UniEditError::new(
+            "metadata_preservation_failed",
+            format!("missing owner metadata for {}", source.display()),
+        )
+    })?;
+    let group = source_metadata.group.ok_or_else(|| {
+        UniEditError::new(
+            "metadata_preservation_failed",
+            format!("missing group metadata for {}", source.display()),
+        )
+    })?;
+    let mode = source_metadata.mode.ok_or_else(|| {
+        UniEditError::new(
+            "metadata_preservation_failed",
+            format!("missing POSIX mode metadata for {}", source.display()),
+        )
+    })?;
+
+    let current = fs::metadata(target)
+        .map_err(|error| metadata_error(source, "read staging metadata", error))?;
+    if (current.uid(), current.gid()) != (owner, group) {
+        chown(target, Some(owner), Some(group))
+            .map_err(|error| metadata_error(source, "preserve owner/group", error))?;
+    }
+    fs::set_permissions(target, fs::Permissions::from_mode(mode & 0o7777))
+        .map_err(|error| metadata_error(source, "preserve POSIX mode", error))?;
+    copy_extended_attributes(source, target)
+}
+
+#[cfg(not(unix))]
+fn preserve_platform_metadata(
+    source: &Path,
+    target: &Path,
+    source_metadata: &MetadataSnapshot,
+) -> UeResult<()> {
+    fs_safety::ensure_supported_metadata(source, Some(source_metadata))?;
+    let mut permissions = fs::metadata(target)
+        .map_err(|error| metadata_error(source, "read staging metadata", error))?
+        .permissions();
+    permissions.set_readonly(source_metadata.readonly);
+    fs::set_permissions(target, permissions)
+        .map_err(|error| metadata_error(source, "preserve readonly metadata", error))
+}
+
+#[cfg(unix)]
+fn copy_extended_attributes(source: &Path, target: &Path) -> UeResult<()> {
+    let attributes = match xattr::list(source) {
+        Ok(attributes) => attributes.collect::<Vec<_>>(),
+        Err(error) if xattr_unsupported(&error) => return Ok(()),
+        Err(error) => {
+            return Err(metadata_error(source, "list extended attributes", error));
+        }
+    };
+    for name in attributes {
+        let value = xattr::get(source, &name)
+            .map_err(|error| metadata_error(source, "read extended attribute", error))?
+            .ok_or_else(|| {
+                UniEditError::new(
+                    "metadata_preservation_failed",
+                    format!(
+                        "extended attribute {:?} disappeared while copying {}",
+                        name,
+                        source.display()
+                    ),
+                )
+            })?;
+        xattr::set(target, &name, &value)
+            .map_err(|error| metadata_error(source, "write extended attribute", error))?;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn xattr_unsupported(error: &std::io::Error) -> bool {
+    if error.kind() == ErrorKind::Unsupported {
+        return true;
+    }
+    let Some(code) = error.raw_os_error() else {
+        return false;
+    };
+    code == libc::ENOTSUP || code == libc::EOPNOTSUPP || code == libc::ENOSYS
+}

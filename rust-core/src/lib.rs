@@ -14,6 +14,7 @@ pub mod help;
 pub mod jsonu;
 pub mod process;
 pub mod profile;
+pub mod publication;
 pub mod read;
 pub mod semantic_diff;
 pub mod structured_edit;

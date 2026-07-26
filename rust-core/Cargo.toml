@@ -10,5 +10,9 @@ serde_json = { version = "1.0.151", features = ["preserve_order"] }
 sha2 = "0.11.0"
 toml = "1.1.3"
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.189"
+xattr = "1"
+
 [features]
 default = []

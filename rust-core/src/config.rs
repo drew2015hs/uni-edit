@@ -1,6 +1,7 @@
 // Configuration discovery, validation, and first-match glob rules.
 // Mirrors src/uni_edit/config.py and diagnostics.check_config.
 
+use crate::fs_safety::{self, FileSnapshot};
 use crate::{UeResult, UniEditError};
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -24,7 +25,7 @@ pub const SUPPORTED_CONFIG_NEWLINES: [&str; 7] = [
     "migrate-cr",
 ];
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Rule {
     pub glob: String,
     pub encoding: String,
@@ -36,6 +37,8 @@ pub struct Rule {
 pub struct Config {
     pub root_dir: PathBuf,
     pub config_path: Option<PathBuf>,
+    pub explicit: bool,
+    pub source: Option<FileSnapshot>,
     pub default_encoding: String,
     pub default_newline: String,
     pub default_managed: bool,
@@ -212,7 +215,7 @@ fn fnmatch_inner(name: &[char], pattern: &[char], ni: usize, pi: usize) -> bool 
 
 pub fn discover_config(start_path: &Path, explicit: Option<&PathBuf>) -> UeResult<Config> {
     if let Some(explicit_path) = explicit {
-        return load_config(&resolve_lexical(explicit_path));
+        return load_config(&resolve_lexical(explicit_path), true);
     }
     let mut current = resolve_lexical(start_path);
     if current.is_file() {
@@ -222,13 +225,15 @@ pub fn discover_config(start_path: &Path, explicit: Option<&PathBuf>) -> UeResul
     while let Some(directory) = cursor {
         let candidate = directory.join(".uni-edit.toml");
         if candidate.is_file() {
-            return load_config(&candidate);
+            return load_config(&candidate, false);
         }
         cursor = directory.parent().map(Path::to_path_buf);
     }
     Ok(Config {
         root_dir: current,
         config_path: None,
+        explicit: false,
+        source: None,
         default_encoding: "auto".to_string(),
         default_newline: "preserve".to_string(),
         default_managed: true,
@@ -240,20 +245,19 @@ fn config_error(message: impl Into<String>) -> UniEditError {
     UniEditError::new("invalid_config", message)
 }
 
-fn load_config(config_path: &Path) -> UeResult<Config> {
-    if !config_path.is_file() {
-        return Err(config_error(format!(
-            "config file not found: {}",
-            config_path.display()
-        )));
-    }
-    let raw_bytes = std::fs::read(config_path).map_err(|error| {
-        config_error(format!(
-            "cannot read config {}: {}",
-            config_path.display(),
-            error
-        ))
+fn load_config(config_path: &Path, explicit: bool) -> UeResult<Config> {
+    let source = fs_safety::read_path_snapshot(config_path, true).map_err(|error| {
+        if error.code == "file_not_found" {
+            config_error(format!("config file not found: {}", config_path.display()))
+        } else {
+            config_error(format!(
+                "cannot read config {}: {}",
+                config_path.display(),
+                error.message
+            ))
+        }
     })?;
+    let raw_bytes = source.raw.clone();
     let raw_text = String::from_utf8(raw_bytes).map_err(|error| {
         config_error(format!(
             "invalid TOML in {}: {}",
@@ -368,6 +372,8 @@ fn load_config(config_path: &Path) -> UeResult<Config> {
             .map(Path::to_path_buf)
             .unwrap_or_else(|| PathBuf::from("/")),
         config_path: Some(config_path.to_path_buf()),
+        explicit,
+        source: Some(source),
         default_encoding,
         default_newline,
         default_managed,

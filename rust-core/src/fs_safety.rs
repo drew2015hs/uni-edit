@@ -156,6 +156,27 @@ pub fn assert_path_unchanged(
     Ok(())
 }
 
+pub fn assert_snapshot_unchanged(
+    path: &Path,
+    expected_raw: &[u8],
+    expected_metadata: Option<&MetadataSnapshot>,
+) -> UeResult<()> {
+    let expected_metadata = expected_metadata.ok_or_else(|| {
+        UniEditError::new(
+            "concurrent_modification",
+            format!("missing file snapshot for {}", path.display()),
+        )
+    })?;
+    let current = read_path_snapshot(path, false)?;
+    if current.raw != expected_raw || current.metadata.version != expected_metadata.version {
+        return Err(UniEditError::new(
+            "concurrent_modification",
+            format!("file changed after it was read: {}", path.display()),
+        ));
+    }
+    Ok(())
+}
+
 pub fn same_identity(left: &MetadataSnapshot, right: &MetadataSnapshot) -> bool {
     left.version.identity.is_some() && left.version.identity == right.version.identity
 }
