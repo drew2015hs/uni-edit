@@ -1,10 +1,10 @@
-// CLI parsing and presentation for preview and apply --dry-run.
+// CLI parsing and presentation for native preview and structured apply.
 
 use serde_json::{Map, Value, json};
 use std::io::Read;
 use std::path::PathBuf;
 use uni_edit_rs::apply_spec::{self, PreparedApply};
-use uni_edit_rs::{UeResult, UniEditError, semantic_diff};
+use uni_edit_rs::{UeResult, UniEditError, batch_publication, publication, semantic_diff};
 
 #[derive(Debug)]
 struct ApplyArgs {
@@ -33,12 +33,6 @@ impl Default for ApplyArgs {
 
 pub fn run_apply(rest: &[String], preview_command: bool) -> UeResult<u8> {
     let args = parse_args(rest, !preview_command)?;
-    if !preview_command && !args.dry_run {
-        return Err(UniEditError::new(
-            "invalid_arguments",
-            "native apply publication is not available yet; use --dry-run",
-        ));
-    }
     if args.max_diff_lines < 1 {
         return Err(UniEditError::new(
             "invalid_arguments",
@@ -62,26 +56,39 @@ pub fn run_apply(rest: &[String], preview_command: bool) -> UeResult<u8> {
             args.require_hash,
         )?
     };
+    let preview = preview_command || args.dry_run;
     let payload = match prepared {
-        PreparedApply::Single(candidate) => candidate.preview_payload(args.max_diff_lines)?,
-        PreparedApply::Batch(batch) => batch.preview_payload(args.max_diff_lines)?,
+        PreparedApply::Single(candidate) if preview => {
+            candidate.preview_payload(args.max_diff_lines)?
+        }
+        PreparedApply::Single(candidate) => publication::publish_prepared(&candidate)?,
+        PreparedApply::Batch(batch) if preview => batch.preview_payload(args.max_diff_lines)?,
+        PreparedApply::Batch(batch) => batch_publication::publish_batch(&batch)?,
     };
     let batch = payload.get("batch").and_then(Value::as_bool) == Some(true);
     if args.agent {
         let projected = if batch {
-            agent_batch_preview(&payload)
-        } else {
+            agent_batch_result(&payload, preview)
+        } else if preview {
             agent_preview(&payload)
+        } else {
+            agent_write_result(&payload)
         };
         crate::emit_payload(&Value::Object(projected), true, false);
     } else if args.json {
-        crate::emit_payload(&Value::Object(payload), false, true);
+        crate::emit_payload(&Value::Object(payload.clone()), false, true);
     } else if batch {
-        println!("{}", render_batch_preview(&payload));
-    } else {
+        println!("{}", render_batch_result(&payload));
+    } else if preview {
         println!("{}", render_preview(&payload));
+    } else {
+        println!("{}", render_write_result(&payload));
     }
-    Ok(0)
+    Ok(if preview {
+        0
+    } else {
+        write_result_exit_code(&payload)
+    })
 }
 
 fn parse_args(rest: &[String], allow_dry_run: bool) -> UeResult<ApplyArgs> {
@@ -186,7 +193,32 @@ fn agent_preview(payload: &Map<String, Value>) -> Map<String, Value> {
     result
 }
 
-fn agent_batch_preview(payload: &Map<String, Value>) -> Map<String, Value> {
+fn agent_write_result(payload: &Map<String, Value>) -> Map<String, Value> {
+    let verified = payload.get("verified").and_then(Value::as_object);
+    let mut result = Map::new();
+    result.insert(
+        "ok".to_string(),
+        json!(
+            verified
+                .and_then(|value| value.get("ok"))
+                .and_then(Value::as_bool)
+                == Some(true)
+        ),
+    );
+    copy_field(&mut result, payload, "changed", "changed");
+    copy_field(&mut result, payload, "after_sha256", "revision");
+    copy_field(&mut result, payload, "match_count", "matches");
+    if let Some(issues) = verified
+        .and_then(|value| value.get("issues"))
+        .and_then(Value::as_array)
+        && !issues.is_empty()
+    {
+        result.insert("issues".to_string(), Value::Array(issues.clone()));
+    }
+    result
+}
+
+fn agent_batch_result(payload: &Map<String, Value>, preview: bool) -> Map<String, Value> {
     let files = payload
         .get("files")
         .and_then(Value::as_array)
@@ -208,9 +240,12 @@ fn agent_batch_preview(payload: &Map<String, Value>) -> Map<String, Value> {
                     copy_field(&mut compact, item, "after_sha256", "revision");
                     copy_field(&mut compact, item, "candidate_sha256", "candidate_revision");
                     copy_field(&mut compact, item, "match_count", "matches");
-                    copy_field(&mut compact, item, "diff", "diff");
-                    copy_field(&mut compact, item, "diff_line_count", "diff_lines");
-                    copy_field(&mut compact, item, "truncated", "truncated");
+                    if preview {
+                        copy_field(&mut compact, item, "diff", "diff");
+                        copy_field(&mut compact, item, "diff_line_count", "diff_lines");
+                        copy_field(&mut compact, item, "truncated", "truncated");
+                    }
+                    copy_optional(&mut compact, item, "error");
                     Value::Object(compact)
                 })
                 .collect::<Vec<_>>()
@@ -220,7 +255,7 @@ fn agent_batch_preview(payload: &Map<String, Value>) -> Map<String, Value> {
     copy_field(&mut result, payload, "ok", "ok");
     result.insert("batch".to_string(), json!(true));
     copy_field(&mut result, payload, "status", "status");
-    result.insert("preview".to_string(), json!(true));
+    result.insert("preview".to_string(), json!(preview));
     copy_field(
         &mut result,
         payload,
@@ -230,6 +265,9 @@ fn agent_batch_preview(payload: &Map<String, Value>) -> Map<String, Value> {
     copy_field(&mut result, payload, "count", "count");
     copy_field(&mut result, payload, "changed_count", "changed");
     result.insert("files".to_string(), Value::Array(files));
+    for field in ["error", "message", "recovery_required"] {
+        copy_optional(&mut result, payload, field);
+    }
     result
 }
 
@@ -245,6 +283,12 @@ fn copy_field(
     );
 }
 
+fn copy_optional(target: &mut Map<String, Value>, source: &Map<String, Value>, field: &str) {
+    if let Some(value) = source.get(field) {
+        target.insert(field.to_string(), value.clone());
+    }
+}
+
 fn render_preview(payload: &Map<String, Value>) -> String {
     let mut lines = vec![
         "preview: true (no bytes written)".to_string(),
@@ -257,7 +301,31 @@ fn render_preview(payload: &Map<String, Value>) -> String {
     lines.join("\n")
 }
 
-fn render_batch_preview(payload: &Map<String, Value>) -> String {
+fn render_write_result(payload: &Map<String, Value>) -> String {
+    let profile = payload.get("profile").and_then(Value::as_object).unwrap();
+    let verified = payload.get("verified").and_then(Value::as_object);
+    let mut lines = vec![
+        display_line(payload, "changed"),
+        display_line(payload, "before_sha256"),
+        display_line(payload, "after_sha256"),
+        display_line(payload, "match_count"),
+        format!("path: {}", display(profile.get("path"))),
+        format!("encoding: {}", display(profile.get("encoding"))),
+        format!("bom: {}", display(profile.get("bom"))),
+        format!("newline: {}", display(profile.get("newline"))),
+    ];
+    if let Some(verified) = verified {
+        lines.push(format!("verified.ok: {}", display(verified.get("ok"))));
+        if let Some(issues) = verified.get("issues").and_then(Value::as_array) {
+            for issue in issues {
+                lines.push(format!("verified.issue: {}", display(Some(issue))));
+            }
+        }
+    }
+    lines.join("\n")
+}
+
+fn render_batch_result(payload: &Map<String, Value>) -> String {
     let mut lines = vec![
         display_line(payload, "ok"),
         display_line(payload, "status"),
@@ -267,6 +335,12 @@ fn render_batch_preview(payload: &Map<String, Value>) -> String {
         display_line(payload, "count"),
         display_line(payload, "changed_count"),
     ];
+    if payload.get("error").is_some() {
+        lines.push(display_line(payload, "error"));
+    }
+    if payload.get("message").is_some() {
+        lines.push(display_line(payload, "message"));
+    }
     if let Some(files) = payload.get("files").and_then(Value::as_array) {
         for item in files.iter().filter_map(Value::as_object) {
             let label = item.get("relative_path").or_else(|| item.get("path"));
@@ -277,6 +351,13 @@ fn render_batch_preview(payload: &Map<String, Value>) -> String {
                 display(item.get("changed")),
                 display(item.get("after_sha256"))
             ));
+            if let Some(error) = item.get("error") {
+                lines.push(format!(
+                    "file_error[{}]: {}",
+                    display(label),
+                    display(Some(error))
+                ));
+            }
             if let Some(diff) = item.get("diff").and_then(Value::as_str)
                 && !diff.is_empty()
             {
@@ -285,7 +366,29 @@ fn render_batch_preview(payload: &Map<String, Value>) -> String {
             }
         }
     }
+    if let Some(paths) = payload.get("recovery_required").and_then(Value::as_array) {
+        for path in paths {
+            lines.push(format!("recovery_required: {}", display(Some(path))));
+        }
+    }
     lines.join("\n")
+}
+
+fn write_result_exit_code(payload: &Map<String, Value>) -> u8 {
+    if payload.get("ok").and_then(Value::as_bool) == Some(false) {
+        return 1;
+    }
+    if payload
+        .get("verified")
+        .and_then(Value::as_object)
+        .and_then(|verified| verified.get("ok"))
+        .and_then(Value::as_bool)
+        == Some(false)
+    {
+        1
+    } else {
+        0
+    }
 }
 
 fn render_diff_body(payload: &Map<String, Value>) -> Vec<String> {
