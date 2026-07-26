@@ -13,6 +13,7 @@ pub mod explain;
 pub mod fs_safety;
 pub mod git;
 pub mod help;
+pub mod hook;
 pub mod jsonu;
 pub mod onboarding;
 pub mod process;

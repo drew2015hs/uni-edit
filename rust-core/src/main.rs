@@ -8,6 +8,7 @@ mod create_cli;
 mod diagnostic_cli;
 mod diff_cli;
 mod doctor_cli;
+mod hook_cli;
 mod init_cli;
 mod patch_cli;
 mod replace_cli;
@@ -109,6 +110,7 @@ fn dispatch(argv: &[String]) -> UeResult<u8> {
         "policy" => run_policy(&argv[1..]),
         "explain" => diagnostic_cli::run_explain(&argv[1..]),
         "doctor" => doctor_cli::run_doctor(&argv[1..]),
+        "__hook" => hook_cli::run_hook(&argv[1..]),
         "diff" => diff_cli::run_diff(&argv[1..]),
         "verify" => diagnostic_cli::run_verify(&argv[1..]),
         "--version" => {
