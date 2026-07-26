@@ -5,6 +5,7 @@
 
 mod diagnostic_cli;
 mod diff_cli;
+mod doctor_cli;
 
 use serde_json::{Map, Value, json};
 use std::path::PathBuf;
@@ -45,6 +46,10 @@ fn dispatch(argv: &[String]) -> UeResult<u8> {
             help::print(help::EXPLAIN);
             Ok(0)
         }
+        "doctor" if help::requested(&argv[1..]) => {
+            help::print(help::DOCTOR);
+            Ok(0)
+        }
         "diff" if help::requested(&argv[1..]) => {
             help::print(help::DIFF);
             Ok(0)
@@ -68,6 +73,7 @@ fn dispatch(argv: &[String]) -> UeResult<u8> {
         "config" => run_config_check(&argv[1..]),
         "policy" => run_policy(&argv[1..]),
         "explain" => diagnostic_cli::run_explain(&argv[1..]),
+        "doctor" => doctor_cli::run_doctor(&argv[1..]),
         "diff" => diff_cli::run_diff(&argv[1..]),
         "verify" => diagnostic_cli::run_verify(&argv[1..]),
         "--version" => {

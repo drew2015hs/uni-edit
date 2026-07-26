@@ -4,6 +4,7 @@
 // external-process boundaries, and mutation state machines live here.
 
 pub mod config;
+pub mod doctor;
 pub mod explain;
 pub mod git;
 pub mod help;

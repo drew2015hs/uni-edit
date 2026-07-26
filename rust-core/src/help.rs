@@ -132,6 +132,22 @@ options:
   --agent          Emit compact one-line JSON for agent workflows
 "#;
 
+pub const DOCTOR: &str = r#"usage: uni-edit doctor [-h] [--config CONFIG]
+                       [--adapter {auto,standalone,claude,cursor,opencode,gemini,codex}]
+                       [--json | --agent]
+                       [path]
+
+positional arguments:
+  path
+
+options:
+  -h, --help            show this help message and exit
+  --config CONFIG
+  --adapter {auto,standalone,claude,cursor,opencode,gemini,codex}
+  --json                Emit detailed JSON
+  --agent               Emit compact one-line JSON for agent workflows
+"#;
+
 pub const DIFF: &str = r#"usage: uni-edit diff [-h] [--config CONFIG] [--max-diff-lines MAX_DIFF_LINES]
                      [--json | --agent]
                      file
