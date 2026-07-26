@@ -4,12 +4,14 @@
 // external-process boundaries, and mutation state machines live here.
 
 pub mod config;
+pub mod explain;
 pub mod git;
 pub mod help;
 pub mod jsonu;
 pub mod process;
 pub mod profile;
 pub mod read;
+pub mod verify;
 
 use serde_json::Value;
 

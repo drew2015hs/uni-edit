@@ -1,0 +1,283 @@
+// CLI parsing, projections, and plain rendering for diagnostic commands.
+
+use serde_json::{Map, Value};
+use std::path::PathBuf;
+use uni_edit_rs::{UeResult, UniEditError, explain, verify};
+
+#[derive(Default)]
+struct DiagnosticArgs {
+    file: Option<String>,
+    config: Option<String>,
+    changed: bool,
+    all_files: bool,
+    agent: bool,
+    json: bool,
+}
+
+pub fn run_explain(rest: &[String]) -> UeResult<u8> {
+    let args = parse_args(rest, false)?;
+    let file = args.file.ok_or_else(|| {
+        UniEditError::new(
+            "invalid_arguments",
+            "the following arguments are required: file",
+        )
+    })?;
+    let payload = explain::explain_file(
+        &PathBuf::from(file),
+        args.config.as_deref().map(PathBuf::from).as_ref(),
+    )?;
+    if args.agent {
+        crate::emit_payload(&Value::Object(agent_explain_result(&payload)), true, false);
+    } else if args.json {
+        crate::emit_payload(&Value::Object(payload), false, true);
+    } else {
+        println!("{}", render_explain_result(&payload));
+    }
+    Ok(0)
+}
+
+pub fn run_verify(rest: &[String]) -> UeResult<u8> {
+    let args = parse_args(rest, true)?;
+    if args.changed {
+        return Err(UniEditError::new(
+            "invalid_arguments",
+            "verify --changed is not implemented by this Rust increment yet",
+        ));
+    }
+    if args.all_files {
+        return Err(UniEditError::new(
+            "invalid_arguments",
+            "--all-files requires --changed",
+        ));
+    }
+    let file = args.file.ok_or_else(|| {
+        UniEditError::new(
+            "invalid_arguments",
+            "verify requires FILE unless --changed is used",
+        )
+    })?;
+    let payload = verify::verify_file(
+        &PathBuf::from(file),
+        args.config.as_deref().map(PathBuf::from).as_ref(),
+    )?;
+    let ok = payload.get("ok").and_then(Value::as_bool).unwrap_or(false);
+    if args.agent {
+        crate::emit_payload(&Value::Object(agent_verify_result(&payload)), true, false);
+    } else if args.json {
+        crate::emit_payload(&Value::Object(payload), false, true);
+    } else {
+        println!("{}", render_verify_result(&payload));
+    }
+    Ok(if ok { 0 } else { 1 })
+}
+
+fn parse_args(rest: &[String], allow_verify_flags: bool) -> UeResult<DiagnosticArgs> {
+    let mut args = DiagnosticArgs::default();
+    let mut index = 0;
+    while index < rest.len() {
+        let raw = &rest[index];
+        let (flag, attached) = split_flag(raw);
+        match flag {
+            "--agent" if attached.is_none() => args.agent = true,
+            "--json" if attached.is_none() => args.json = true,
+            "--changed" if allow_verify_flags && attached.is_none() => args.changed = true,
+            "--all-files" if allow_verify_flags && attached.is_none() => args.all_files = true,
+            "--config" => args.config = Some(flag_value(rest, &mut index, attached)?),
+            _ if raw.starts_with("--") => {
+                return Err(UniEditError::new(
+                    "invalid_arguments",
+                    format!("unrecognized arguments: {raw}"),
+                ));
+            }
+            _ => {
+                if args.file.is_some() {
+                    return Err(UniEditError::new(
+                        "invalid_arguments",
+                        format!("unrecognized arguments: {raw}"),
+                    ));
+                }
+                args.file = Some(raw.clone());
+            }
+        }
+        index += 1;
+    }
+    if args.agent && args.json {
+        return Err(UniEditError::new(
+            "invalid_arguments",
+            "argument --agent: not allowed with argument --json",
+        ));
+    }
+    Ok(args)
+}
+
+fn split_flag(raw: &str) -> (&str, Option<&str>) {
+    if let Some(position) = raw.find('=')
+        && raw.starts_with("--")
+    {
+        return (&raw[..position], Some(&raw[position + 1..]));
+    }
+    (raw, None)
+}
+
+fn flag_value(rest: &[String], index: &mut usize, attached: Option<&str>) -> UeResult<String> {
+    if let Some(value) = attached {
+        return Ok(value.to_string());
+    }
+    *index += 1;
+    rest.get(*index).cloned().ok_or_else(|| {
+        UniEditError::new(
+            "invalid_arguments",
+            format!("argument {}: expected one argument", rest[*index - 1]),
+        )
+    })
+}
+
+fn agent_explain_result(payload: &Map<String, Value>) -> Map<String, Value> {
+    let profile_summary = payload
+        .get("profile")
+        .and_then(Value::as_object)
+        .map(|profile| {
+            let mut summary = Map::new();
+            for field in [
+                "encoding",
+                "encoding_source",
+                "encoding_confidence",
+                "encoding_requires_rule",
+                "encoding_evidence",
+                "bom",
+                "newline",
+                "trailing_newline",
+            ] {
+                summary.insert(
+                    field.to_string(),
+                    profile.get(field).cloned().unwrap_or(Value::Null),
+                );
+            }
+            Value::Object(summary)
+        })
+        .unwrap_or(Value::Null);
+
+    let mut result = Map::new();
+    copy_field(&mut result, payload, "ok", "ok");
+    copy_field(&mut result, payload, "state", "state");
+    copy_field(&mut result, payload, "relative_path", "relative_path");
+    copy_field(&mut result, payload, "matched_rule", "rule");
+    copy_field(&mut result, payload, "effective", "effective");
+    result.insert("profile".to_string(), profile_summary);
+    copy_field(&mut result, payload, "risks", "risks");
+    copy_field(&mut result, payload, "verification_ok", "verification_ok");
+    copy_field(&mut result, payload, "recommendations", "recommendations");
+    result
+}
+
+fn agent_verify_result(payload: &Map<String, Value>) -> Map<String, Value> {
+    let revision = payload
+        .get("profile")
+        .and_then(Value::as_object)
+        .and_then(|profile| profile.get("sha256"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let mut result = Map::new();
+    copy_field(&mut result, payload, "ok", "ok");
+    result.insert("revision".to_string(), revision);
+    copy_field(&mut result, payload, "issues", "issues");
+    result
+}
+
+fn copy_field(
+    target: &mut Map<String, Value>,
+    source: &Map<String, Value>,
+    source_name: &str,
+    target_name: &str,
+) {
+    target.insert(
+        target_name.to_string(),
+        source.get(source_name).cloned().unwrap_or(Value::Null),
+    );
+}
+
+fn render_explain_result(payload: &Map<String, Value>) -> String {
+    let mut lines = vec![
+        display_line(payload, "ok"),
+        display_line(payload, "path"),
+        display_line(payload, "state"),
+        display_line(payload, "config_path"),
+        display_line(payload, "root_dir"),
+        display_line(payload, "relative_path"),
+        display_line(payload, "matched_rule"),
+        display_line(payload, "effective"),
+        display_line(payload, "risks"),
+        display_line(payload, "verification_ok"),
+    ];
+    if let Some(recommendations) = payload.get("recommendations").and_then(Value::as_array) {
+        for recommendation in recommendations {
+            if let Some(recommendation) = recommendation.as_object() {
+                lines.push(format!(
+                    "recommendation[{}]: {}",
+                    recommendation
+                        .get("code")
+                        .map(crate::python_display)
+                        .unwrap_or_else(|| "None".to_string()),
+                    recommendation
+                        .get("action")
+                        .map(crate::python_display)
+                        .unwrap_or_else(|| "None".to_string())
+                ));
+            }
+        }
+    }
+    lines.join("\n")
+}
+
+fn render_verify_result(payload: &Map<String, Value>) -> String {
+    let mut lines = vec![display_line(payload, "ok")];
+    if let Some(issues) = payload.get("issues").and_then(Value::as_array) {
+        for issue in issues {
+            lines.push(format!("issue: {}", crate::python_display(issue)));
+        }
+    }
+    let path = payload
+        .get("profile")
+        .and_then(Value::as_object)
+        .and_then(|profile| profile.get("path"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    lines.push(format!("path: {}", crate::python_display(&path)));
+    lines.join("\n")
+}
+
+fn display_line(payload: &Map<String, Value>, field: &str) -> String {
+    format!(
+        "{field}: {}",
+        payload
+            .get(field)
+            .map(crate::python_display)
+            .unwrap_or_else(|| crate::python_display(&Value::Null))
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verify_flags_are_explicit_and_mutually_exclusive_outputs_are_rejected() {
+        let parsed =
+            parse_args(&["--changed".to_string(), "--all-files".to_string()], true).unwrap();
+        assert!(parsed.changed);
+        assert!(parsed.all_files);
+
+        let error = parse_args(&["--agent".to_string(), "--json".to_string()], true)
+            .err()
+            .unwrap();
+        assert_eq!(error.code, "invalid_arguments");
+    }
+
+    #[test]
+    fn boolean_flags_reject_attached_values() {
+        let error = parse_args(&["--changed=true".to_string()], true)
+            .err()
+            .unwrap();
+        assert_eq!(error.code, "invalid_arguments");
+    }
+}

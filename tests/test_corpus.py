@@ -32,6 +32,7 @@ RUST_READ_ONLY_CASES = [
     "inspect-utf8-bom",
     "inspect-utf8-multibyte",
     "policy-presentations",
+    "policy-and-explain",
     "read-explicit-limit-budget-exceeded",
     "read-find-ambiguous",
     "read-find-attached-dash",
@@ -45,6 +46,8 @@ RUST_READ_ONLY_CASES = [
     "read-multiline-find",
     "read-plain",
     "read-truncation-and-continue",
+    "verify-clean-file",
+    "verify-presentations",
 ]
 
 

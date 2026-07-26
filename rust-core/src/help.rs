@@ -119,3 +119,32 @@ options:
   --json           Emit detailed JSON
   --agent          Emit compact one-line JSON for agent workflows
 "#;
+
+pub const EXPLAIN: &str = r#"usage: uni-edit explain [-h] [--config CONFIG] [--json | --agent] file
+
+positional arguments:
+  file
+
+options:
+  -h, --help       show this help message and exit
+  --config CONFIG
+  --json           Emit detailed JSON
+  --agent          Emit compact one-line JSON for agent workflows
+"#;
+
+pub const VERIFY: &str = r#"usage: uni-edit verify [-h] [--changed] [--all-files] [--config CONFIG]
+                       [--json | --agent]
+                       [file]
+
+positional arguments:
+  file
+
+options:
+  -h, --help       show this help message and exit
+  --changed        Verify changed Git files
+  --all-files      With --changed, include unmanaged files (default: managed
+                   files only)
+  --config CONFIG
+  --json           Emit detailed JSON
+  --agent          Emit compact one-line JSON for agent workflows
+"#;

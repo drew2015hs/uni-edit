@@ -3,6 +3,8 @@
 // Behavior is defined by the frozen golden corpus (ADR-0036); the Python
 // implementation remains the reference and differential oracle.
 
+mod diagnostic_cli;
+
 use serde_json::{Map, Value, json};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -38,6 +40,14 @@ fn dispatch(argv: &[String]) -> UeResult<u8> {
             help::print(help::POLICY);
             Ok(0)
         }
+        "explain" if help::requested(&argv[1..]) => {
+            help::print(help::EXPLAIN);
+            Ok(0)
+        }
+        "verify" if help::requested(&argv[1..]) => {
+            help::print(help::VERIFY);
+            Ok(0)
+        }
         "config"
             if argv.get(1).map(String::as_str) == Some("check") && help::requested(&argv[2..]) =>
         {
@@ -52,6 +62,8 @@ fn dispatch(argv: &[String]) -> UeResult<u8> {
         "inspect" => run_inspect(&argv[1..]),
         "config" => run_config_check(&argv[1..]),
         "policy" => run_policy(&argv[1..]),
+        "explain" => diagnostic_cli::run_explain(&argv[1..]),
+        "verify" => diagnostic_cli::run_verify(&argv[1..]),
         "--version" => {
             println!("uni-edit {}", env!("CARGO_PKG_VERSION"));
             Ok(0)
