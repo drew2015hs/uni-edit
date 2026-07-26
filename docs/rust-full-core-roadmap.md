@@ -228,6 +228,13 @@ Exit gate:
 Commit boundary: pure candidate layer, writer layer, and replace command are
 separate commits if each has an independently meaningful test gate.
 
+Outcome (2026-07-27): complete. ADR-0045 freezes target and configuration
+snapshots and defines one fail-closed publisher with explicit cleanup and
+committed-unverified reporting. Native replace compiles inline or file-backed
+arguments into the shared edit/candidate layers, preserves supported metadata,
+passes deterministic boundary-failure tests, and owns all 14 frozen replace
+corpus cases across plain, detailed JSON, and compact agent presentations.
+
 ## Stage S4.3 / A51: exclusive create and proposal init
 
 Implement create with absence proof and init with proposal-first scanning.

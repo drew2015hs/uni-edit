@@ -226,13 +226,14 @@ Bash hook 是防御性护栏而非 shell 解析器：对 `sed -i`、重定向、
 ## 双核架构与性能
 
 CLI 的 JSON 输出就是 ABI（见 [docs/cli-json-contract.md](docs/cli-json-contract.md)）。
-行为由 79 个录制式黄金夹具（`corpus/`）冻结，其中 26 个富写入夹具会核对完整
+行为由 80 个录制式黄金夹具（`corpus/`）冻结，其中 27 个富写入夹具会核对完整
 文件树、原始 stdin、模式与链接；任何实现只要给出可执行路径就能被
 `corpus/runner.py` 通过纯 subprocess 验证，纯转换另由四组共享向量锁定。
 
-在此契约下，`rust-core/` 提供与 Python 核心**并存**的 Rust 实现（当前覆盖只读命令
-面，27 个夹具逐字节差分全过，覆盖帮助、plain/JSON/agent 输出与 Python 严格 GBK
-边界；写命令保持 Python-only，按录制增量逐个扩展）：
+在此契约下，`rust-core/` 提供与 Python 核心**并存**的 Rust 实现（当前覆盖全部非写入
+命令面以及原生 `replace`，46 个夹具逐字节差分全过，覆盖帮助、plain/JSON/agent
+输出、Python 严格 GBK 边界和安全发布；`create`、`patch`、提交型 `apply` 与 `init`
+仍按录制增量继续迁移）：
 
 | 场景（macOS，中位数） | Python 核心 | Rust 核心 | 原生工具参照 |
 |---|---:|---:|---:|

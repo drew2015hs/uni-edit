@@ -219,3 +219,27 @@ options:
   --json                Emit detailed JSON
   --agent               Emit compact one-line JSON for agent workflows
 "#;
+
+pub const REPLACE: &str = r#"usage: uni-edit replace [-h] [--old OLD] [--old-file OLD_FILE] [--new NEW]
+                        [--new-file NEW_FILE] [--occurrence OCCURRENCE]
+                        [--expect-hash EXPECT_HASH] [--no-require-hash]
+                        [--config CONFIG] [--json | --agent]
+                        file
+
+positional arguments:
+  file
+
+options:
+  -h, --help            show this help message and exit
+  --old OLD
+  --old-file OLD_FILE
+  --new NEW
+  --new-file NEW_FILE
+  --occurrence OCCURRENCE
+  --expect-hash EXPECT_HASH
+  --no-require-hash     Allow hashless writes only for unmanaged paths
+                        (default: required)
+  --config CONFIG
+  --json                Emit detailed JSON
+  --agent               Emit compact one-line JSON for agent workflows
+"#;

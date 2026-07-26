@@ -73,7 +73,7 @@ pub fn encode_text(text: &str, encoding: &str, bom: &str) -> UeResult<Vec<u8>> {
     let body = match encoding {
         "ascii" => {
             if !text.is_ascii() {
-                return Err(encode_error(encoding));
+                return Err(encode_error(encoding, text));
             }
             text.as_bytes().to_vec()
         }
@@ -81,7 +81,7 @@ pub fn encode_text(text: &str, encoding: &str, bom: &str) -> UeResult<Vec<u8>> {
         "gbk" => {
             let (encoded, _, had_errors) = encoding_rs::GBK.encode(text);
             if had_errors {
-                return Err(encode_error(encoding));
+                return Err(encode_error(encoding, text));
             }
             encoded.into_owned()
         }
@@ -237,8 +237,41 @@ fn bom_bytes(bom: &str) -> UeResult<&'static [u8]> {
     }
 }
 
-fn encode_error(encoding: &str) -> UniEditError {
-    UniEditError::new("encode_failed", format!("cannot encode text as {encoding}"))
+fn encode_error(encoding: &str, text: &str) -> UniEditError {
+    let unsupported = text
+        .chars()
+        .enumerate()
+        .find(|(_, character)| match encoding {
+            "ascii" => !character.is_ascii(),
+            "gbk" => {
+                let value = character.to_string();
+                let (_, _, had_errors) = encoding_rs::GBK.encode(&value);
+                had_errors
+            }
+            _ => false,
+        });
+    let Some((position, character)) = unsupported else {
+        return UniEditError::new("encode_failed", format!("cannot encode text as {encoding}"));
+    };
+    let code = character as u32;
+    let escaped = if code <= 0xff {
+        format!("\\x{code:02x}")
+    } else if code <= 0xffff {
+        format!("\\u{code:04x}")
+    } else {
+        format!("\\U{code:08x}")
+    };
+    let reason = match encoding {
+        "ascii" => "ordinal not in range(128)",
+        "gbk" => "illegal multibyte sequence",
+        _ => "encoding rejected the character",
+    };
+    UniEditError::new(
+        "encode_failed",
+        format!(
+            "cannot encode text as {encoding}: '{encoding}' codec can't encode character '{escaped}' in position {position}: {reason}"
+        ),
+    )
 }
 
 #[cfg(test)]

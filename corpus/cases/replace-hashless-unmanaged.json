@@ -1,0 +1,42 @@
+{
+ "name": "replace-hashless-unmanaged",
+ "files": {
+  "a.txt": "YmVmb3JlCg=="
+ },
+ "steps": [
+  {
+   "argv": [
+    "replace",
+    "a.txt",
+    "--old",
+    "before",
+    "--new",
+    "after",
+    "--no-require-hash",
+    "--agent"
+   ],
+   "exit": 0,
+   "stdout": {
+    "json": {
+     "ok": true,
+     "changed": true,
+     "revision": "7b9a72466d3960eb2aacccfc848939453490db0678bd4725def3f789b891c919",
+     "matches": 1
+    }
+   },
+   "stderr": ""
+  }
+ ],
+ "expect_files": {},
+ "expect_missing": [],
+ "expect_no_globs": [
+  ".*.tmp",
+  ".*.bak"
+ ],
+ "expect_tree": {
+  "a.txt": {
+   "type": "file",
+   "bytes_b64": "YWZ0ZXIK"
+  }
+ }
+}

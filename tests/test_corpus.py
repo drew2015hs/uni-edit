@@ -15,9 +15,8 @@ RUST_BINARY = RUST_CORE_DIR / "target" / "release" / (
     "uni-edit-rs.exe" if os.name == "nt" else "uni-edit-rs"
 )
 
-# This list is the permanent corpus gate for native non-mutating surfaces.
-# Mutation cases join only after their writer state machines land.
-RUST_READ_ONLY_CASES = [
+# Permanent corpus gate for every native surface whose state machine has landed.
+RUST_NATIVE_CASES = [
     "cli-help-read-only",
     "config-check-invalid",
     "config-check-valid",
@@ -48,6 +47,20 @@ RUST_READ_ONLY_CASES = [
     "read-multiline-find",
     "read-plain",
     "read-truncation-and-continue",
+    "replace-ambiguous-rejected",
+    "replace-file-backed-fragments",
+    "replace-gbk-unencodable-rejected",
+    "replace-hardlink-rejected",
+    "replace-hashless-unmanaged",
+    "replace-idempotent-noop",
+    "replace-inline-gbk-crlf",
+    "replace-occurrence-two",
+    "replace-presentations",
+    "replace-preserves-posix-mode",
+    "replace-requires-hash",
+    "replace-stale-hash",
+    "replace-utf16be-bom-preserved",
+    "replace-utf8-bom-preserved",
     "verify-clean-file",
     "verify-presentations",
 ]
@@ -71,7 +84,7 @@ class CorpusTests(unittest.TestCase):
 
 
 class RustCorpusTests(unittest.TestCase):
-    def test_rust_core_matches_read_only_corpus(self) -> None:
+    def test_rust_core_matches_native_corpus(self) -> None:
         if not RUST_BINARY.exists():
             if shutil.which("cargo") is None:
                 if os.environ.get("UNI_EDIT_REQUIRE_RUST") == "1":
@@ -91,7 +104,7 @@ class RustCorpusTests(unittest.TestCase):
             "--cli",
             str(RUST_BINARY),
         ]
-        for case_name in RUST_READ_ONLY_CASES:
+        for case_name in RUST_NATIVE_CASES:
             command.extend(["--only", case_name])
         result = subprocess.run(
             command,
@@ -100,7 +113,7 @@ class RustCorpusTests(unittest.TestCase):
             timeout=600,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        expected = len(RUST_READ_ONLY_CASES)
+        expected = len(RUST_NATIVE_CASES)
         self.assertIn(f"{expected}/{expected} corpus cases passed", result.stdout)
 
 

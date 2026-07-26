@@ -675,6 +675,26 @@ def scenarios() -> list[dict[str, object]]:
         expect_no_globs=[".*.tmp", ".*.bak"],
     )
     case(
+        "replace-hashless-unmanaged",
+        {"a.txt": b"before\n"},
+        [
+            step(
+                [
+                    "replace",
+                    "a.txt",
+                    "--old",
+                    "before",
+                    "--new",
+                    "after",
+                    "--no-require-hash",
+                    "--agent",
+                ]
+            ),
+        ],
+        capture_tree=True,
+        expect_no_globs=[".*.tmp", ".*.bak"],
+    )
+    case(
         "replace-utf8-bom-preserved",
         {**SIG_CFG, "a.sig": b"\xef\xbb\xbfone\r\ntwo\r\n"},
         [

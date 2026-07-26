@@ -7,6 +7,7 @@ mod apply_cli;
 mod diagnostic_cli;
 mod diff_cli;
 mod doctor_cli;
+mod replace_cli;
 
 use serde_json::{Map, Value, json};
 use std::path::PathBuf;
@@ -33,6 +34,10 @@ fn dispatch(argv: &[String]) -> UeResult<u8> {
         }
         "read" if help::requested(&argv[1..]) => {
             help::print(help::READ);
+            Ok(0)
+        }
+        "replace" if help::requested(&argv[1..]) => {
+            help::print(help::REPLACE);
             Ok(0)
         }
         "apply" if help::requested(&argv[1..]) => {
@@ -78,6 +83,7 @@ fn dispatch(argv: &[String]) -> UeResult<u8> {
             Ok(0)
         }
         "read" => read::run_read(parse_read_args(&argv[1..])?),
+        "replace" => replace_cli::run_replace(&argv[1..]),
         "apply" => apply_cli::run_apply(&argv[1..], false),
         "preview" => apply_cli::run_apply(&argv[1..], true),
         "inspect" => run_inspect(&argv[1..]),

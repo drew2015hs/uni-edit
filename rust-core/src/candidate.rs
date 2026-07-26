@@ -6,6 +6,7 @@ use crate::semantic_diff;
 use crate::verify;
 use crate::{UeResult, UniEditError};
 use serde_json::{Map, Value, json};
+use std::path::Path;
 
 pub struct PreparedCandidate {
     pub index: usize,
@@ -110,6 +111,15 @@ pub fn check_expected_hash(
     expect_hash: Option<&Value>,
     require_hash: bool,
 ) -> UeResult<()> {
+    check_expected_hash_for(loaded, expect_hash, require_hash, &loaded.path)
+}
+
+pub fn check_expected_hash_for(
+    loaded: &LoadedFile,
+    expect_hash: Option<&Value>,
+    require_hash: bool,
+    display_path: &Path,
+) -> UeResult<()> {
     let managed_requires_hash = loaded.config.config_path.is_some() && loaded.rule.managed;
     let Some(expect_hash) = expect_hash else {
         if require_hash || managed_requires_hash {
@@ -122,7 +132,7 @@ pub fn check_expected_hash(
                 "hash_required",
                 format!(
                     "expect_hash is required{policy_note} for {}",
-                    loaded.path.display()
+                    display_path.display()
                 ),
             ));
         }
@@ -142,7 +152,7 @@ pub fn check_expected_hash(
             "hash_mismatch",
             format!(
                 "hash mismatch for {}: expected {expected}, got {}",
-                loaded.path.display(),
+                display_path.display(),
                 loaded.profile.sha256
             ),
         ));
