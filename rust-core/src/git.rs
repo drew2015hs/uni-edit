@@ -145,7 +145,39 @@ pub fn read_baseline(
 }
 
 pub fn path_display(path: &Path) -> String {
-    path.to_string_lossy().replace('\\', "/")
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        escape_path_bytes(path.as_os_str().as_bytes())
+    }
+    #[cfg(not(unix))]
+    {
+        path.to_string_lossy().to_string()
+    }
+}
+
+#[cfg(unix)]
+fn escape_path_bytes(raw: &[u8]) -> String {
+    let mut output = String::new();
+    let mut remaining = raw;
+    while !remaining.is_empty() {
+        match std::str::from_utf8(remaining) {
+            Ok(text) => {
+                output.push_str(text);
+                break;
+            }
+            Err(error) => {
+                let valid = error.valid_up_to();
+                output.push_str(std::str::from_utf8(&remaining[..valid]).unwrap());
+                let invalid_len = error.error_len().unwrap_or(remaining.len() - valid);
+                for byte in &remaining[valid..valid + invalid_len] {
+                    output.push_str(&format!("\\x{byte:02x}"));
+                }
+                remaining = &remaining[valid + invalid_len..];
+            }
+        }
+    }
+    output
 }
 
 fn add_changed(
@@ -362,5 +394,6 @@ mod tests {
         let paths = parse_nul_paths(b"bad-\xff-name\0").unwrap();
         assert_eq!(paths.len(), 1);
         assert_eq!(paths[0].as_os_str().as_bytes(), b"bad-\xff-name");
+        assert_eq!(path_display(&paths[0]), "bad-\\xff-name");
     }
 }

@@ -2,7 +2,9 @@
 
 use serde_json::{Map, Value};
 use std::path::PathBuf;
-use uni_edit_rs::{UeResult, UniEditError, explain, verify};
+use uni_edit_rs::{
+    UeResult, UniEditError, explain, process::RealProcessRunner, verify, verify_changed,
+};
 
 #[derive(Default)]
 struct DiagnosticArgs {
@@ -38,28 +40,38 @@ pub fn run_explain(rest: &[String]) -> UeResult<u8> {
 
 pub fn run_verify(rest: &[String]) -> UeResult<u8> {
     let args = parse_args(rest, true)?;
-    if args.changed {
-        return Err(UniEditError::new(
-            "invalid_arguments",
-            "verify --changed is not implemented by this Rust increment yet",
-        ));
-    }
-    if args.all_files {
+    if !args.changed && args.all_files {
         return Err(UniEditError::new(
             "invalid_arguments",
             "--all-files requires --changed",
         ));
     }
-    let file = args.file.ok_or_else(|| {
-        UniEditError::new(
-            "invalid_arguments",
-            "verify requires FILE unless --changed is used",
-        )
-    })?;
-    let payload = verify::verify_file(
-        &PathBuf::from(file),
-        args.config.as_deref().map(PathBuf::from).as_ref(),
-    )?;
+    let config_path = args.config.as_deref().map(PathBuf::from);
+    let payload = if args.changed {
+        let start = match args.file.as_deref() {
+            Some(file) => PathBuf::from(file),
+            None => std::env::current_dir().map_err(|error| {
+                UniEditError::new(
+                    "filesystem_error",
+                    format!("filesystem operation failed: {error}"),
+                )
+            })?,
+        };
+        verify_changed::verify_changed(
+            &start,
+            config_path.as_ref(),
+            args.all_files,
+            &RealProcessRunner,
+        )?
+    } else {
+        let file = args.file.as_deref().ok_or_else(|| {
+            UniEditError::new(
+                "invalid_arguments",
+                "verify requires FILE unless --changed is used",
+            )
+        })?;
+        verify::verify_file(&PathBuf::from(file), config_path.as_ref())?
+    };
     let ok = payload.get("ok").and_then(Value::as_bool).unwrap_or(false);
     if args.agent {
         crate::emit_payload(&Value::Object(agent_verify_result(&payload)), true, false);
@@ -171,6 +183,46 @@ fn agent_explain_result(payload: &Map<String, Value>) -> Map<String, Value> {
 }
 
 fn agent_verify_result(payload: &Map<String, Value>) -> Map<String, Value> {
+    if let Some(files) = payload.get("files").and_then(Value::as_array) {
+        let mut failures = Vec::new();
+        for item in files {
+            let Some(item) = item.as_object() else {
+                continue;
+            };
+            if item.get("ok").and_then(Value::as_bool) == Some(true) {
+                continue;
+            }
+            let mut failure = Map::new();
+            failure.insert(
+                "path".to_string(),
+                item.get("relative_path")
+                    .or_else(|| item.get("path"))
+                    .cloned()
+                    .unwrap_or(Value::Null),
+            );
+            failure.insert(
+                "issues".to_string(),
+                item.get("issues")
+                    .cloned()
+                    .unwrap_or_else(|| Value::Array(Vec::new())),
+            );
+            if let Some(error) = item.get("error").filter(|value| !value.is_null()) {
+                failure.insert("error".to_string(), error.clone());
+            }
+            failures.push(Value::Object(failure));
+        }
+        let mut summary = Map::new();
+        copy_field(&mut summary, payload, "changed_count", "changed");
+        copy_field(&mut summary, payload, "count", "checked");
+        copy_field(&mut summary, payload, "skipped_unmanaged", "skipped");
+        copy_field(&mut summary, payload, "baseline_count", "baselines");
+        let mut result = Map::new();
+        copy_field(&mut result, payload, "ok", "ok");
+        result.insert("summary".to_string(), Value::Object(summary));
+        result.insert("failures".to_string(), Value::Array(failures));
+        return result;
+    }
+
     let revision = payload
         .get("profile")
         .and_then(Value::as_object)
@@ -231,6 +283,37 @@ fn render_explain_result(payload: &Map<String, Value>) -> String {
 
 fn render_verify_result(payload: &Map<String, Value>) -> String {
     let mut lines = vec![display_line(payload, "ok")];
+    if let Some(files) = payload.get("files").and_then(Value::as_array) {
+        for field in [
+            "root",
+            "changed_count",
+            "count",
+            "skipped_unmanaged",
+            "baseline_count",
+            "all_files",
+        ] {
+            lines.push(display_line(payload, field));
+        }
+        for item in files {
+            let Some(item) = item.as_object() else {
+                continue;
+            };
+            let label = item
+                .get("relative_path")
+                .or_else(|| item.get("path"))
+                .and_then(Value::as_str)
+                .unwrap_or("<unknown>");
+            let ok = item.get("ok").cloned().unwrap_or(Value::Null);
+            lines.push(format!("file: {label} ok={}", crate::python_display(&ok)));
+            if let Some(issues) = item.get("issues").and_then(Value::as_array) {
+                for issue in issues {
+                    lines.push(format!("issue[{label}]: {}", crate::python_display(issue)));
+                }
+            }
+        }
+        return lines.join("\n");
+    }
+
     if let Some(issues) = payload.get("issues").and_then(Value::as_array) {
         for issue in issues {
             lines.push(format!("issue: {}", crate::python_display(issue)));

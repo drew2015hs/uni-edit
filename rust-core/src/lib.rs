@@ -12,6 +12,7 @@ pub mod process;
 pub mod profile;
 pub mod read;
 pub mod verify;
+pub mod verify_changed;
 
 use serde_json::Value;
 
