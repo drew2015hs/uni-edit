@@ -181,7 +181,7 @@ S3.2/A30 继续等待真实消费者编码需求，不构成阶段阻塞：
 - [x] S4.5 structured apply and batch recovery (A53)
   - Strict v1/v2 schemas, all edit types, all-preflight staging/barrier,
     ordered commit, reverse conditional rollback, and partial recovery.
-- [ ] S4.6 complete parity and release certification (A54)
+- [x] S4.6 complete parity and release certification (A54)
   - Full expanded corpus against both cores and mandatory fmt/clippy/unit/
     integration/release/install gates on Linux, macOS, and Windows.
 - [ ] S4.7 native distribution and default cutover (A55)

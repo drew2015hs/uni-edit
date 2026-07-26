@@ -352,6 +352,14 @@ Exit gate:
 Commit boundary: parity closure, CI/release gate, and documentation truth may be
 separate commits but no checkbox closes before the complete matrix passes.
 
+Outcome (2026-07-27): complete. Both cores pass all 80 recorded cases and five
+portable vector suites. ADR-0050 makes locked fmt, denied-warning clippy, all
+tests, release build, version consistency, exact platform-applicable corpus,
+installed-native read/write smoke, malformed-input isolation, and broad
+startup/output/5 MiB read/1 MiB write budgets mandatory on Linux, macOS, and
+Windows. Local macOS certification measured 3.386 ms median startup, 32.907 ms
+large search-read, 52.181 ms verified write, and 332 compact output bytes.
+
 ## Stage S4.7 / A55: native distribution and default cutover
 
 Ship native release artifacts and change the supported installation path.

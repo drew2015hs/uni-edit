@@ -21,7 +21,6 @@ ALLOWED_ADR_STATUSES = {
 ALLOWED_ISSUE_STATUSES = {"accepted", "done", "in_progress", "open"}
 EXPECTED_OPEN_ISSUES = {
     "A30",
-    "A54",
     "A55",
 }
 EXPECTED_IN_PROGRESS_ISSUES: set[str] = set()
@@ -261,7 +260,6 @@ def check_active_register(root: Path) -> list[str]:
     unchecked = re.findall(r"^- \[ ] (?P<item>.+)$", plan_text, re.MULTILINE)
     expected_unchecked = {
         "S3.2 additional encodings with consumer fixtures (A30)",
-        "S4.6 complete parity and release certification (A54)",
         "S4.7 native distribution and default cutover (A55)",
     }
     if set(unchecked) != expected_unchecked:

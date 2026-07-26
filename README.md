@@ -230,10 +230,10 @@ CLI 的 JSON 输出就是 ABI（见 [docs/cli-json-contract.md](docs/cli-json-co
 文件树、原始 stdin、模式与链接；任何实现只要给出可执行路径就能被
 `corpus/runner.py` 通过纯 subprocess 验证，纯转换另由五组共享向量锁定。
 
-在此契约下，`rust-core/` 提供与 Python 参考核心**并存**的纯 Rust 实现。当前已原生
-实现全部 CLI 命令、编码/换行引擎和安全写入状态机；76 个永久夹具逐字节差分通过，
+在此契约下，`rust-core/` 提供与 Python 参考核心**并存**的纯 Rust 实现。它已原生
+实现全部 CLI 命令、编码/换行引擎和安全写入状态机，80/80 黄金夹具逐字节差分通过；
 覆盖 plain/JSON/agent、Python 严格 GBK、独占创建、零模糊 patch，以及批量 apply 的
-全量预检与条件回滚。剩余 4 个迁移策略/帮助夹具在 S4.6 统一收口后切换默认安装：
+全量预检与条件回滚。S4.6 的三平台认证门禁还约束安装 smoke、恶意输入和性能预算：
 
 | 场景（macOS，中位数） | Python 核心 | Rust 核心 | 原生工具参照 |
 |---|---:|---:|---:|
