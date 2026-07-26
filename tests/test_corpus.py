@@ -18,6 +18,17 @@ RUST_BINARY = RUST_CORE_DIR / "target" / "release" / (
 # Permanent corpus gate for every native surface whose state machine has landed.
 RUST_NATIVE_CASES = [
     "cli-help-read-only",
+    "create-crlf-newline-flag",
+    "create-dangling-symlink-rejected",
+    "create-directory-collision-rejected",
+    "create-gbk-crlf",
+    "create-invalid-utf8-stdin-rejected",
+    "create-parent-missing",
+    "create-path-exists",
+    "create-presentations",
+    "create-preserves-mixed-newlines",
+    "create-utf8-sig-bom-policy",
+    "create-utf8-stdin",
     "config-check-invalid",
     "config-check-valid",
     "config-presentations",

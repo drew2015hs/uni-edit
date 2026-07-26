@@ -220,6 +220,30 @@ options:
   --agent               Emit compact one-line JSON for agent workflows
 "#;
 
+pub const CREATE: &str = r#"usage: uni-edit create [-h] (--content CONTENT | --content-file CONTENT_FILE)
+                       [--encoding ENCODING] [--newline {lf,crlf,cr}]
+                       [--config CONFIG] [--json | --agent]
+                       file
+
+positional arguments:
+  file
+
+options:
+  -h, --help            show this help message and exit
+  --content CONTENT
+  --content-file CONTENT_FILE
+                        Read UTF-8 content from FILE, or use - for stdin
+  --encoding ENCODING   Candidate encoding when policy is auto (default:
+                        utf-8); ambiguous output still requires an explicit
+                        config rule
+  --newline {lf,crlf,cr}
+                        Normalize creation content when policy preserves input
+                        newlines
+  --config CONFIG
+  --json                Emit detailed JSON
+  --agent               Emit compact one-line JSON for agent workflows
+"#;
+
 pub const REPLACE: &str = r#"usage: uni-edit replace [-h] [--old OLD] [--old-file OLD_FILE] [--new NEW]
                         [--new-file NEW_FILE] [--occurrence OCCURRENCE]
                         [--expect-hash EXPECT_HASH] [--no-require-hash]

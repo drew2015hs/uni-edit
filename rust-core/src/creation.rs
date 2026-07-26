@@ -112,7 +112,7 @@ where
     I: CreationIo,
     F: FnOnce(&FileSnapshot) -> UeResult<T>,
 {
-    check_creation_target(path)?;
+    ensure_target_absent(path)?;
     let mut handle = io.open_exclusive(path)?;
     let mut written = 0usize;
 
@@ -224,7 +224,7 @@ where
     }
 }
 
-fn check_creation_target(path: &Path) -> UeResult<()> {
+pub fn ensure_target_absent(path: &Path) -> UeResult<()> {
     match fs::symlink_metadata(path) {
         Ok(_) => return Err(path_exists(path)),
         Err(error) if error.kind() == ErrorKind::NotFound => {}

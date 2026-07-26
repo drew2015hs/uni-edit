@@ -4,6 +4,7 @@
 // remains a maintainer-run differential oracle, never a Rust runtime fallback.
 
 mod apply_cli;
+mod create_cli;
 mod diagnostic_cli;
 mod diff_cli;
 mod doctor_cli;
@@ -34,6 +35,10 @@ fn dispatch(argv: &[String]) -> UeResult<u8> {
         }
         "read" if help::requested(&argv[1..]) => {
             help::print(help::READ);
+            Ok(0)
+        }
+        "create" if help::requested(&argv[1..]) => {
+            help::print(help::CREATE);
             Ok(0)
         }
         "replace" if help::requested(&argv[1..]) => {
@@ -83,6 +88,7 @@ fn dispatch(argv: &[String]) -> UeResult<u8> {
             Ok(0)
         }
         "read" => read::run_read(parse_read_args(&argv[1..])?),
+        "create" => create_cli::run_create(&argv[1..]),
         "replace" => replace_cli::run_replace(&argv[1..]),
         "apply" => apply_cli::run_apply(&argv[1..], false),
         "preview" => apply_cli::run_apply(&argv[1..], true),
@@ -603,6 +609,27 @@ pub fn error_next_action(code: &str, find_read: bool, continuation_read: bool) -
     }
     if code == "path_outside_root" {
         return "Use a path inside the configured repository root or select the intended config."
+            .to_string();
+    }
+    if code == "path_exists" {
+        return "Choose an absent path for create, or read the existing file and use a verified write command.".to_string();
+    }
+    if code == "parent_not_found" {
+        return "Create or select the intended parent directory, then retry create.".to_string();
+    }
+    if code == "policy_conflict" {
+        return "Use the configured encoding/newline, or update the explicit path rule before retrying.".to_string();
+    }
+    if code == "content_read_failed" {
+        return "Provide readable UTF-8 content with --content or --content-file, then retry."
+            .to_string();
+    }
+    if code == "input_bom_not_allowed" {
+        return "Remove the input BOM and select the output BOM through the encoding policy."
+            .to_string();
+    }
+    if code == "create_recovery_required" {
+        return "Inspect the retained target before deciding whether to keep, move, or remove it."
             .to_string();
     }
     if matches!(code, "ambiguous_encoding" | "uncertain_encoding") {
