@@ -9,6 +9,7 @@ mod diagnostic_cli;
 mod diff_cli;
 mod doctor_cli;
 mod init_cli;
+mod patch_cli;
 mod replace_cli;
 
 use serde_json::{Map, Value, json};
@@ -48,6 +49,10 @@ fn dispatch(argv: &[String]) -> UeResult<u8> {
         }
         "replace" if help::requested(&argv[1..]) => {
             help::print(help::REPLACE);
+            Ok(0)
+        }
+        "patch" if help::requested(&argv[1..]) => {
+            help::print(help::PATCH);
             Ok(0)
         }
         "apply" if help::requested(&argv[1..]) => {
@@ -96,6 +101,7 @@ fn dispatch(argv: &[String]) -> UeResult<u8> {
         "create" => create_cli::run_create(&argv[1..]),
         "init" => init_cli::run_init(&argv[1..]),
         "replace" => replace_cli::run_replace(&argv[1..]),
+        "patch" => patch_cli::run_patch(&argv[1..]),
         "apply" => apply_cli::run_apply(&argv[1..], false),
         "preview" => apply_cli::run_apply(&argv[1..], true),
         "inspect" => run_inspect(&argv[1..]),
@@ -640,6 +646,24 @@ pub fn error_next_action(code: &str, find_read: bool, continuation_read: bool) -
     }
     if code == "proposal_exists" {
         return "Review the existing proposal or choose a different --output path.".to_string();
+    }
+    if code == "patch_read_failed" {
+        return "Provide a readable UTF-8 PATCH_SOURCE path, or use - for stdin, then retry."
+            .to_string();
+    }
+    if matches!(
+        code,
+        "invalid_patch"
+            | "unsupported_patch_operation"
+            | "patch_context_mismatch"
+            | "patch_coordinate_mismatch"
+            | "patch_no_change"
+            | "patch_eof_mismatch"
+            | "patch_overlap"
+            | "patch_too_large"
+    ) {
+        return "Regenerate one strict unified diff for this exact revision, then retry without fuzz."
+            .to_string();
     }
     if matches!(code, "ambiguous_encoding" | "uncertain_encoding") {
         return "Set an explicit encoding rule; for existing files review the prior read's encoding_evidence, then retry."

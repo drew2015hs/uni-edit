@@ -261,6 +261,34 @@ options:
   --agent               Emit compact one-line JSON for agent workflows
 "#;
 
+pub const PATCH: &str = r#"usage: uni-edit patch [-h] [--expect-hash EXPECT_HASH] [--dry-run]
+                      [--max-diff-lines MAX_DIFF_LINES] [--config CONFIG]
+                      [--json | --agent]
+                      file patch_source
+
+Apply one exact unified diff to FILE. FILE is authoritative; headers are
+optional diagnostics, and no offset, fuzz, or whitespace matching is
+performed.
+
+positional arguments:
+  file
+  patch_source          Read a UTF-8 unified diff from FILE, or use - for
+                        stdin
+
+options:
+  -h, --help            show this help message and exit
+  --expect-hash EXPECT_HASH
+                        Required revision returned by the read that
+                        established this patch
+  --dry-run             Validate and preview the patched candidate without
+                        writing
+  --max-diff-lines MAX_DIFF_LINES
+                        Maximum preview diff lines to emit (default: 120)
+  --config CONFIG
+  --json                Emit detailed JSON
+  --agent               Emit compact one-line JSON for agent workflows
+"#;
+
 pub const REPLACE: &str = r#"usage: uni-edit replace [-h] [--old OLD] [--old-file OLD_FILE] [--new NEW]
                         [--new-file NEW_FILE] [--occurrence OCCURRENCE]
                         [--expect-hash EXPECT_HASH] [--no-require-hash]

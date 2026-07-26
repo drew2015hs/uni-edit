@@ -287,12 +287,14 @@ Exit gate:
 
 Commit boundary: parser/vector port and CLI integration are separate commits.
 
-Checkpoint (2026-07-27): ADR-0048 and the native pure parser/application
-engine are complete. The permanent patch vectors and boundary tests cover
-hunk-only and labeled input, safe Git preludes, exact multi-hunk coordinates,
-mixed target newlines, empty-file insertion, full deletion, EOF transitions,
-overlap, multi-file metadata, malformed headers, and bounded adversarial
-numbers. CLI candidate and publication integration remains.
+Outcome (2026-07-27): complete. ADR-0048 owns the pure parser/application
+engine, with permanent vectors for strict grammar, coordinates, newline, EOF,
+metadata, overlap, and bounded adversarial cases. The native CLI makes FILE
+authoritative, requires the establishing revision, compiles additions through
+the shared encoding/newline candidate layer, and reuses the fail-closed
+publisher. All 10 patch corpus cases, exact help, stdin/file input, plain,
+JSON, agent, dry-run, GBK, UTF-16, CRLF, and no-final-newline behavior now
+belong to the permanent Rust gate.
 
 ## Stage S4.5 / A53: structured apply and batch recovery
 
