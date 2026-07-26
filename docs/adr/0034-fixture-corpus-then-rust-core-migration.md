@@ -2,7 +2,8 @@
 
 ## Status
 
-Accepted (2026-07-26; Stage A/B and the read-only Stage C increment are implemented)
+Accepted (2026-07-26; Stage A/B and the read-only Stage C increment are
+implemented; long-term default disposition amended by ADR-0039)
 
 ## Context
 

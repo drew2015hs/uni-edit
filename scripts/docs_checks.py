@@ -21,6 +21,16 @@ ALLOWED_ADR_STATUSES = {
 ALLOWED_ISSUE_STATUSES = {"accepted", "done", "in_progress", "open"}
 EXPECTED_OPEN_ISSUES = {
     "A30",
+    "A49",
+    "A50",
+    "A51",
+    "A52",
+    "A53",
+    "A54",
+    "A55",
+}
+EXPECTED_IN_PROGRESS_ISSUES = {
+    "A48",
 }
 CURRENT_DOCS = (
     Path("README.md"),
@@ -207,7 +217,7 @@ def check_active_register(root: Path) -> list[str]:
     register_text = (root / ACTIVE_REGISTER).read_text(encoding="utf-8")
     rows = list(ISSUE_ROW.finditer(register_text))
     statuses = {match.group("issue"): match.group("status") for match in rows}
-    expected_issues = {f"A{number:02d}" for number in range(1, 48)}
+    expected_issues = {f"A{number:02d}" for number in range(1, 56)}
     if set(statuses) != expected_issues:
         missing = sorted(expected_issues - set(statuses))
         extra = sorted(set(statuses) - expected_issues)
@@ -225,6 +235,14 @@ def check_active_register(root: Path) -> list[str]:
     if open_issues != EXPECTED_OPEN_ISSUES:
         errors.append(
             f"open issues must be {sorted(EXPECTED_OPEN_ISSUES)}, got {sorted(open_issues)}"
+        )
+    in_progress_issues = {
+        issue for issue, status in statuses.items() if status == "in_progress"
+    }
+    if in_progress_issues != EXPECTED_IN_PROGRESS_ISSUES:
+        errors.append(
+            "in-progress issues must be "
+            f"{sorted(EXPECTED_IN_PROGRESS_ISSUES)}, got {sorted(in_progress_issues)}"
         )
     for issue in ("A33", "A34", "A35"):
         if statuses.get(issue) != "done":
@@ -250,6 +268,14 @@ def check_active_register(root: Path) -> list[str]:
     unchecked = re.findall(r"^- \[ ] (?P<item>.+)$", plan_text, re.MULTILINE)
     expected_unchecked = {
         "S3.2 additional encodings with consumer fixtures (A30)",
+        "S4.0 contract-first write corpus and harness (A48)",
+        "S4.1 complete non-mutating Rust surfaces (A49)",
+        "S4.2 safe existing-file writer and replace (A50)",
+        "S4.3 exclusive create and proposal init (A51)",
+        "S4.4 strict unified patch (A52)",
+        "S4.5 structured apply and batch recovery (A53)",
+        "S4.6 complete parity and release certification (A54)",
+        "S4.7 native distribution and default cutover (A55)",
     }
     if set(unchecked) != expected_unchecked:
         errors.append(

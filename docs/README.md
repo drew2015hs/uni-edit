@@ -6,6 +6,7 @@ This directory separates current product truth from historical evidence.
 |---|---|
 | [Active audit register and roadmap](findings/2026-07-23-deep-audit-and-roadmap.md) | The only canonical source for issue priority, status, acceptance evidence, and open work. |
 | [Implementation plan](implementation-plan.md) | An execution mirror of scheduled roadmap steps; it must not create an independent backlog. |
+| [Rust full-core product roadmap](rust-full-core-roadmap.md) | The scope, dependency, test, cutover, and per-stage acceptance reference for ADR-0039; live A48-A55 status remains in the active register. |
 | [Architecture](architecture.md) and [Claude Code integration](claude-code-integration.md) | Current design and operator guidance. Historical rollout sections are labelled and do not own status. |
 | [ADRs](adr/) | Durable decisions. Every ADR has an explicit status and records an outcome, amendment, or superseding ADR when later work changes its scheduling or defaults. |
 | Dated [findings](findings/) other than the active register, and [checkpoints](checkpoints/) | Archived historical evidence. Time-bound "open", "next", and phase language is context, not current work. |

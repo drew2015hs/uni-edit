@@ -159,6 +159,14 @@ Statuses are `open`, `in_progress`, `done`, or `accepted`. Priorities are P0 (tr
 | A45 | P1 | done | Rust could be skipped, had no unit tests or pinned toolchain, and was absent from fmt/clippy/release gates and the authoritative version check. | ADR-0038: Rust 1.94.1 is pinned; three-platform CI requires fmt, clippy `-D warnings`, two unit tests, locked release build, and differential replay; build/release depend on that job and Cargo version is checked. |
 | A46 | P2 | done | Documentation checks traversed generated dependency/build trees such as `.opencode/node_modules`, causing unrelated local link failures. | Generated `node_modules`, Rust `target`, and Python cache trees are excluded with a regression test while repository-authored Markdown remains checked. |
 | A47 | P2 | done | README developer instructions named undeclared pytest, showed temp files for the short replace path, and omitted Rust quality/version gates. | README now uses unittest discovery, inline short replacement, locked Rust commands, current corpus counts, pinned toolchain, and the Cargo version mirror. |
+| A48 | P0 | in_progress | The language-independent write corpus can validate basic final bytes but cannot prove complete workspace state, raw invalid stdin, metadata/link behavior, artifact cleanup, or the public write presentation matrix. | ADR-0039 / S4.0: extend the backward-compatible runner, promote reproducible Python write invariants, add portable vectors, and retain implementation-local fault injection for non-public I/O failures. |
+| A49 | P1 | open | Rust omits `explain`, `verify`, `diff`, `doctor`, `preview`, Git baselines, and their full presentation/help surfaces. | ADR-0039 / S4.1: implement every non-mutating command with Git and diagnostic abstractions and pass its complete differential slice without fallback. |
+| A50 | P0 | open | Rust has no candidate builder, metadata-aware staging, optimistic snapshot barrier, atomic existing-file writer, post-write verification, or `replace` command. | ADR-0039 / S4.2: implement and fault-test the shared existing-file state machine, then pass replace parity across encodings, newline policies, metadata, races, and output modes. |
+| A51 | P0 | open | Rust has no exclusive `create` or proposal-first `init` path. | ADR-0039 / S4.3: implement absence-proof creation, conditional cleanup/recovery, bounded deterministic scanning, and non-overwriting proposal output. |
+| A52 | P0 | open | Rust has no owned zero-fuzz unified diff parser or `patch` command. | ADR-0039 / S4.4: port the strict grammar and exact application vectors, preserve target authority/bytes, and pass stdin/file/dry-run/presentation parity. |
+| A53 | P0 | open | Rust has no structured edit engine, versioned apply schemas, all-target batch preflight, staged commit, conditional rollback, or partial recovery reporting. | ADR-0039 / S4.5: implement v1/v2 apply with deterministic fault coverage and full committed/rolled-back/partial state parity. |
+| A54 | P1 | open | Rust cannot yet pass the full public corpus or certify every advertised command on the release matrix. | ADR-0039 / S4.6: close CLI/parity gaps, require the expanded corpus and all Rust quality gates on Linux/macOS/Windows, and record accepted performance/output budgets. |
+| A55 | P1 | open | Installed `uni-edit` still resolves to the Python launcher and release artifacts do not provide the complete native product. | ADR-0039 / S4.7: ship checksummed native artifacts, install without Python, run adapter smoke, preserve an explicit reference CLI, and switch the supported default without silent fallback. |
 
 ## Stage 1 - trustworthy write boundary
 
@@ -360,6 +368,29 @@ With S3.0 and S3.1 complete, the active ordering is:
     presentation/help coverage, a 27-case differential slice, pinned
     three-platform Rust quality/release gates, Cargo version parity, generated
     documentation-tree exclusions, and corrected contributor guidance;
+- S4 complete native Rust product is approved under ADR-0039 and tracked by
+  A48-A55. Its detailed dependency order and gates are defined in
+  [the Rust full-core roadmap](../rust-full-core-roadmap.md):
+  - S4.0 (A48) first strengthens the executable write corpus, portable
+    transformation vectors, complete-state assertions, and test routing;
+  - S4.1 (A49) completes non-mutating Rust diagnostics, Git, preview, help, and
+    presentation surfaces;
+  - S4.2 (A50) builds the candidate and metadata-aware existing-file write
+    state machine before exposing `replace`;
+  - S4.3 (A51) adds exclusive `create` plus bounded non-overwriting `init`;
+  - S4.4 (A52) ports the owned zero-fuzz unified `patch` parser and command;
+  - S4.5 (A53) adds structured edits, v1/v2 `apply`, all-preflight commit,
+    conditional rollback, and recovery states;
+  - S4.6 (A54) requires full-corpus and three-platform release certification
+    for every advertised Rust command;
+  - S4.7 (A55) ships native artifacts and changes the supported installed
+    default only after all prior gates pass.
+
+S4 keeps Python directly runnable as the differential oracle during migration,
+but the installed product must not use a Python fallback. Each S4 item closes
+only through a dedicated commit with the acceptance evidence defined in
+ADR-0039 and the detailed roadmap.
+
 - MCP or a persistent daemon (separate proposal, not active backlog);
 - enterprise audit/event log (separate proposal, not active backlog);
 - new adapter transports beyond the existing hosts (separate proposal, not
