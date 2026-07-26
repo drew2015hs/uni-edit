@@ -1,7 +1,7 @@
 # Rust full-core product roadmap
 
-This document is the execution reference for ADR-0039. Live priority and status
-remain authoritative in the active A48-A55 register in
+This document is the execution reference for ADR-0039. Completion
+status and evidence remain authoritative in the A48-A55 entries of
 findings/2026-07-23-deep-audit-and-roadmap.md; the checkbox mirror remains
 implementation-plan.md. This document defines scope, dependency order,
 acceptance gates, and commit boundaries, but does not maintain a separate
@@ -377,6 +377,17 @@ Exit gate:
 
 Commit boundary: artifact production may land before cutover; the default
 switch is its own auditable commit.
+
+Outcome (2026-07-27): complete. ADR-0051 landed in bounded, auditable steps:
+native hook ownership; deterministic versioned archives, install, and rollback;
+a four-target native-host matrix with exact checksum assembly; and default
+runtime cutover in b102cd5. Artifact smoke installs into a fresh prefix,
+removes Python from child PATH, exercises managed read/write, all five adapters,
+and the real hook wrapper. The Python wheel exports only uni-edit-reference.
+Local aarch64 macOS certification passed the full Rust/Python suites and measured
+3.129 ms median startup, 30.547 ms large read, and 50.601 ms verified write.
+The release workflow requires the same native-host archive/install evidence for
+all four supported targets before checksum and release assembly.
 
 ## Per-step verification
 

@@ -21,7 +21,6 @@ ALLOWED_ADR_STATUSES = {
 ALLOWED_ISSUE_STATUSES = {"accepted", "done", "in_progress", "open"}
 EXPECTED_OPEN_ISSUES = {
     "A30",
-    "A55",
 }
 EXPECTED_IN_PROGRESS_ISSUES: set[str] = set()
 CURRENT_DOCS = (
@@ -253,6 +252,14 @@ def check_active_register(root: Path) -> list[str]:
         "S3.3.5",
         "S3.4.1",
         "S3.4.2",
+        "S4.0",
+        "S4.1",
+        "S4.2",
+        "S4.3",
+        "S4.4",
+        "S4.5",
+        "S4.6",
+        "S4.7",
     ):
         if re.search(rf"^- \[x] {re.escape(step)}\b", plan_text, re.MULTILINE) is None:
             errors.append(f"{IMPLEMENTATION_PLAN}: {step} must be checked")
@@ -260,7 +267,6 @@ def check_active_register(root: Path) -> list[str]:
     unchecked = re.findall(r"^- \[ ] (?P<item>.+)$", plan_text, re.MULTILINE)
     expected_unchecked = {
         "S3.2 additional encodings with consumer fixtures (A30)",
-        "S4.7 native distribution and default cutover (A55)",
     }
     if set(unchecked) != expected_unchecked:
         errors.append(

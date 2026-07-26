@@ -204,6 +204,27 @@ compete for the `uni-edit` name inside newly produced artifacts.
 - Full Rust/Python corpus, unit/integration, fmt, clippy, Ruff, Mypy,
   documentation, release, archive, and YAML checks pass before A55 closes.
 
+## Implementation outcome
+
+Completed (2026-07-27).
+
+The decision landed through the planned auditable boundaries:
+
+- 3edb2b6 accepted the native distribution and cutover contract;
+- 0249ba0 moved hook decisions into the Rust executable;
+- 25cd604 added deterministic archives, installers, rollback, and artifact smoke;
+- f0d255a made all four native targets and exact checksum assembly mandatory;
+- b102cd5 switched the default launcher, hooks, package entry point, and guidance.
+
+Final local certification passed locked Rust fmt, denied-warning clippy, all
+Rust tests and release build; all 80 cross-core corpus cases; 252 Python tests
+with four platform skips; Ruff, strict Mypy, documentation, release, YAML, shell,
+wheel, source-install, adapter, and hook gates. The installed archive smoke ran
+managed read/write, all five adapters, and the real hook wrapper with Python
+absent from child PATH. The release workflow independently requires matching
+native-host build, corpus, archive, install, adapter, and hook evidence for each
+supported target before exact four-entry SHA256SUMS assembly.
+
 ## Alternatives considered
 
 ### Ship one universal source installer that builds with Cargo

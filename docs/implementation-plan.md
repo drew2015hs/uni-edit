@@ -184,9 +184,10 @@ S3.2/A30 继续等待真实消费者编码需求，不构成阶段阻塞：
 - [x] S4.6 complete parity and release certification (A54)
   - Full expanded corpus against both cores and mandatory fmt/clippy/unit/
     integration/release/install gates on Linux, macOS, and Windows.
-- [ ] S4.7 native distribution and default cutover (A55)
-  - Checksummed native artifacts, Python-free install smoke, adapter smoke,
-    explicit reference CLI, documented rollback, and no silent fallback.
+- [x] S4.7 native distribution and default cutover (A55)
+  - Four checksummed native targets, Python-free archive/install/hook smoke,
+    versioned rollback, an explicit reference CLI, exact checksum assembly, and
+    the fail-closed default cutover in b102cd5 are mandatory release evidence.
 
 - Deferred proposals (not active backlog): MCP/daemon, audit log, new adapter
   transports, durable crash recovery, and AST-aware operations.

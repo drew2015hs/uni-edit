@@ -166,7 +166,7 @@ Statuses are `open`, `in_progress`, `done`, or `accepted`. Priorities are P0 (tr
 | A52 | P0 | done | Rust lacked an owned zero-fuzz unified diff parser and `patch`. | ADR-0048: the bounded strict parser, exact newline/EOF application model, authoritative target routing, shared publisher, vectors, and all patch presentations now pass. |
 | A53 | P0 | done | Rust lacked structured edits, versioned apply schemas, all-target preflight, staged commit, conditional rollback, and partial recovery reporting. | ADR-0044/0049: native v1/v2 apply now owns the complete edit engine and recoverable batch coordinator, passes deterministic boundary faults, and matches all 7 apply corpus cases. |
 | A54 | P1 | done | Rust could not pass the full public corpus or certify every advertised command on the release matrix. | ADR-0050: all 80 cases, locked quality/release checks, installed-native smoke, malformed-input isolation, exact host skips, and performance/output budgets are mandatory on Linux, macOS, and Windows. |
-| A55 | P1 | open | Installed `uni-edit` still resolves to the Python launcher and release artifacts do not provide the complete native product. | ADR-0039 / S4.7: ship checksummed native artifacts, install without Python, run adapter smoke, preserve an explicit reference CLI, and switch the supported default without silent fallback. |
+| A55 | P1 | done | Installed `uni-edit` still resolves to the Python launcher and release artifacts do not provide the complete native product. | ADR-0051: four native-host targets, deterministic checksummed archives, versioned install/rollback, Python-free CLI/adapter/hook smoke, the explicit `uni-edit-reference` oracle, and the fail-closed Rust default cutover in b102cd5 close the distribution boundary without fallback. |
 
 ## Stage 1 - trustworthy write boundary
 
@@ -368,8 +368,8 @@ With S3.0 and S3.1 complete, the active ordering is:
     presentation/help coverage, a 27-case differential slice, pinned
     three-platform Rust quality/release gates, Cargo version parity, generated
     documentation-tree exclusions, and corrected contributor guidance;
-- S4 complete native Rust product is approved under ADR-0039 and tracked by
-  A48-A55. Its detailed dependency order and gates are defined in
+- S4 complete native Rust product is complete under ADR-0039 through ADR-0051;
+  A48-A55 are closed. Its dependency order and gates remain recorded in
   [the Rust full-core roadmap](../rust-full-core-roadmap.md):
   - S4.0 (A48) first strengthens the executable write corpus, portable
     transformation vectors, complete-state assertions, and test routing;
@@ -381,14 +381,14 @@ With S3.0 and S3.1 complete, the active ordering is:
   - S4.4 (A52) ports the owned zero-fuzz unified `patch` parser and command;
   - S4.5 (A53) adds structured edits, v1/v2 `apply`, all-preflight commit,
     conditional rollback, and recovery states;
-  - S4.6 (A54) requires full-corpus and three-platform release certification
+  - S4.6 (A54) closed with full-corpus and three-platform release certification
     for every advertised Rust command;
-  - S4.7 (A55) ships native artifacts and changes the supported installed
-    default only after all prior gates pass.
+  - S4.7 (A55) closed with native artifacts and changed the supported installed
+    default only after all prior gates passed.
 
-S4 keeps Python directly runnable as the differential oracle during migration,
-but the installed product must not use a Python fallback. Each S4 item closes
-only through a dedicated commit with the acceptance evidence defined in
+Python remains directly runnable as the differential oracle, but the installed
+product has no Python fallback. Each S4 item closed through a dedicated commit
+with the acceptance evidence defined in
 ADR-0039 and the detailed roadmap.
 
 - MCP or a persistent daemon (separate proposal, not active backlog);
