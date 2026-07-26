@@ -2,6 +2,7 @@
 // Mirrors src/uni_edit/core.py detection and diagnostics.profile_risk_flags.
 
 use crate::config::{self, Config, Rule};
+use crate::fs_safety::{self, MetadataSnapshot};
 use crate::{UeResult, UniEditError};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -96,9 +97,8 @@ impl FileProfile {
 
 pub struct LoadedFile {
     pub path: PathBuf,
-    // Raw bytes stay available for the future write-command surface.
-    #[allow(dead_code)]
     pub raw: Vec<u8>,
+    pub metadata: Option<MetadataSnapshot>,
     pub text: String,
     pub profile: FileProfile,
     pub config: Config,
@@ -118,8 +118,10 @@ pub fn sha256_hex(raw: &[u8]) -> String {
 pub fn load_file(file_path: &Path, config_path: Option<&PathBuf>) -> UeResult<LoadedFile> {
     let path = config::resolve_lexical(file_path);
     let (loaded_config, rule) = resolve_config_rule(&path, config_path)?;
-    let raw = read_snapshot(&path)?;
-    load_raw_file(path, raw, loaded_config, rule)
+    let snapshot = fs_safety::read_path_snapshot(&path, true)?;
+    let mut loaded = load_raw_file(path, snapshot.raw, loaded_config, rule)?;
+    loaded.metadata = Some(snapshot.metadata);
+    Ok(loaded)
 }
 
 pub fn resolve_config_rule(path: &Path, config_path: Option<&PathBuf>) -> UeResult<(Config, Rule)> {
@@ -129,18 +131,7 @@ pub fn resolve_config_rule(path: &Path, config_path: Option<&PathBuf>) -> UeResu
 }
 
 pub fn read_snapshot(path: &Path) -> UeResult<Vec<u8>> {
-    if !path.is_file() {
-        return Err(UniEditError::new(
-            "file_not_found",
-            format!("file not found: {}", path.display()),
-        ));
-    }
-    std::fs::read(path).map_err(|error| {
-        UniEditError::new(
-            "read_failed",
-            format!("cannot read {}: {}", path.display(), error),
-        )
-    })
+    fs_safety::read_path_snapshot(path, true).map(|snapshot| snapshot.raw)
 }
 
 pub fn load_raw_file(
@@ -180,6 +171,7 @@ pub fn load_raw_file(
     Ok(LoadedFile {
         path,
         raw,
+        metadata: None,
         text,
         profile,
         config: loaded_config,

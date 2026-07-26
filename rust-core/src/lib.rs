@@ -6,6 +6,7 @@
 pub mod config;
 pub mod doctor;
 pub mod explain;
+pub mod fs_safety;
 pub mod git;
 pub mod help;
 pub mod jsonu;
