@@ -34,6 +34,7 @@ pub trait CreationIo {
 }
 
 pub struct RealCreationIo {
+    #[cfg_attr(windows, allow(dead_code))]
     mode: u32,
 }
 
@@ -85,10 +86,18 @@ impl CreationIo for RealCreationIo {
         path: &Path,
         handle: &Self::Handle,
     ) -> UeResult<MetadataSnapshot> {
-        let metadata = handle
-            .metadata()
-            .map_err(|error| write_error(path, "snapshot created file", error))?;
-        Ok(fs_safety::metadata_snapshot(&metadata))
+        #[cfg(windows)]
+        {
+            fs_safety::metadata_snapshot(handle)
+                .map_err(|error| write_error(path, "snapshot created file", error))
+        }
+        #[cfg(not(windows))]
+        {
+            let metadata = handle
+                .metadata()
+                .map_err(|error| write_error(path, "snapshot created file", error))?;
+            Ok(fs_safety::metadata_snapshot(&metadata))
+        }
     }
 
     fn close_handle(&mut self, path: &Path, handle: Self::Handle) -> UeResult<()> {
@@ -354,8 +363,22 @@ fn cleanup_owned_path(
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(true),
         Err(error) => return Err(write_error(path, "inspect failed creation", error)),
     };
-    if !first.is_file() || fs_safety::metadata_snapshot(&first).version != expected_metadata.version
-    {
+    if !first.is_file() {
+        return Ok(false);
+    }
+    #[cfg(windows)]
+    let first_snapshot = {
+        let first_handle = match File::open(path) {
+            Ok(handle) => handle,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(true),
+            Err(error) => return Err(write_error(path, "open failed creation", error)),
+        };
+        fs_safety::metadata_snapshot(&first_handle)
+            .map_err(|error| write_error(path, "snapshot failed creation", error))?
+    };
+    #[cfg(not(windows))]
+    let first_snapshot = fs_safety::metadata_snapshot(&first);
+    if first_snapshot.version != expected_metadata.version {
         return Ok(false);
     }
 
@@ -372,9 +395,22 @@ fn cleanup_owned_path(
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(true),
         Err(error) => return Err(write_error(path, "recheck failed creation", error)),
     };
-    if !final_metadata.is_file()
-        || fs_safety::metadata_snapshot(&final_metadata).version != expected_metadata.version
-    {
+    if !final_metadata.is_file() {
+        return Ok(false);
+    }
+    #[cfg(windows)]
+    let final_snapshot = {
+        let final_handle = match File::open(path) {
+            Ok(handle) => handle,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(true),
+            Err(error) => return Err(write_error(path, "reopen failed creation", error)),
+        };
+        fs_safety::metadata_snapshot(&final_handle)
+            .map_err(|error| write_error(path, "resnapshot failed creation", error))?
+    };
+    #[cfg(not(windows))]
+    let final_snapshot = fs_safety::metadata_snapshot(&final_metadata);
+    if final_snapshot.version != expected_metadata.version {
         return Ok(false);
     }
 

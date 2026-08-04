@@ -5,7 +5,9 @@
 // optimistic-concurrency barrier (ADR-0014 and ADR-0032).
 
 use crate::{UeResult, UniEditError};
-use std::fs::{self, File, Metadata};
+#[cfg(not(windows))]
+use std::fs::Metadata;
+use std::fs::{self, File};
 use std::io::{ErrorKind, Read};
 use std::path::Path;
 
@@ -40,6 +42,7 @@ pub struct FileSnapshot {
     pub metadata: MetadataSnapshot,
 }
 
+#[cfg(not(windows))]
 pub fn read_path_snapshot(path: &Path, initial: bool) -> UeResult<FileSnapshot> {
     let mut handle = File::open(path).map_err(|error| snapshot_error(path, error, initial))?;
     let before = handle
@@ -80,6 +83,63 @@ pub fn read_path_snapshot(path: &Path, initial: bool) -> UeResult<FileSnapshot> 
         )
     })?;
     let linked = metadata_snapshot(&linked);
+    if linked.version != after.version {
+        return Err(UniEditError::new(
+            "concurrent_modification",
+            format!("file identity changed while being read: {}", path.display()),
+        ));
+    }
+
+    Ok(FileSnapshot {
+        raw,
+        metadata: after,
+    })
+}
+
+#[cfg(windows)]
+pub fn read_path_snapshot(path: &Path, initial: bool) -> UeResult<FileSnapshot> {
+    let mut handle = File::open(path).map_err(|error| open_snapshot_error(path, error, initial))?;
+    let before_metadata = handle
+        .metadata()
+        .map_err(|error| snapshot_error(path, error, initial))?;
+    if !before_metadata.is_file() {
+        let code = if initial {
+            "file_not_found"
+        } else {
+            "concurrent_modification"
+        };
+        return Err(UniEditError::new(
+            code,
+            format!("not a regular file: {}", path.display()),
+        ));
+    }
+
+    let before =
+        metadata_snapshot(&handle).map_err(|error| snapshot_error(path, error, initial))?;
+    let mut raw = Vec::new();
+    handle
+        .read_to_end(&mut raw)
+        .map_err(|error| snapshot_error(path, error, initial))?;
+    let after = metadata_snapshot(&handle).map_err(|error| snapshot_error(path, error, initial))?;
+    if before.version != after.version {
+        return Err(UniEditError::new(
+            "concurrent_modification",
+            format!("file changed while being read: {}", path.display()),
+        ));
+    }
+
+    let linked_handle = File::open(path).map_err(|_| {
+        UniEditError::new(
+            "concurrent_modification",
+            format!("file changed while being read: {}", path.display()),
+        )
+    })?;
+    let linked = metadata_snapshot(&linked_handle).map_err(|_| {
+        UniEditError::new(
+            "concurrent_modification",
+            format!("file changed while being read: {}", path.display()),
+        )
+    })?;
     if linked.version != after.version {
         return Err(UniEditError::new(
             "concurrent_modification",
@@ -181,6 +241,18 @@ pub fn same_identity(left: &MetadataSnapshot, right: &MetadataSnapshot) -> bool 
     left.version.identity.is_some() && left.version.identity == right.version.identity
 }
 
+fn open_snapshot_error(path: &Path, error: std::io::Error, initial: bool) -> UniEditError {
+    if matches!(fs::metadata(path), Ok(metadata) if !metadata.is_file()) {
+        let code = if initial {
+            "file_not_found"
+        } else {
+            "concurrent_modification"
+        };
+        return UniEditError::new(code, format!("not a regular file: {}", path.display()));
+    }
+    snapshot_error(path, error, initial)
+}
+
 fn snapshot_error(path: &Path, error: std::io::Error, initial: bool) -> UniEditError {
     let missing = error.kind() == ErrorKind::NotFound;
     let code = if initial {
@@ -200,6 +272,12 @@ fn snapshot_error(path: &Path, error: std::io::Error, initial: bool) -> UniEditE
     UniEditError::new(code, message)
 }
 
+#[cfg(windows)]
+pub(crate) fn metadata_snapshot(handle: &File) -> std::io::Result<MetadataSnapshot> {
+    platform_metadata_snapshot(handle)
+}
+
+#[cfg(not(windows))]
 pub(crate) fn metadata_snapshot(metadata: &Metadata) -> MetadataSnapshot {
     platform_metadata_snapshot(metadata)
 }
@@ -244,30 +322,57 @@ fn platform_flags(_metadata: &Metadata) -> u64 {
 }
 
 #[cfg(windows)]
-fn platform_metadata_snapshot(metadata: &Metadata) -> MetadataSnapshot {
-    use std::os::windows::fs::MetadataExt;
+fn platform_metadata_snapshot(handle: &File) -> std::io::Result<MetadataSnapshot> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_READONLY, FILE_BASIC_INFO, FileBasicInfo,
+        GetFileInformationByHandle, GetFileInformationByHandleEx,
+    };
 
-    let identity = metadata
-        .volume_serial_number()
-        .zip(metadata.file_index())
-        .map(|(volume, index)| FileIdentity {
-            first: u64::from(volume),
-            second: index,
-        });
-    MetadataSnapshot {
+    let mut information = BY_HANDLE_FILE_INFORMATION::default();
+    let mut basic_information = FILE_BASIC_INFO::default();
+    let raw_handle = handle.as_raw_handle() as HANDLE;
+    // SAFETY: raw_handle remains valid for both calls and each output pointer
+    // references writable storage of the exact structure required by the API.
+    if unsafe { GetFileInformationByHandle(raw_handle, &mut information) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    if unsafe {
+        GetFileInformationByHandleEx(
+            raw_handle,
+            FileBasicInfo,
+            (&raw mut basic_information).cast(),
+            std::mem::size_of::<FILE_BASIC_INFO>() as u32,
+        )
+    } == 0
+    {
+        return Err(std::io::Error::last_os_error());
+    }
+
+    let file_index =
+        (u64::from(information.nFileIndexHigh) << 32) | u64::from(information.nFileIndexLow);
+    let size = (u64::from(information.nFileSizeHigh) << 32) | u64::from(information.nFileSizeLow);
+    let modified = i128::from(basic_information.LastWriteTime);
+    let changed = i128::from(basic_information.ChangeTime);
+
+    Ok(MetadataSnapshot {
         version: FileVersion {
-            identity,
-            size: metadata.file_size(),
-            modified: i128::from(metadata.last_write_time()),
-            changed: i128::from(metadata.creation_time()),
+            identity: Some(FileIdentity {
+                first: u64::from(information.dwVolumeSerialNumber),
+                second: file_index,
+            }),
+            size,
+            modified,
+            changed,
         },
-        link_count: metadata.number_of_links().map(u64::from),
+        link_count: Some(u64::from(information.nNumberOfLinks)),
         mode: None,
         owner: None,
         group: None,
         flags: 0,
-        readonly: metadata.permissions().readonly(),
-    }
+        readonly: basic_information.FileAttributes & FILE_ATTRIBUTE_READONLY != 0,
+    })
 }
 
 #[cfg(not(any(unix, windows)))]

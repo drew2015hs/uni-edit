@@ -77,7 +77,7 @@ fn directories_are_not_file_snapshots() {
     assert_eq!(error.code, "file_not_found");
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
 fn hard_links_are_detected_by_identity_and_rejected_before_mutation() {
     let workspace = Workspace::new();

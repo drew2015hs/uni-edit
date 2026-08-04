@@ -110,7 +110,7 @@ fn unsafe_candidate_and_hard_link_metadata_fail_before_any_write() {
     assert_eq!(error.code, "candidate_verification_failed");
     assert_eq!(fs::read(&path).unwrap(), b"alpha\n");
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     {
         let alias = workspace.path.join("alias.txt");
         fs::hard_link(&path, &alias).unwrap();

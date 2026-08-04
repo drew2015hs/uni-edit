@@ -320,7 +320,7 @@ fn batch_rejects_duplicate_config_cross_root_and_hard_link_targets() {
     .unwrap();
     assert_eq!(error.code, "batch_config_target");
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     {
         let alias = first_root.path.join("alias.txt");
         fs::hard_link(first_root.path.join("first.txt"), alias).unwrap();
