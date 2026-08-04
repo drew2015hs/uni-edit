@@ -4,6 +4,42 @@
 
 ![Rust](https://img.shields.io/badge/Rust-native%20default-orange) ![Platforms](https://img.shields.io/badge/native-Linux%20%7C%20macOS%20%7C%20Windows-blue) ![License](https://img.shields.io/badge/License-MIT-green)
 
+## 30 秒安装
+
+macOS / Linux（自动识别平台、下载并校验官方归档、按需配置 PATH）：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/drew2015hs/uni-edit/main/packaging/bootstrap.sh | sh
+```
+
+Windows PowerShell：
+
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/drew2015hs/uni-edit/main/packaging/bootstrap.ps1 | iex"
+```
+
+装好即用，无需 Python、无需 Rust 工具链：
+
+```bash
+uni-edit --version
+```
+
+> 不放心管道进 shell？先把脚本下载下来看一眼再运行，或走[手动/离线安装](#手动离线安装)。
+
+## 第一次使用
+
+进入你的仓库，让 uni-edit 找出有编码风险的文件并生成保护规则：
+
+```bash
+cd your-repo
+uni-edit init --scan                                    # 只生成 .uni-edit.proposed.toml 提案，不改任何文件
+uni-edit config check --config .uni-edit.proposed.toml  # 校验提案
+mv .uni-edit.proposed.toml .uni-edit.toml               # 人工确认后激活
+```
+
+之后通过 uni-edit 读写文件，编码、BOM、换行就不会再被悄悄改坏。AI Agent
+宿主（Claude Code 等）可再花一分钟接入自动护栏，见 [Agent 集成](#agent-集成)。
+
 ## 它解决什么问题
 
 AI Agent 编辑文件时有一个典型的失败模式：
@@ -30,7 +66,11 @@ AI Agent 编辑文件时有一个典型的失败模式：
 - **策略即配置**：`.uni-edit.toml` 按 glob 定义每类路径的编码/换行/托管策略，首条匹配生效
 - **原生交付**：Rust 实现全部读写、诊断与 hook 能力；Python 仅保留为显式 maintainer reference，80/80 录制式黄金夹具逐字节锁定双实现契约
 
-## 安装
+## 手动/离线安装
+
+一行命令不可用（离线环境、内网镜像、审计要求）时，从 Release 页面手动安装。
+`bootstrap.sh` 也支持 `UNI_EDIT_BASE_URL` 指向内网镜像目录（此时需显式
+`--version`）与 `--no-modify-path` 保持 shell profile 不被触碰。
 
 用户侧不需要 Python。发行版提供四个经过原生主机安装认证的归档：
 
@@ -95,15 +135,7 @@ uni-edit-reference --version
 
 ## 快速开始
 
-### 初始化一个仓库
-
-生成只读的窄化策略提案，检查后手动激活：
-
-```bash
-uni-edit init --scan                                    # 生成 .uni-edit.proposed.toml（从不覆盖/激活）
-uni-edit config check --config .uni-edit.proposed.toml  # 校验提案
-mv .uni-edit.proposed.toml .uni-edit.toml               # 人工确认后激活
-```
+仓库初始化见上文[第一次使用](#第一次使用)。
 
 ### 标准两步编辑
 
