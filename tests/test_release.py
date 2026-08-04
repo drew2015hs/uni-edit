@@ -2,16 +2,40 @@ from __future__ import annotations
 
 import gzip
 import io
+import json
+import os
 from pathlib import Path
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 
-from scripts import normalize_sdist, release_checks
+from scripts import native_smoke, normalize_sdist, release_checks
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def native_cli_command() -> list[str]:
+    if os.name != "nt":
+        return [str(ROOT / "uni-edit")]
+    for profile in ("release", "debug"):
+        candidate = ROOT / "rust-core" / "target" / profile / "uni-edit-rs.exe"
+        if candidate.is_file():
+            return [str(candidate)]
+    raise RuntimeError(
+        "native release tests require a built Rust CLI; run "
+        "cargo build --manifest-path rust-core/Cargo.toml --locked"
+    )
+
+
+def reference_cli_command() -> list[str]:
+    launcher = ROOT / "uni-edit-reference"
+    if os.name == "nt":
+        return [sys.executable, str(launcher)]
+    return [str(launcher)]
 
 
 class ReleaseChecksTests(unittest.TestCase):
@@ -39,7 +63,7 @@ class ReleaseChecksTests(unittest.TestCase):
         version = release_checks.check_repository(ROOT)
 
         result = subprocess.run(
-            [str(ROOT / "uni-edit"), "--version"],
+            [*native_cli_command(), "--version"],
             capture_output=True,
             check=False,
             text=True,
@@ -59,13 +83,48 @@ class ReleaseChecksTests(unittest.TestCase):
         self.assertTrue(reference_launcher.startswith("#!/usr/bin/env python3\n"))
 
         reference = subprocess.run(
-            [str(ROOT / "uni-edit-reference"), "--version"],
+            [*reference_cli_command(), "--version"],
             capture_output=True,
             check=False,
             text=True,
         )
         self.assertEqual(reference.returncode, 0, reference.stderr)
         self.assertEqual(reference.stdout.strip(), f"uni-edit {version}")
+
+    def test_native_smoke_installs_and_launches_the_absolute_copy(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="uni-edit-native-smoke-contract-") as temp_dir:
+            root = Path(temp_dir)
+            source = root / ("source.exe" if os.name == "nt" else "source")
+            source.write_bytes(b"native-binary-fixture\n")
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+
+            installed = native_smoke.install_binary(source, bin_dir)
+            environment = native_smoke.child_environment(bin_dir)
+
+            self.assertEqual(installed, bin_dir / ("uni-edit.exe" if os.name == "nt" else "uni-edit"))
+            self.assertEqual(environment["PATH"], str(bin_dir))
+            for name in ("PYTHONHOME", "PYTHONPATH", "VIRTUAL_ENV", "CONDA_PREFIX"):
+                self.assertNotIn(name, environment)
+
+            with mock.patch.object(native_smoke, "binary_path", return_value=source), mock.patch.object(
+                native_smoke, "cargo_version", return_value="1.2.3"
+            ), mock.patch.object(native_smoke, "certify_functional", return_value={}) as functional:
+                stdout = io.StringIO()
+                with mock.patch("sys.argv", ["native_smoke.py", "--binary", str(source)]), mock.patch(
+                    "sys.stdout", stdout
+                ):
+                    self.assertEqual(native_smoke.main(), 0)
+
+            command = functional.call_args.args[0]
+            self.assertTrue(Path(command).is_absolute())
+            self.assertEqual(Path(command).name, installed.name)
+            self.assertEqual(
+                functional.call_args.kwargs["environment"]["PATH"],
+                str(Path(command).parent),
+            )
+            payload = json.loads(stdout.getvalue())
+            self.assertEqual(Path(payload["installed_path"]), Path(command))
 
     def test_sdist_normalization_removes_archive_metadata_drift(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

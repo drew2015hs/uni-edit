@@ -98,13 +98,13 @@ def json_stdout(result: subprocess.CompletedProcess[bytes], label: str) -> dict[
     return payload
 
 
-def install_binary(source: Path, bin_dir: Path) -> tuple[Path, str]:
+def install_binary(source: Path, bin_dir: Path) -> Path:
     suffix = ".exe" if os.name == "nt" else ""
     installed = bin_dir / f"uni-edit{suffix}"
     shutil.copy2(source, installed)
     if os.name != "nt":
         installed.chmod(installed.stat().st_mode | 0o111)
-    return installed, installed.name
+    return installed
 
 
 def write_config(workspace: Path) -> None:
@@ -292,11 +292,13 @@ def main() -> int:
             workspace = root / "workspace"
             bin_dir.mkdir()
             workspace.mkdir()
-            installed, command = install_binary(source, bin_dir)
+            installed = install_binary(source, bin_dir)
+            command = str(installed)
             environment = child_environment(bin_dir)
             evidence: dict[str, object] = {
                 "ok": True,
                 "version": version,
+                "installed_path": str(installed),
                 "installed_name": installed.name,
                 "binary_bytes": installed.stat().st_size,
             }

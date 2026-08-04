@@ -232,8 +232,8 @@ fn adapter_capability_matrix_is_host_specific() {
     for (name, enforcement, hooks, guard) in expected {
         let workspace = Workspace::new();
         workspace.materialize_adapter(name);
-        let result =
-            doctor::diagnose_adapter(name, &workspace.path, Some(Path::new("/bin/bash"))).unwrap();
+        let bash = workspace.executable("bin/bash");
+        let result = doctor::diagnose_adapter(name, &workspace.path, Some(&bash)).unwrap();
         assert_eq!(result["enforcement"], enforcement, "adapter={name}");
         assert_eq!(result["hooks_available"], hooks, "adapter={name}");
         assert_eq!(result["write_guard_available"], guard, "adapter={name}");
@@ -257,16 +257,15 @@ fn adapter_failures_are_scoped_and_missing_bash_is_conservative() {
         workspace.materialize_adapter(name);
     }
     fs::remove_file(workspace.path.join(".cursor-plugin/plugin.json")).unwrap();
+    let bash = workspace.executable("bin/bash");
 
-    let cursor =
-        doctor::diagnose_adapter("cursor", &workspace.path, Some(Path::new("/bin/bash"))).unwrap();
+    let cursor = doctor::diagnose_adapter("cursor", &workspace.path, Some(&bash)).unwrap();
     assert_eq!(cursor["enforcement"], "unavailable");
     assert_eq!(
         strings(&cursor["artifact_issues"]),
         vec!["missing:.cursor-plugin/plugin.json"]
     );
-    let claude =
-        doctor::diagnose_adapter("claude", &workspace.path, Some(Path::new("/bin/bash"))).unwrap();
+    let claude = doctor::diagnose_adapter("claude", &workspace.path, Some(&bash)).unwrap();
     assert_eq!(claude["enforcement"], "hard_guardrail");
 
     let no_bash = doctor::diagnose_adapter("claude", &workspace.path, None).unwrap();
@@ -285,9 +284,9 @@ fn hook_executable_permission_is_part_of_adapter_health() {
     workspace.materialize_adapter("claude");
     let hook = workspace.path.join("hooks/pre-tool-guard");
     make_non_executable(&hook);
+    let bash = workspace.executable("bin/bash");
 
-    let result =
-        doctor::diagnose_adapter("claude", &workspace.path, Some(Path::new("/bin/bash"))).unwrap();
+    let result = doctor::diagnose_adapter("claude", &workspace.path, Some(&bash)).unwrap();
     assert_eq!(result["enforcement"], "unavailable");
     assert!(strings(&result["artifact_issues"]).contains(&"not_executable:hooks/pre-tool-guard"));
     assert!(strings(&result["hook_issues"]).contains(&"not_executable:hooks/pre-tool-guard"));

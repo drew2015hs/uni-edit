@@ -164,13 +164,14 @@ fn filtered_baseline_and_nul_delimited_non_ascii_path_preserve_worktree_semantic
     let workspace = GitWorkspace::new();
     workspace.managed_config("utf-8");
     workspace.write(".gitattributes", b"*.txt text eol=crlf\n");
+    #[cfg(unix)]
     let relative = "line\nquote-中文.txt";
+    #[cfg(windows)]
+    let relative = "quote-中文.txt";
     let path = workspace.write(relative, b"before\r\n");
     workspace.commit_all();
-    assert_eq!(
-        workspace.git(&["show", "HEAD:line\nquote-中文.txt"]),
-        b"before\n"
-    );
+    let object = format!("HEAD:{relative}");
+    assert_eq!(workspace.git(&["show", &object]), b"before\n");
 
     fs::write(path, b"after\r\n").unwrap();
     let result = run(&workspace, false);

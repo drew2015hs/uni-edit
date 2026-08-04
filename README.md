@@ -99,7 +99,8 @@ Windows PowerShell：
 Expand-Archive uni-edit-<version>-x86_64-pc-windows-msvc.zip
 cd uni-edit-<version>-x86_64-pc-windows-msvc
 .\install.ps1                       # 默认 %LOCALAPPDATA%\Programs\uni-edit
-uni-edit.exe --version
+& "$env:LOCALAPPDATA\Programs\uni-edit\bin\uni-edit.exe" --version
+# 安装器不会修改 PATH；如需直接运行 uni-edit.exe，请自行将上述 bin 目录加入 PATH。
 ```
 
 安装器保留不可变旧版本，不联网、不改 shell profile。可离线列出并显式回滚：
