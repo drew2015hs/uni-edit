@@ -987,17 +987,20 @@ def create_file(
         )
 
     created_stat = write_exclusive(path, output_bytes)
+    cleanup_stat = created_stat
     try:
         refreshed = load_file(path, config_path=config.config_path)
         if (
             refreshed.raw != output_bytes
             or refreshed.stat_result is None
-            or file_version(refreshed.stat_result) != file_version(created_stat)
+            or not created_file_identity_matches(refreshed.stat_result, created_stat)
         ):
             raise UniEditError(
                 f"file changed while completing create: {path}",
                 code="concurrent_modification",
             )
+        if os.name == "nt":
+            cleanup_stat = refreshed.stat_result
         result: dict[str, object] = {
             "created": True,
             "changed": True,
@@ -1018,7 +1021,7 @@ def create_file(
                 )
         return result
     except Exception as error:
-        removed = remove_created_file_if_unchanged(path, output_bytes, created_stat)
+        removed = remove_created_file_if_unchanged(path, output_bytes, cleanup_stat)
         if not removed and os.path.lexists(path):
             raise UniEditError(
                 f"create failed and the target was retained or changed: {path}; "
@@ -4107,14 +4110,25 @@ def read_path_snapshot(path: Path, *, initial: bool = False) -> tuple[bytes, os.
     return raw, after
 
 
-def file_version(stat_result: os.stat_result) -> tuple[int, int, int, int, int]:
-    return (
+def file_version(stat_result: os.stat_result) -> tuple[int, ...]:
+    version = (
         stat_result.st_dev,
         stat_result.st_ino,
         stat_result.st_size,
         stat_result.st_mtime_ns,
-        stat_result.st_ctime_ns,
     )
+    if os.name == "nt":
+        return version
+    return (*version, stat_result.st_ctime_ns)
+
+
+def created_file_identity_matches(
+    current: os.stat_result,
+    created: os.stat_result,
+) -> bool:
+    if os.name != "nt":
+        return file_version(current) == file_version(created)
+    return (current.st_dev, current.st_ino) == (created.st_dev, created.st_ino)
 
 
 def assert_path_unchanged(

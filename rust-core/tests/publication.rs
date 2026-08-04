@@ -364,6 +364,39 @@ fn changed_or_newly_discovered_configuration_makes_the_plan_stale() {
     assert!(workspace.stage_paths().is_empty());
 }
 
+#[cfg(windows)]
+#[test]
+fn publication_preserves_windows_readonly_metadata() {
+    let workspace = Workspace::new(Some(CONFIG));
+    let candidate = prepared(&workspace, b"before\n", "after\n");
+    let mut permissions = fs::metadata(&candidate.loaded.path).unwrap().permissions();
+    permissions.set_readonly(true);
+    fs::set_permissions(&candidate.loaded.path, permissions).unwrap();
+    let candidate = {
+        let loaded = profile::load_file(&candidate.loaded.path, None).unwrap();
+        candidate::prepare_text_candidate(
+            loaded,
+            "after\n".to_string(),
+            1,
+            1,
+            String::from("before"),
+        )
+        .unwrap()
+    };
+
+    let result = publication::publish_prepared(&candidate).unwrap();
+
+    assert_eq!(result["changed"], Value::Bool(true));
+    assert_eq!(fs::read(&candidate.loaded.path).unwrap(), b"after\n");
+    assert!(
+        fs::metadata(&candidate.loaded.path)
+            .unwrap()
+            .permissions()
+            .readonly()
+    );
+    assert!(workspace.stage_paths().is_empty());
+}
+
 #[cfg(unix)]
 #[test]
 fn publication_preserves_posix_mode_and_supported_xattrs() {

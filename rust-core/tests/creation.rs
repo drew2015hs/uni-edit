@@ -216,6 +216,8 @@ fn external_replacement_is_retained_and_reported() {
     let error = create_exclusive_verified_with(&path, b"ours\n", &mut io, |_| Ok(())).unwrap_err();
 
     assert_eq!(error.code, "create_recovery_required");
+    let details: std::collections::HashMap<_, _> = error.details.iter().cloned().collect();
+    assert_eq!(details["cause_error"], "concurrent_modification");
     assert_eq!(fs::read(path).unwrap(), b"external\n");
     assert!(
         error

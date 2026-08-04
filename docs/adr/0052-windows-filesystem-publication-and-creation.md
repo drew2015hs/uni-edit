@@ -37,10 +37,22 @@ calling `sync_all`. The portable `PublicationIo` state machine and its ordering
 remain unchanged. Unix continues to use its existing read-open metadata sync
 path, preserving the already certified behavior and descriptor lifecycle.
 
-Readonly metadata is still applied before the second sync. Opening an existing
-readonly file for write access is explicitly covered by a Windows integration
-test. If the host or filesystem refuses that operation, publication fails
-closed before replacement and cleans or reports the exact staging artifact.
+Readonly metadata is still applied before the second sync. Because Windows
+refuses a new write handle for a readonly staging file, the Windows adapter
+briefly clears only the staging file's readonly bit, opens the write handle,
+restores the bit while that handle remains valid, and then flushes through the
+opened handle. The Windows integration test covers this exact sequence. Any
+failure occurs before replacement and cleans or reports the exact staging
+artifact.
+
+Windows also refuses to replace a destination carrying the readonly attribute.
+After the target and configuration barriers have both passed, the Windows
+adapter therefore clears only that target bit immediately before rename. The
+staging file already carries the preserved readonly metadata, so a successful
+replacement restores the contract atomically with the new directory entry. If
+rename fails, the adapter restores the original target permissions; if that
+restoration cannot be proved, it reports both target and staging paths as
+recovery-required. Non-Windows replacement remains the existing direct rename.
 
 ### Rebaseline created-file metadata after close on Windows
 
@@ -86,9 +98,9 @@ creation flow remain unchanged.
 ## Acceptance criteria
 
 - Real Windows `replace`, `patch`, and `apply` publish exact verified bytes with
-  no staging artifact.
+  no staging artifact, including targets whose readonly metadata must survive.
 - A Windows publication test exercises the second sync after readonly metadata
-  preparation.
+  preparation and the final replacement of a readonly destination.
 - Repeated Windows exclusive creates do not report spurious concurrent changes.
 - Injected external replacement or byte mutation is retained and reported rather
   than deleted.

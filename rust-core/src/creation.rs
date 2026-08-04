@@ -218,20 +218,16 @@ where
     }
 
     let reloaded = match io.reload(path) {
-        Ok(snapshot)
-            if snapshot.raw == data && snapshot.metadata.version == created_metadata.version =>
-        {
-            snapshot
-        }
+        Ok(snapshot) if created_snapshot_matches(&snapshot, data, &created_metadata) => snapshot,
         Ok(_) => {
             let cause = UniEditError::new(
                 "concurrent_modification",
                 format!("file changed while completing create: {}", path.display()),
             );
-            return Err(recover_closed(
+            return Err(recover_after_reload_mismatch(
                 path,
                 data,
-                Some(&created_metadata),
+                &created_metadata,
                 io,
                 cause,
             ));
@@ -252,11 +248,67 @@ where
         Err(cause) => Err(recover_closed(
             path,
             data,
-            Some(&created_metadata),
+            successful_cleanup_metadata(&created_metadata, &reloaded),
             io,
             cause,
         )),
     }
+}
+
+#[cfg(windows)]
+fn recover_after_reload_mismatch<I: CreationIo>(
+    path: &Path,
+    _expected_raw: &[u8],
+    _created_metadata: &MetadataSnapshot,
+    _io: &mut I,
+    cause: UniEditError,
+) -> UniEditError {
+    recovery_required(path, cause, None)
+}
+
+#[cfg(not(windows))]
+fn recover_after_reload_mismatch<I: CreationIo>(
+    path: &Path,
+    expected_raw: &[u8],
+    created_metadata: &MetadataSnapshot,
+    io: &mut I,
+    cause: UniEditError,
+) -> UniEditError {
+    recover_closed(path, expected_raw, Some(created_metadata), io, cause)
+}
+
+#[cfg(windows)]
+fn successful_cleanup_metadata<'a>(
+    _created_metadata: &'a MetadataSnapshot,
+    reloaded: &'a FileSnapshot,
+) -> Option<&'a MetadataSnapshot> {
+    Some(&reloaded.metadata)
+}
+
+#[cfg(not(windows))]
+fn successful_cleanup_metadata<'a>(
+    created_metadata: &'a MetadataSnapshot,
+    _reloaded: &'a FileSnapshot,
+) -> Option<&'a MetadataSnapshot> {
+    Some(created_metadata)
+}
+
+#[cfg(windows)]
+fn created_snapshot_matches(
+    snapshot: &FileSnapshot,
+    expected_raw: &[u8],
+    created_metadata: &MetadataSnapshot,
+) -> bool {
+    snapshot.raw == expected_raw && fs_safety::same_identity(&snapshot.metadata, created_metadata)
+}
+
+#[cfg(not(windows))]
+fn created_snapshot_matches(
+    snapshot: &FileSnapshot,
+    expected_raw: &[u8],
+    created_metadata: &MetadataSnapshot,
+) -> bool {
+    snapshot.raw == expected_raw && snapshot.metadata.version == created_metadata.version
 }
 
 pub fn ensure_target_absent(path: &Path) -> UeResult<()> {

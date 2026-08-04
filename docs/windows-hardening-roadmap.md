@@ -47,8 +47,12 @@ claims marked complete before evidence exists.
 
 ### W1 - Restore the Windows mutation trust boundary
 
-- reopen staged files with write access for the post-metadata sync on Windows;
-- add a real readonly-metadata sync regression;
+- reopen staged files with write access for the post-metadata sync on Windows,
+  temporarily toggling only the staging readonly bit when required;
+- replace readonly Windows destinations after final barriers by temporarily
+  clearing the target bit, with fail-closed permission restoration on rename
+  failure;
+- add a real readonly-metadata sync and replacement regression;
 - rebaseline successful exclusive creation after close on Windows while keeping
   pre-close metadata for failure recovery;
 - align the Python reference's Windows version tuple and create rebaseline.

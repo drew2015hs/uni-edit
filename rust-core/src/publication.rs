@@ -114,6 +114,9 @@ impl PublicationIo for RealPublicationIo {
     }
 
     fn sync_metadata(&mut self, target: &Path, staged: &Path) -> UeResult<()> {
+        #[cfg(windows)]
+        let handle = open_windows_stage_for_sync(target, staged)?;
+        #[cfg(not(windows))]
         let handle = File::open(staged)
             .map_err(|error| metadata_error(target, "open prepared staging file", error))?;
         handle
@@ -134,16 +137,23 @@ impl PublicationIo for RealPublicationIo {
     }
 
     fn replace(&mut self, staged: &Path, target: &Path) -> UeResult<()> {
-        fs::rename(staged, target).map_err(|error| {
-            UniEditError::new(
-                "write_failed",
-                format!(
-                    "cannot atomically replace {} from {}: {error}",
-                    target.display(),
-                    staged.display()
-                ),
-            )
-        })
+        #[cfg(windows)]
+        {
+            replace_windows_stage(staged, target)
+        }
+        #[cfg(not(windows))]
+        {
+            fs::rename(staged, target).map_err(|error| {
+                UniEditError::new(
+                    "write_failed",
+                    format!(
+                        "cannot atomically replace {} from {}: {error}",
+                        target.display(),
+                        staged.display()
+                    ),
+                )
+            })
+        }
     }
 
     fn reload(&mut self, candidate: &PreparedCandidate) -> UeResult<LoadedFile> {
@@ -169,6 +179,86 @@ impl PublicationIo for RealPublicationIo {
             )),
         }
     }
+}
+
+#[cfg(windows)]
+#[allow(clippy::permissions_set_readonly_false)]
+fn windows_writable_permissions(permissions: &fs::Permissions) -> fs::Permissions {
+    let mut writable = permissions.clone();
+    writable.set_readonly(false);
+    writable
+}
+
+#[cfg(windows)]
+fn replace_windows_stage(staged: &Path, target: &Path) -> UeResult<()> {
+    let original_permissions = fs::metadata(target)
+        .map_err(|error| write_error(target, "inspect replacement target", error))?
+        .permissions();
+    let was_readonly = original_permissions.readonly();
+    if was_readonly {
+        let writable_permissions = windows_writable_permissions(&original_permissions);
+        fs::set_permissions(target, writable_permissions)
+            .map_err(|error| write_error(target, "make replacement target writable", error))?;
+    }
+
+    match fs::rename(staged, target) {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            if was_readonly
+                && let Err(restore_error) = fs::set_permissions(target, original_permissions)
+            {
+                return Err(UniEditError::with_details(
+                    "write_recovery_required",
+                    format!(
+                        "cannot atomically replace {} from {}: {error}; cannot restore target permissions: {restore_error}",
+                        target.display(),
+                        staged.display()
+                    ),
+                    vec![
+                        ("cause_error".to_string(), json!("write_failed")),
+                        (
+                            "recovery_required".to_string(),
+                            json!([target.to_string_lossy(), staged.to_string_lossy()]),
+                        ),
+                    ],
+                ));
+            }
+            Err(UniEditError::new(
+                "write_failed",
+                format!(
+                    "cannot atomically replace {} from {}: {error}",
+                    target.display(),
+                    staged.display()
+                ),
+            ))
+        }
+    }
+}
+
+#[cfg(windows)]
+fn open_windows_stage_for_sync(target: &Path, staged: &Path) -> UeResult<File> {
+    let original_permissions = fs::metadata(staged)
+        .map_err(|error| metadata_error(target, "inspect prepared staging file", error))?
+        .permissions();
+    if !original_permissions.readonly() {
+        return OpenOptions::new()
+            .write(true)
+            .open(staged)
+            .map_err(|error| metadata_error(target, "open prepared staging file", error));
+    }
+
+    let writable_permissions = windows_writable_permissions(&original_permissions);
+    fs::set_permissions(staged, writable_permissions)
+        .map_err(|error| metadata_error(target, "make prepared staging file writable", error))?;
+    let opened = OpenOptions::new().write(true).open(staged);
+    if let Err(error) = fs::set_permissions(staged, original_permissions) {
+        return Err(metadata_error(
+            target,
+            "restore prepared staging file permissions",
+            error,
+        ));
+    }
+    opened.map_err(|error| metadata_error(target, "open prepared staging file", error))
 }
 
 pub fn publish_prepared(candidate: &PreparedCandidate) -> UeResult<Map<String, Value>> {
