@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import base64
+import json
 import os
 from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 from corpus import runner
 
@@ -66,6 +68,24 @@ class CorpusRunnerV2Tests(unittest.TestCase):
                 any("tree a.txt: bytes mismatch" in item for item in failures),
                 failures,
             )
+
+    def test_mask_workspace_normalizes_windows_verbatim_and_json_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            workspace = Path(temp_dir) / "workspace"
+            workspace.mkdir()
+            plain = str(workspace.resolve())
+            verbatim = "\\\\?\\" + plain
+            raw_text = f"path: {verbatim}\\file.txt\n"
+            json_text = json.dumps({"path": verbatim + "\\file.txt"})
+
+            with mock.patch.object(runner.os, "name", "nt"):
+                self.assertEqual(
+                    runner.mask_workspace(raw_text, workspace),
+                    "path: __WS__/file.txt\n",
+                )
+                masked_json = runner.mask_workspace(json_text, workspace)
+
+            self.assertEqual(json.loads(masked_json), {"path": "__WS__/file.txt"})
 
     @unittest.skipUnless(
         os.name == "posix" and hasattr(os, "link"),

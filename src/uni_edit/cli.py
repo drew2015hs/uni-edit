@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 from collections.abc import Callable
 import json
+import os
 from pathlib import Path
 import sys
 from typing import NoReturn, TextIO, cast
@@ -46,7 +47,17 @@ class UniEditArgumentParser(argparse.ArgumentParser):
         raise UniEditError(message, code="invalid_arguments")
 
 
+def configure_standard_streams() -> None:
+    if os.name != "nt":
+        return
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(encoding="utf-8", errors="strict", newline="")
+
+
 def main(argv: list[str] | None = None) -> int:
+    configure_standard_streams()
     parser = build_parser()
     raw_args = list(argv) if argv is not None else sys.argv[1:]
     args = None

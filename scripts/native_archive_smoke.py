@@ -310,6 +310,7 @@ def certify_archive(archive: Path, *, performance: bool) -> dict[str, object]:
         stable = installed_binary(prefix, target)
         if not stable.is_file():
             raise ArchiveSmokeError(f"installer did not publish stable binary: {stable}")
+        command = str(stable.resolve())
         product_environment = without_python(dict(os.environ))
         product_environment.pop("UNI_EDIT_NATIVE_BIN", None)
         product_environment["PATH"] = os.pathsep.join(
@@ -320,13 +321,13 @@ def certify_archive(archive: Path, *, performance: bool) -> dict[str, object]:
         workspace = root / "workspace"
         workspace.mkdir()
         functional = native_smoke.certify_functional(
-            "uni-edit",
+            command,
             workspace=workspace,
             environment=product_environment,
             version=version,
         )
         adapters = adapter_doctor_smoke(
-            "uni-edit",
+            command,
             workspace=workspace,
             environment=product_environment,
         )
@@ -343,6 +344,7 @@ def certify_archive(archive: Path, *, performance: bool) -> dict[str, object]:
             "adapters": adapters,
             "checksum": True,
             "hook_wrapper": True,
+            "installed_path": command,
             "installer": "powershell" if os.name == "nt" else "sh",
             "native_hook": True,
             "python_on_path": False,
@@ -350,7 +352,7 @@ def certify_archive(archive: Path, *, performance: bool) -> dict[str, object]:
         if performance:
             evidence.update(
                 native_smoke.certify_performance(
-                    "uni-edit",
+                    command,
                     workspace=workspace,
                     environment=product_environment,
                 )

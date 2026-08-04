@@ -23,6 +23,7 @@ from typing import cast
 
 sys.path.insert(0, str(Path(__file__).parent))
 from runner import (  # type: ignore[import-not-found]  # noqa: E402
+    cli_command,
     mask_workspace,
     missing_capabilities,
     normalized_workspace,
@@ -1289,7 +1290,7 @@ def record(case_definition: dict[str, object], cli: Path) -> dict[str, object]:
                 )
             )
             completed = subprocess.run(
-                [str(cli), *argv],
+                cli_command(cli, *argv),
                 cwd=cwd,
                 env=step_environment(case_definition, template, step_outputs),
                 input=step_stdin(template, step_outputs),

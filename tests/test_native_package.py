@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from scripts import package_native
+from scripts import native_archive_smoke, package_native
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -74,6 +74,86 @@ class NativePackageTests(unittest.TestCase):
                         first_checksum.read_text(encoding="ascii"),
                         f"{digest}  {first.name}\n",
                     )
+
+    def test_archive_certification_launches_the_absolute_installed_binary(
+        self,
+    ) -> None:
+        version = package_native.repository_version(ROOT)
+        target = "x86_64-pc-windows-msvc"
+        with tempfile.TemporaryDirectory(prefix="uni-edit-archive-command-") as temp_dir:
+            root = Path(temp_dir)
+            archive = root / package_native.archive_filename(version, target)
+            archive.write_bytes(b"archive fixture\n")
+            installed = root / "installed" / "uni-edit.exe"
+            installed.parent.mkdir()
+            installed.write_bytes(b"native binary fixture\n")
+            completed = subprocess.CompletedProcess([], 0, b"", b"")
+
+            with (
+                mock.patch.object(
+                    package_native,
+                    "validate_archive",
+                    return_value={"archive": archive.name},
+                ),
+                mock.patch.object(native_archive_smoke, "validate_sidecar"),
+                mock.patch.object(
+                    native_archive_smoke,
+                    "extract_archive",
+                    return_value=root / "extracted",
+                ),
+                mock.patch.object(
+                    native_archive_smoke,
+                    "windows_tool_path",
+                    return_value=str(root / "tools"),
+                ),
+                mock.patch.object(
+                    native_archive_smoke,
+                    "posix_tools",
+                    return_value=root / "tools",
+                ),
+                mock.patch.object(
+                    native_archive_smoke,
+                    "installer_environment",
+                    return_value={"PATH": str(root / "tools")},
+                ),
+                mock.patch.object(
+                    native_archive_smoke,
+                    "run_installer",
+                    return_value=completed,
+                ),
+                mock.patch.object(
+                    native_archive_smoke,
+                    "installed_binary",
+                    return_value=installed,
+                ),
+                mock.patch.object(native_archive_smoke, "assert_python_unavailable"),
+                mock.patch.object(
+                    native_archive_smoke.native_smoke,
+                    "certify_functional",
+                    return_value={},
+                ) as functional,
+                mock.patch.object(
+                    native_archive_smoke,
+                    "adapter_doctor_smoke",
+                    return_value=[],
+                ) as adapters,
+                mock.patch.object(native_archive_smoke, "native_hook_smoke"),
+                mock.patch.object(
+                    native_archive_smoke.native_smoke,
+                    "certify_performance",
+                    return_value={},
+                ) as performance,
+            ):
+                evidence = native_archive_smoke.certify_archive(
+                    archive,
+                    performance=True,
+                )
+
+            command = str(installed.resolve())
+            self.assertEqual(functional.call_args.args[0], command)
+            self.assertEqual(adapters.call_args.args[0], command)
+            self.assertEqual(performance.call_args.args[0], command)
+            self.assertEqual(evidence["installed_path"], command)
 
     def test_archive_validation_rejects_wrong_name_and_unknown_target(self) -> None:
         version = package_native.repository_version(ROOT)

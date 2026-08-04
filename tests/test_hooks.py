@@ -32,6 +32,20 @@ def native_binary() -> Path:
     )
 
 
+def hook_command(name: str) -> list[str]:
+    if os.name == "nt":
+        command_processor = os.environ.get("COMSPEC", r"C:\Windows\System32\cmd.exe")
+        return [
+            command_processor,
+            "/d",
+            "/s",
+            "/c",
+            str(HOOKS_DIR / "run-hook.cmd"),
+            name,
+        ]
+    return [str(HOOKS_DIR / name)]
+
+
 def run_hook(
     name: str,
     payload: dict[str, object],
@@ -46,7 +60,7 @@ def run_hook(
     if env:
         run_env.update(env)
     completed = subprocess.run(
-        [str(HOOKS_DIR / name)],
+        hook_command(name),
         input=json.dumps(payload),
         text=True,
         capture_output=True,
@@ -172,7 +186,6 @@ class HookTests(unittest.TestCase):
 
     def test_pre_tool_guard_allows_file_without_config(self) -> None:
         with tempfile.TemporaryDirectory(
-            dir="/tmp",
             prefix="uni-edit-hook-outside-",
         ) as temp_dir:
             root = Path(temp_dir)
@@ -377,7 +390,6 @@ class HookTests(unittest.TestCase):
 
     def test_post_tool_verify_skips_write_outside_managed_scope(self) -> None:
         with tempfile.TemporaryDirectory(
-            dir="/tmp",
             prefix="uni-edit-hook-write-",
         ) as temp_dir:
             spec = Path(temp_dir) / "edit-spec.json"
@@ -542,7 +554,10 @@ class HookTests(unittest.TestCase):
             )
             source = root / "source.txt"
             source.write_text("source\n", encoding="utf-8")
-            destination = Path("/tmp") / f"uni-edit-copy-{root.name}.txt"
+            destination = Path(tempfile.gettempdir()) / f"uni-edit-copy-{root.name}.txt"
+            command = f"cp {source} {destination}"
+            if os.name == "nt":
+                command = f"cp {source.as_posix()} {destination.as_posix()}"
 
             code, output = run_hook(
                 "pre-tool-bash-guard",
@@ -550,7 +565,7 @@ class HookTests(unittest.TestCase):
                     "hook_event_name": "PreToolUse",
                     "tool_name": "Bash",
                     "tool_input": {
-                        "command": f"cp {source} {destination}",
+                        "command": command,
                     },
                 },
                 cwd=root,

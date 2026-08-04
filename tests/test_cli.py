@@ -326,7 +326,7 @@ class UniEditTests(unittest.TestCase):
                 encoding="utf-8",
             )
             path = root / "sample.txt"
-            path.write_text("hello\n", encoding="utf-8")
+            path.write_bytes(b"hello\n")
 
             verify_before = verify_file(path)
             read_before = read_file(path)
@@ -348,8 +348,9 @@ class UniEditTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             path = root / "script.txt"
-            path.write_text("one\n", encoding="utf-8")
+            path.write_bytes(b"one\n")
             os.chmod(path, 0o755)
+            original_mode = os.stat(path).st_mode & 0o777
             read_before = read_file(path)
 
             replace_in_file(
@@ -359,7 +360,7 @@ class UniEditTests(unittest.TestCase):
                 expect_hash=read_before["sha256"],
             )
 
-            self.assertEqual(os.stat(path).st_mode & 0o777, 0o755)
+            self.assertEqual(os.stat(path).st_mode & 0o777, original_mode)
 
     def test_write_preserves_extended_attributes_when_supported(self) -> None:
         if not all(hasattr(os, name) for name in ("setxattr", "getxattr", "listxattr")):
@@ -514,12 +515,12 @@ class UniEditTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             path = root / "sample.txt"
-            path.write_text("before\n", encoding="utf-8")
+            path.write_bytes(b"before\n")
             read_before = read_file(path)
             real_write_atomic = core_module.write_atomic
 
             def race_write(target: Path, data: bytes, **kwargs: object) -> None:
-                target.write_text("concurrent\n", encoding="utf-8")
+                target.write_bytes(b"concurrent\n")
                 real_write_atomic(target, data, **kwargs)
 
             with mock.patch.object(core_module, "write_atomic", side_effect=race_write):
@@ -847,12 +848,14 @@ class UniEditTests(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            relative = "line\nquote-中文.txt"
+            relative = (
+                "quote-中文.txt" if os.name == "nt" else "line\nquote-中文.txt"
+            )
             path = root / relative
-            path.write_text("before\n", encoding="utf-8")
+            path.write_bytes(b"before\n")
             self._commit_all(root)
 
-            path.write_text("after\n", encoding="utf-8")
+            path.write_bytes(b"after\n")
             result = verify_changed(root)
 
             self.assertTrue(result["ok"])
@@ -1128,7 +1131,7 @@ class UniEditTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             path = root / "sample.txt"
-            path.write_text("one\nlonger\nthree\n", encoding="utf-8")
+            path.write_bytes(b"one\nlonger\nthree\n")
 
             payload = read_file(path, max_bytes=8, max_tokens=100)
 
@@ -1220,7 +1223,7 @@ class UniEditTests(unittest.TestCase):
     ) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             path = Path(temp_dir) / "sample.txt"
-            path.write_text("dup dup\nthird dup\n", encoding="utf-8")
+            path.write_bytes(b"dup dup\nthird dup\n")
             revision = str(read_file(path)["sha256"])
 
             with mock.patch(
@@ -1260,7 +1263,7 @@ class UniEditTests(unittest.TestCase):
             self.assertEqual(nonoverlapping["matches"], 1)
 
             overlap_policy_path = Path(temp_dir) / "overlap.txt"
-            overlap_policy_path.write_text("aaa\n", encoding="utf-8")
+            overlap_policy_path.write_bytes(b"aaa\n")
             overlap_policy = read_file(
                 overlap_policy_path,
                 find_literal="aa",
@@ -1269,7 +1272,7 @@ class UniEditTests(unittest.TestCase):
             self.assertEqual(overlap_policy["matches"], 1)
 
             many_path = Path(temp_dir) / "many.txt"
-            many_path.write_text("dup\r\n" * 12, encoding="utf-8")
+            many_path.write_bytes(b"dup\r\n" * 12)
             with self.assertRaises(UniEditError) as many:
                 read_file(many_path, find_literal="dup")
             self.assertEqual(many.exception.details["matches"], 12)
@@ -1340,10 +1343,7 @@ class UniEditTests(unittest.TestCase):
     ) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             path = Path(temp_dir) / "sample.txt"
-            path.write_text(
-                "very long before\nanchor\nvery long after\n",
-                encoding="utf-8",
-            )
+            path.write_bytes(b"very long before\nanchor\nvery long after\n")
 
             clipped = read_file(
                 path,
@@ -1711,6 +1711,7 @@ class UniEditTests(unittest.TestCase):
             legacy.write_bytes("修改前\r\n".encode("gbk"))
             utf16.write_bytes(b"\xff\xfe" + "before\r\n".encode("utf-16-le"))
             utf8.chmod(0o640)
+            original_utf8_mode = utf8.stat().st_mode & 0o777
             originals = {path: path.read_bytes() for path in (utf8, legacy, utf16)}
             spec = {
                 "version": 2,
@@ -1770,7 +1771,7 @@ class UniEditTests(unittest.TestCase):
                 utf16.read_bytes(),
                 b"\xff\xfe" + "after\r\n".encode("utf-16-le"),
             )
-            self.assertEqual(utf8.stat().st_mode & 0o777, 0o640)
+            self.assertEqual(utf8.stat().st_mode & 0o777, original_utf8_mode)
             self.assertEqual(list(root.glob(".*.tmp")), [])
 
     def test_batch_apply_preflight_failures_leave_every_target_unchanged(self) -> None:
@@ -3080,7 +3081,7 @@ class UniEditTests(unittest.TestCase):
     ) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             path = Path(temp_dir) / "sample.txt"
-            path.write_text("1\n2\n3\n4\n", encoding="utf-8")
+            path.write_bytes(b"1\n2\n3\n4\n")
 
             first = read_file(path, max_bytes=2, max_tokens=None)
             repeated = read_file(path, max_bytes=2, max_tokens=None)
@@ -3177,7 +3178,7 @@ class UniEditTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as temp_dir:
             path = Path(temp_dir) / "sample.txt"
-            path.write_text("oversized\nnext\n", encoding="utf-8")
+            path.write_bytes(b"oversized\nnext\n")
             zero_progress = read_file(path, max_bytes=3, max_tokens=100)
             self.assertEqual(zero_progress["read_limit"]["returned"]["lines"], 0)
             self.assertNotIn("continuation", zero_progress["read_limit"])
@@ -3196,7 +3197,7 @@ class UniEditTests(unittest.TestCase):
             self.assertNotIn("continuation", clipped["read_limit"])
 
             source = Path(temp_dir) / "short.txt"
-            source.write_text("1\n2\n", encoding="utf-8")
+            source.write_bytes(b"1\n2\n")
             valid = str(
                 read_file(source, max_bytes=2, max_tokens=100)["read_limit"][
                     "continuation"
@@ -3304,7 +3305,7 @@ class UniEditTests(unittest.TestCase):
                 f"{number}: \"quoted\" \\\\ tab\t 汉字 " + ("x" * 220) + "\n"
                 for number in range(1, 7)
             ]
-            path.write_text("".join(line_texts), encoding="utf-8")
+            path.write_bytes("".join(line_texts).encode("utf-8"))
 
             generous = read_file(
                 path,
@@ -3599,17 +3600,18 @@ class UniEditTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             path = Path(temp_dir) / "sample.txt"
             anchor = 'anchor "汉字" \\\\\n'
-            path.write_text(
-                ("b" * 320)
-                + "\n"
-                + ("c" * 320)
-                + "\n"
-                + anchor
-                + ("d" * 320)
-                + "\n"
-                + ("e" * 320)
-                + "\n",
-                encoding="utf-8",
+            path.write_bytes(
+                (
+                    ("b" * 320)
+                    + "\n"
+                    + ("c" * 320)
+                    + "\n"
+                    + anchor
+                    + ("d" * 320)
+                    + "\n"
+                    + ("e" * 320)
+                    + "\n"
+                ).encode("utf-8")
             )
 
             full = read_file(

@@ -108,6 +108,19 @@ creation flow remain unchanged.
   publication regression suites remain unchanged.
 - Locked fmt, clippy, Rust tests, Python tests, corpus, and native smoke pass.
 
+## Outcome
+
+Implemented and verified on 2026-08-04. Windows publication now retains the
+write access required for post-metadata flushes and handles readonly staging and
+destination attributes without weakening precommit barriers. Windows creation
+rebaselines only after a successful close while preserving identity, exact-byte,
+and conditional-cleanup proofs.
+
+Focused fault tests, real readonly writes, the complete Rust and Python suites,
+both corpus implementations, standalone native certification, and direct release
+CLI mutation smoke passed. Non-Windows publication and creation production paths
+remain unchanged.
+
 ## Alternatives considered
 
 ### Skip the second staging sync on Windows

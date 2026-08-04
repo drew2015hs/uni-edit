@@ -14,9 +14,10 @@ found POSIX assumptions at several boundaries:
   decoder accepts only slash-rooted POSIX text, so a token can reject itself;
 - doctor stores the host environment in a case-sensitive `BTreeMap`, while
   Windows environment names such as `Path` and `PATHEXT` are case-insensitive;
-- the native smoke harness restricts child `PATH` to the installed bin directory
-  and invokes only `uni-edit.exe`; Python's Windows process creation does not
-  provide the same executable search semantics as POSIX in this setup;
+- the standalone and shipped-archive native smoke harnesses restrict child
+  `PATH` to the installed bin directory and invoke only `uni-edit.exe`; Python's
+  Windows process creation does not provide the same executable search semantics
+  as POSIX in this setup;
 - integration tests hardcode `/repo` or `/claude`, and one Git-path test creates a
   newline-bearing filename that Windows forbids;
 - manual Windows installation guidance runs `uni-edit.exe` immediately even
@@ -52,12 +53,13 @@ Windows filesystem and `PATHEXT` convention case-insensitively.
 
 ### Separate executable isolation from executable discovery in certification
 
-The installed-native harness continues to give child processes a `PATH`
-containing only the temporary installed bin directory and removes Python/runtime
-markers. It launches the installed binary by absolute path on every host. This
-proves the copied artifact itself is under test and avoids relying on platform-
-specific parent-process search behavior. Product subcommands still observe the
-restricted child environment.
+The standalone and shipped-archive installed-native harnesses continue to give
+child processes a `PATH` containing only the temporary installed bin directory
+and required adapter tools, while removing Python/runtime markers. Both launch
+the installed binary by absolute path on every host. This proves the copied
+artifact itself is under test and avoids relying on platform-specific
+parent-process search behavior. Product subcommands still observe the restricted
+child environment.
 
 ### Make integration fixtures host-valid without shrinking product coverage
 
@@ -95,12 +97,26 @@ location, followed by optional instructions for adding the bin directory to
 - Malformed relative, traversal, and non-canonical continuation paths still fail.
 - Doctor finds an executable when the supplied environment contains `Path` and a
   mixed-case `PATHEXT` key/value.
-- Installed-native smoke launches with child `PATH` restricted to the copied bin
-  directory and no Python runtime markers.
+- Standalone and shipped-archive installed-native smoke launch the absolute
+  copied binary with child `PATH` restricted to the copied bin directory and
+  required adapter tools, with no Python runtime markers.
 - All Rust integration tests pass on Windows; POSIX-only illegal-filename
   assertions remain covered conditionally on Unix.
 - Windows manual-install documentation gives a command that works without a
   pre-existing `PATH` change.
+
+## Outcome
+
+Implemented and verified on 2026-08-04. Native continuation consumes its own
+Windows paths, doctor resolves mixed-case environment names, integration and
+corpus fixtures use host-valid paths and launch rules, and both standalone and
+shipped-archive certification execute the absolute installed binary while
+preserving child-environment isolation.
+
+The complete Windows Rust/Python/corpus/release gates, deterministic native
+archive install, five adapter doctors, native and wrapper hook smoke, Python
+artifact double-build checks, and direct release CLI workflow passed. POSIX path,
+environment, and product execution semantics remain in their existing branches.
 
 ## Alternatives considered
 

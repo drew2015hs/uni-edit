@@ -2,14 +2,22 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 UNI_EDIT = ROOT / "uni-edit-reference"
+
+
+def reference_cli_command(*args: str) -> list[str]:
+    if os.name == "nt":
+        return [sys.executable, str(UNI_EDIT), *args]
+    return [str(UNI_EDIT), *args]
 
 
 class CliEntryTests(unittest.TestCase):
@@ -19,12 +27,18 @@ class CliEntryTests(unittest.TestCase):
         cwd: Path | None = None,
         input_text: str | None = None,
     ) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            [str(UNI_EDIT), *args],
+        input_bytes = input_text.encode("utf-8") if input_text is not None else None
+        completed = subprocess.run(
+            reference_cli_command(*args),
             cwd=cwd or ROOT,
             capture_output=True,
-            text=True,
-            input=input_text,
+            input=input_bytes,
+        )
+        return subprocess.CompletedProcess(
+            completed.args,
+            completed.returncode,
+            completed.stdout.decode("utf-8"),
+            completed.stderr.decode("utf-8"),
         )
 
     def init_git_repository(self, root: Path) -> None:
@@ -62,7 +76,7 @@ class CliEntryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             path = root / "sample.txt"
-            path.write_text("hello\n", encoding="utf-8")
+            path.write_bytes(b"hello\n")
 
             result = self.run_cli("inspect", str(path), "--json")
 
@@ -123,7 +137,7 @@ class CliEntryTests(unittest.TestCase):
                 encoding="utf-8",
             )
             path = root / "sample.txt"
-            path.write_text("before\n", encoding="utf-8")
+            path.write_bytes(b"before\n")
             self.init_git_repository(root)
 
             inspect_result = self.run_cli("inspect", str(path), cwd=root)
@@ -142,6 +156,8 @@ class CliEntryTests(unittest.TestCase):
                 cwd=root,
             )
             verify_result = self.run_cli("verify", str(path), cwd=root)
+            self.commit_all(root)
+            path.write_bytes(b"after again\n")
             changed_result = self.run_cli("verify", "--changed", cwd=root)
 
             self.assertEqual(inspect_result.returncode, 0, inspect_result.stderr)
@@ -169,7 +185,7 @@ class CliEntryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             path = root / "sample.txt"
-            path.write_text("alpha\n", encoding="utf-8")
+            path.write_bytes(b"alpha\n")
 
             result = self.run_cli("read", str(path), "--json")
 
@@ -182,7 +198,7 @@ class CliEntryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             path = root / "sample.txt"
-            path.write_text("alpha\n", encoding="utf-8")
+            path.write_bytes(b"alpha\n")
 
             result = self.run_cli("read", str(path), "--agent")
 
@@ -195,7 +211,7 @@ class CliEntryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             path = root / "large.txt"
-            path.write_text("line\n" * 9000, encoding="utf-8")
+            path.write_bytes(b"line\n" * 9000)
 
             result = self.run_cli("read", str(path), "--agent")
 
@@ -260,7 +276,7 @@ class CliEntryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             path = root / "sample.txt"
-            path.write_text("one\ntwo\nthree\n", encoding="utf-8")
+            path.write_bytes(b"one\ntwo\nthree\n")
 
             result = self.run_cli(
                 "read",
@@ -324,7 +340,7 @@ class CliEntryTests(unittest.TestCase):
             self.assertNotIn("text", payload)
 
             raw = subprocess.run(
-                [str(UNI_EDIT), *arguments],
+                reference_cli_command(*arguments),
                 cwd=ROOT,
                 capture_output=True,
             )
@@ -952,11 +968,10 @@ class CliEntryTests(unittest.TestCase):
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
             )
-            (root / ".uni-edit.toml").write_text(
-                '[defaults]\nencoding = "utf-8"\nnewline = "lf"\nmanaged = true\n',
-                encoding="utf-8",
+            (root / ".uni-edit.toml").write_bytes(
+                b'[defaults]\nencoding = "utf-8"\nnewline = "lf"\nmanaged = true\n'
             )
-            (root / "sample.txt").write_text("hello\n", encoding="utf-8")
+            (root / "sample.txt").write_bytes(b"hello\n")
 
             result = self.run_cli("verify", "--changed", "--agent", cwd=root)
 
@@ -1021,11 +1036,16 @@ class CliEntryTests(unittest.TestCase):
             )
 
             result = subprocess.run(
-                [str(UNI_EDIT), "apply", "-", "--json"],
+                reference_cli_command("apply", "-", "--json"),
                 cwd=root,
-                input=spec,
+                input=spec.encode("utf-8"),
                 capture_output=True,
-                text=True,
+            )
+            result = subprocess.CompletedProcess(
+                result.args,
+                result.returncode,
+                result.stdout.decode("utf-8"),
+                result.stderr.decode("utf-8"),
             )
 
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -1123,7 +1143,7 @@ class CliEntryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             path = root / "sample.txt"
-            path.write_text("one\ntwo\nthree\n", encoding="utf-8")
+            path.write_bytes(b"one\ntwo\nthree\n")
 
             result = self.run_cli("read", str(path), "--lines", "2-2")
 
@@ -1398,7 +1418,7 @@ class CliEntryTests(unittest.TestCase):
     def test_cli_init_scan_writes_narrow_non_overwriting_proposal(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
-            (root / "clean.txt").write_text("clean\n", encoding="utf-8")
+            (root / "clean.txt").write_bytes(b"clean\n")
             (root / "legacy.txt").write_bytes("中文\r\n".encode("gbk"))
 
             result = self.run_cli("init", str(root), "--scan", "--agent", cwd=root)

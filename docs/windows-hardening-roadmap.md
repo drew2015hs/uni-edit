@@ -27,7 +27,7 @@ semantics are not refactored merely for symmetry.
 | A56 | P0 | Rust publication | The second staged-file `sync_all` uses a read-only reopen and fails with access denied, blocking `replace`, `patch`, and `apply`. | Real Windows write smoke plus focused publication integration coverage. |
 | A57 | P1 | Continuation | Rust-generated verbatim Windows paths are rejected by the POSIX-only token decoder. | Multi-page `read --agent` resumes its own token on Windows; malformed tokens still fail. |
 | A58 | P1 | Doctor | Case-sensitive `PATH`/`PATHEXT` lookup reports Git missing in normal Windows environments. | Mixed-case environment-map regression and real `doctor --agent` evidence. |
-| A59 | P1 | Native certification | Restricted-PATH smoke invokes only `uni-edit.exe` and fails before the copied binary starts. | Harness launches the absolute installed copy while child `PATH` remains isolated. |
+| A59 | P1 | Native certification | Restricted-PATH standalone and shipped-archive smoke invoke only `uni-edit.exe` and can fail before the copied binary starts. | Both harnesses launch the absolute installed copy while child `PATH` remains isolated. |
 | A60 | P1 | Creation/reference | Pre-close and post-close metadata are compared across Windows timestamp finalization; Python also treats creation time as change time. | Repeated native/reference creates, identity-race tests, and conditional cleanup tests. |
 | A61 | P2 | Rust tests | POSIX absolute paths and a newline-bearing filename make Windows integration tests fail for fixture reasons. | Complete Windows Rust suite with equivalent host-valid assertions. |
 | A62 | P2 | Installation UX | Manual instructions run a bare executable although `install.ps1` does not edit `PATH`. | Copy-paste verification command works immediately after default install. |
@@ -80,8 +80,8 @@ ADR-0053.
 
 ### W3 - Make release evidence and guidance truthful
 
-- launch the copied binary by absolute path in native smoke while preserving the
-  restricted child environment;
+- launch the copied binary by absolute path in standalone and shipped-archive
+  native smoke while preserving the restricted child environment;
 - replace hardcoded POSIX path fixtures with host-native temporary paths;
 - keep newline-filename Git coverage on supporting hosts and legal non-ASCII
   coverage on Windows;
@@ -111,6 +111,33 @@ Run, in order:
 After all evidence passes, mark A56-A62 done, retain A63 done, check W1-W4 in
 the implementation mirror, and record exact commands/results in the final
 commit message or ADR outcomes.
+
+## Completion evidence
+
+Status: complete on 2026-08-04 on Windows x86_64.
+
+- W1 passed focused publication and creation regressions plus the complete locked
+  Rust and Python suites. Existing-file writes, readonly preservation, exclusive
+  creation, race detection, and conditional cleanup all passed.
+- W2 passed native continuation round-trip, malformed-token, mixed-case
+  environment, real doctor, and direct read/continue smoke.
+- W3 passed standalone installed-binary certification and a deterministic Windows
+  native archive installed through `install.ps1`. The archive then passed five
+  adapter doctors, native and wrapper hooks, read/write, and performance checks
+  with Python absent from child `PATH`.
+- W4 passed Rust fmt, clippy with warnings denied, the full locked Rust suite,
+  release build, Ruff, strict Mypy, documentation and release checks, and 255
+  Python tests with 11 host-capability skips. Both reference and native corpus
+  runs passed all 77 executable cases; the same three symlink/POSIX-mode cases
+  were explicitly skipped on Windows.
+- Python wheel and sdist artifacts were built twice at a fixed epoch, normalized,
+  compared byte-for-byte, checked by Twine, and installed independently for CLI
+  smoke. Direct release-binary smoke passed read/continue/create/replace/patch/
+  apply/doctor.
+
+No Python fallback, relaxed trust boundary, or Unix production-path refactor was
+introduced. Shared changes are limited to platform-aware harnesses, stream setup,
+and host-valid fixtures.
 
 ## Architecture guardrails
 

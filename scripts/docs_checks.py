@@ -22,15 +22,7 @@ ALLOWED_ISSUE_STATUSES = {"accepted", "done", "in_progress", "open"}
 EXPECTED_OPEN_ISSUES = {
     "A30",
 }
-EXPECTED_IN_PROGRESS_ISSUES = {
-    "A56",
-    "A57",
-    "A58",
-    "A59",
-    "A60",
-    "A61",
-    "A62",
-}
+EXPECTED_IN_PROGRESS_ISSUES: set[str] = set()
 CURRENT_DOCS = (
     Path("README.md"),
     Path("CONTEXT.md"),
@@ -270,6 +262,10 @@ def check_active_register(root: Path) -> list[str]:
         "S4.6",
         "S4.7",
         "W0",
+        "W1",
+        "W2",
+        "W3",
+        "W4",
     ):
         if re.search(rf"^- \[x] {re.escape(step)}\b", plan_text, re.MULTILINE) is None:
             errors.append(f"{IMPLEMENTATION_PLAN}: {step} must be checked")
@@ -277,10 +273,6 @@ def check_active_register(root: Path) -> list[str]:
     unchecked = re.findall(r"^- \[ ] (?P<item>.+)$", plan_text, re.MULTILINE)
     expected_unchecked = {
         "S3.2 additional encodings with consumer fixtures (A30)",
-        "W1 restore Windows publication and creation correctness (A56, A60)",
-        "W2 restore Windows continuation and doctor behavior (A57, A58)",
-        "W3 repair native certification, host-valid tests, and install UX (A59, A61, A62)",
-        "W4 run complete release gates and close the hardening register",
     }
     if set(unchecked) != expected_unchecked:
         errors.append(

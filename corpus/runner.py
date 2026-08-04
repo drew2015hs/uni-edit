@@ -61,6 +61,29 @@ def normalized_workspace(temp_dir: str) -> Path:
     return workspace
 
 
+def uses_python_shebang(path: Path) -> bool:
+    if os.name != "nt" or not path.is_file():
+        return False
+    try:
+        with path.open("rb") as stream:
+            first_line = stream.readline(256).lower()
+    except OSError:
+        return False
+    return first_line.startswith(b"#!") and b"python" in first_line
+
+
+def cli_command(cli: Path, *arguments: str) -> list[str]:
+    if uses_python_shebang(cli):
+        return [sys.executable, str(cli), *arguments]
+    return [str(cli), *arguments]
+
+
+def cli_is_launchable(cli: Path) -> bool:
+    if uses_python_shebang(cli):
+        return True
+    return cli.is_file() and shutil.which(str(cli)) is not None
+
+
 def decode_b64(value: object, label: str) -> bytes:
     if not isinstance(value, str):
         raise ValueError(f"{label} must be a base64 string")
@@ -408,10 +431,25 @@ def compare_filesystem_expectations(
 def mask_workspace(text: str, workspace: Path) -> str:
     plain = str(workspace)
     resolved = str(workspace.resolve())
-    for candidate in dict.fromkeys(
-        (resolved, "/private" + resolved, plain, "/private" + plain)
-    ):
+    candidates = list(
+        dict.fromkeys((resolved, "/private" + resolved, plain, "/private" + plain))
+    )
+    if os.name == "nt":
+        candidates.extend(
+            "\\\\?\\" + candidate
+            for candidate in tuple(candidates)
+            if not candidate.startswith("\\\\?\\")
+        )
+        candidates.extend(
+            candidate.replace("\\", "/") for candidate in tuple(candidates)
+        )
+    for candidate in sorted(dict.fromkeys(candidates), key=len, reverse=True):
+        escaped = json.dumps(candidate, ensure_ascii=False)[1:-1]
+        text = text.replace(escaped, WS_SENTINEL)
         text = text.replace(candidate, WS_SENTINEL)
+    if os.name == "nt":
+        text = text.replace(WS_SENTINEL + "\\\\", WS_SENTINEL + "/")
+        text = text.replace(WS_SENTINEL + "\\", WS_SENTINEL + "/")
     return text
 
 
@@ -518,7 +556,7 @@ def run_case(case_path: Path, cli: Path) -> list[str]:
                 ):
                     raise ValueError(f"steps[{index}].timeout must be a positive integer")
                 completed = subprocess.run(
-                    [str(cli), *argv],
+                    cli_command(cli, *argv),
                     cwd=cwd,
                     env=step_environment(case, step, step_outputs),
                     input=step_stdin(step, step_outputs),
@@ -580,7 +618,7 @@ def main() -> int:
     )
     arguments = parser.parse_args()
     cli = Path(arguments.cli).resolve()
-    if not cli.exists() or shutil.which(str(cli)) is None:
+    if not cli.exists() or not cli_is_launchable(cli):
         print(f"CLI not executable: {cli}", file=sys.stderr)
         return 2
     case_paths = sorted((Path(arguments.corpus) / "cases").glob("*.json"))

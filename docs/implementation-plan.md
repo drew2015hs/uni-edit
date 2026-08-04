@@ -195,10 +195,10 @@ Execution details and commit gates are recorded in
 docs/windows-hardening-roadmap.md.
 
 - [x] W0 record A56-A63 and accept ADR-0052/ADR-0053
-- [ ] W1 restore Windows publication and creation correctness (A56, A60)
-- [ ] W2 restore Windows continuation and doctor behavior (A57, A58)
-- [ ] W3 repair native certification, host-valid tests, and install UX (A59, A61, A62)
-- [ ] W4 run complete release gates and close the hardening register
+- [x] W1 restore Windows publication and creation correctness (A56, A60)
+- [x] W2 restore Windows continuation and doctor behavior (A57, A58)
+- [x] W3 repair native certification, host-valid tests, and install UX (A59, A61, A62)
+- [x] W4 run complete release gates and close the hardening register
 
 - Deferred proposals (not active backlog): MCP/daemon, audit log, new adapter
   transports, durable crash recovery, and AST-aware operations.
