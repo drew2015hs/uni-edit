@@ -22,7 +22,15 @@ ALLOWED_ISSUE_STATUSES = {"accepted", "done", "in_progress", "open"}
 EXPECTED_OPEN_ISSUES = {
     "A30",
 }
-EXPECTED_IN_PROGRESS_ISSUES: set[str] = set()
+EXPECTED_IN_PROGRESS_ISSUES = {
+    "A56",
+    "A57",
+    "A58",
+    "A59",
+    "A60",
+    "A61",
+    "A62",
+}
 CURRENT_DOCS = (
     Path("README.md"),
     Path("CONTEXT.md"),
@@ -30,6 +38,7 @@ CURRENT_DOCS = (
     Path("docs/README.md"),
     Path("docs/architecture.md"),
     Path("docs/claude-code-integration.md"),
+    Path("docs/windows-hardening-roadmap.md"),
     IMPLEMENTATION_PLAN,
     ACTIVE_REGISTER,
 )
@@ -208,7 +217,7 @@ def check_active_register(root: Path) -> list[str]:
     register_text = (root / ACTIVE_REGISTER).read_text(encoding="utf-8")
     rows = list(ISSUE_ROW.finditer(register_text))
     statuses = {match.group("issue"): match.group("status") for match in rows}
-    expected_issues = {f"A{number:02d}" for number in range(1, 56)}
+    expected_issues = {f"A{number:02d}" for number in range(1, 64)}
     if set(statuses) != expected_issues:
         missing = sorted(expected_issues - set(statuses))
         extra = sorted(set(statuses) - expected_issues)
@@ -260,6 +269,7 @@ def check_active_register(root: Path) -> list[str]:
         "S4.5",
         "S4.6",
         "S4.7",
+        "W0",
     ):
         if re.search(rf"^- \[x] {re.escape(step)}\b", plan_text, re.MULTILINE) is None:
             errors.append(f"{IMPLEMENTATION_PLAN}: {step} must be checked")
@@ -267,6 +277,10 @@ def check_active_register(root: Path) -> list[str]:
     unchecked = re.findall(r"^- \[ ] (?P<item>.+)$", plan_text, re.MULTILINE)
     expected_unchecked = {
         "S3.2 additional encodings with consumer fixtures (A30)",
+        "W1 restore Windows publication and creation correctness (A56, A60)",
+        "W2 restore Windows continuation and doctor behavior (A57, A58)",
+        "W3 repair native certification, host-valid tests, and install UX (A59, A61, A62)",
+        "W4 run complete release gates and close the hardening register",
     }
     if set(unchecked) != expected_unchecked:
         errors.append(
