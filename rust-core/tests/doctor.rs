@@ -295,14 +295,29 @@ fn hook_executable_permission_is_part_of_adapter_health() {
 
 #[test]
 fn adapter_detection_and_bundle_resolution_have_stable_priority() {
+    let workspace = Workspace::new();
+    let codex_root = workspace.path.join("codex");
+    let cursor_root = workspace.path.join("cursor");
+    let claude_root = workspace.path.join("claude");
+    for root in [&codex_root, &cursor_root, &claude_root] {
+        fs::create_dir(root).unwrap();
+    }
     let mut environment = BTreeMap::new();
-    environment.insert("CODEX_HOME".to_string(), OsString::from("/codex"));
-    environment.insert("CURSOR_PLUGIN_ROOT".to_string(), OsString::from("/cursor"));
-    environment.insert("CLAUDE_PLUGIN_ROOT".to_string(), OsString::from("/claude"));
+    environment.insert(
+        "CODEX_HOME".to_string(),
+        codex_root.as_os_str().to_os_string(),
+    );
+    environment.insert(
+        "CURSOR_PLUGIN_ROOT".to_string(),
+        cursor_root.as_os_str().to_os_string(),
+    );
+    environment.insert(
+        "CLAUDE_PLUGIN_ROOT".to_string(),
+        claude_root.as_os_str().to_os_string(),
+    );
     assert_eq!(doctor::detect_adapter("auto", &environment), "claude");
     assert_eq!(doctor::detect_adapter("gemini", &environment), "gemini");
 
-    let workspace = Workspace::new();
     let explicit = workspace.path.join("explicit");
     fs::create_dir(&explicit).unwrap();
     environment.insert(
@@ -311,7 +326,7 @@ fn adapter_detection_and_bundle_resolution_have_stable_priority() {
     );
     assert_eq!(
         doctor::resolve_bundle_root(&environment, None),
-        PathBuf::from("/claude")
+        claude_root.canonicalize().unwrap()
     );
     environment.remove("CLAUDE_PLUGIN_ROOT");
     assert_eq!(
@@ -332,6 +347,36 @@ fn adapter_detection_and_bundle_resolution_have_stable_priority() {
     assert_eq!(
         doctor::resolve_bundle_root(&environment, Some(&executable)),
         checkout.canonicalize().unwrap()
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_environment_lookup_is_case_insensitive_for_runtime_evidence() {
+    let workspace = Workspace::new();
+    let bin = workspace.path.join("bin");
+    fs::create_dir(&bin).unwrap();
+    let git = workspace.executable("bin/git.ExE");
+    let mut environment = BTreeMap::new();
+    environment.insert("Path".to_string(), bin.as_os_str().to_os_string());
+    environment.insert("pAtHeXt".to_string(), OsString::from(".ExE;.CMD"));
+    environment.insert(
+        "cOdEx_HoMe".to_string(),
+        workspace.path.as_os_str().to_os_string(),
+    );
+    environment.insert(
+        "uNi_EdIt_RePo_RoOt".to_string(),
+        workspace.path.as_os_str().to_os_string(),
+    );
+
+    assert_eq!(
+        doctor::find_on_path("git", &environment),
+        Some(git.canonicalize().unwrap())
+    );
+    assert_eq!(doctor::detect_adapter("auto", &environment), "codex");
+    assert_eq!(
+        doctor::resolve_bundle_root(&environment, None),
+        workspace.path.canonicalize().unwrap()
     );
 }
 

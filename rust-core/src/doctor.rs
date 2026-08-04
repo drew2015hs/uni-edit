@@ -261,7 +261,7 @@ pub fn detect_adapter(requested: &str, environment: &BTreeMap<String, OsString>)
         return requested.to_string();
     }
     for (name, adapter) in DETECTION_ORDER {
-        if environment.get(name).is_some_and(|value| !value.is_empty()) {
+        if environment_value(environment, name).is_some_and(|value| !value.is_empty()) {
             return adapter.to_string();
         }
     }
@@ -405,7 +405,7 @@ pub fn resolve_bundle_root(
     current_exe: Option<&Path>,
 ) -> PathBuf {
     for name in ["CLAUDE_PLUGIN_ROOT", "UNI_EDIT_REPO_ROOT"] {
-        if let Some(value) = environment.get(name) {
+        if let Some(value) = environment_value(environment, name) {
             let trimmed = value.to_string_lossy().trim().to_string();
             if !trimmed.is_empty() {
                 return config::resolve_lexical(&expand_home(&trimmed, environment));
@@ -443,8 +443,24 @@ pub fn resolve_bundle_root(
         })
 }
 
+fn environment_value<'a>(
+    environment: &'a BTreeMap<String, OsString>,
+    name: &str,
+) -> Option<&'a OsString> {
+    #[cfg(windows)]
+    {
+        environment
+            .iter()
+            .find_map(|(key, value)| key.eq_ignore_ascii_case(name).then_some(value))
+    }
+    #[cfg(not(windows))]
+    {
+        environment.get(name)
+    }
+}
+
 pub fn find_on_path(program: &str, environment: &BTreeMap<String, OsString>) -> Option<PathBuf> {
-    let path = environment.get("PATH")?;
+    let path = environment_value(environment, "PATH")?;
     let suffixes = executable_suffixes(environment);
     for directory in std::env::split_paths(path) {
         for suffix in &suffixes {
@@ -452,9 +468,34 @@ pub fn find_on_path(program: &str, environment: &BTreeMap<String, OsString>) -> 
             if is_executable_file(&candidate) {
                 return Some(config::resolve_lexical(&candidate));
             }
+            #[cfg(windows)]
+            if let Some(candidate) = find_windows_case_insensitive_file(&directory, program, suffix)
+            {
+                return Some(config::resolve_lexical(&candidate));
+            }
         }
     }
     None
+}
+
+#[cfg(windows)]
+fn find_windows_case_insensitive_file(
+    directory: &Path,
+    program: &str,
+    suffix: &str,
+) -> Option<PathBuf> {
+    let expected = format!("{program}{suffix}");
+    std::fs::read_dir(directory)
+        .ok()?
+        .filter_map(Result::ok)
+        .find_map(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.eq_ignore_ascii_case(&expected))
+                .then(|| entry.path())
+                .filter(|path| is_executable_file(path))
+        })
 }
 
 fn find_bash(environment: &BTreeMap<String, OsString>) -> Option<PathBuf> {
@@ -479,7 +520,7 @@ fn executable_suffixes(environment: &BTreeMap<String, OsString>) -> Vec<String> 
     #[cfg(windows)]
     {
         let mut suffixes = vec![String::new()];
-        if let Some(path_ext) = environment.get("PATHEXT") {
+        if let Some(path_ext) = environment_value(environment, "PATHEXT") {
             suffixes.extend(
                 path_ext
                     .to_string_lossy()
@@ -676,9 +717,8 @@ fn expand_home(value: &str, environment: &BTreeMap<String, OsString>) -> PathBuf
     let Ok(remainder) = path.strip_prefix("~") else {
         return path.to_path_buf();
     };
-    let home = environment
-        .get("HOME")
-        .or_else(|| environment.get("USERPROFILE"));
+    let home = environment_value(environment, "HOME")
+        .or_else(|| environment_value(environment, "USERPROFILE"));
     match home {
         Some(home) => PathBuf::from(home).join(remainder),
         None => path.to_path_buf(),

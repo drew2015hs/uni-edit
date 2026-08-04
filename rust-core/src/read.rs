@@ -1475,6 +1475,23 @@ fn base64url_decode(value: &str) -> UeResult<Vec<u8>> {
     Ok(raw)
 }
 
+#[cfg(windows)]
+fn valid_token_path_text(value: &str) -> bool {
+    if value.is_empty() || value.contains('\0') {
+        return false;
+    }
+    let path = Path::new(value);
+    path.is_absolute()
+        && config::display_path(path) == value
+        && !path.components().any(|component| {
+            matches!(
+                component,
+                std::path::Component::CurDir | std::path::Component::ParentDir
+            )
+        })
+}
+
+#[cfg(not(windows))]
 fn valid_token_path_text(value: &str) -> bool {
     if value.is_empty() || value.contains('\0') {
         return false;
