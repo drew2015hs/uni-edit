@@ -3,7 +3,8 @@
 This document records the prioritized proposal for reducing agent workflow
 friction after the native Rust and Windows hardening programs. It defines
 product outcomes, dependency order, safety boundaries, acceptance gates, and
-commit boundaries for seven ergonomics stages.
+commit boundaries for a repository-ownership prerequisite and seven
+ergonomics stages.
 
 This is a prioritized proposal, not a second active backlog. The canonical
 status and scheduling authority remains
@@ -56,7 +57,10 @@ usability problem. The remaining friction is protocol and transport noise:
 - repeated anchors correctly return `ambiguous_match`, but selecting the intended
   candidate requires copying occurrence numbers or adding hand-built context;
 - one-file multi-edit operations exist, but the agent-facing surface does not
-  make staged selections and a single transactional commit the natural path.
+  make staged selections and a single transactional commit the natural path;
+- the repository layout presents `src/uni_edit/` and `rust-core/` as near peers,
+  although Rust is the installed product and Python is the reference, which
+  makes ownership ambiguous to agents, contributors, searches, and CI.
 
 These are not reasons to weaken the core. They are reasons to add an ergonomics
 layer that compiles typed intent into the existing strict operations.
@@ -87,6 +91,9 @@ Every stage in this roadmap must preserve all of the following:
    the effective byte profile.
 10. Existing CLI commands and public JSON contracts remain backward compatible;
     new fields are additive or exposed through explicitly versioned surfaces.
+11. Repository layout, package names, CI job names, manifests, and agent rules
+    identify Rust as the production implementation and Python as a reference
+    oracle, not a peer production backend.
 
 ## Target architecture
 
@@ -109,6 +116,27 @@ typed tool transport -------- CLI fallback
  policy -> snapshot -> candidate -> publication -> reload/verify
 ```
 
+Before E1, the monorepo must make production/reference ownership intentionally
+asymmetric. E0-R may choose exact directory names, but the result should be
+equivalent to:
+
+```text
+crates/
+    uni-edit-core/     # production Rust safety and edit semantics
+    uni-edit-cli/      # production CLI
+    uni-edit-typed/    # production typed transport
+reference/
+    python/            # differential oracle and maintainer tooling
+corpus/ and vectors/   # language-neutral shared contracts
+```
+
+Product crates, adapters, hooks, manifests, and installed artifacts may depend
+on the Rust product and shared contracts, never on the Python reference.
+Reference code may consume shared fixtures but is not a production backend.
+Keeping different exact directory names is acceptable only when the E0-R ADR
+proves that naming, package metadata, CI labels, and machine checks make the
+same asymmetric ownership unambiguous.
+
 The preferred first transport is a typed stdio tool surface usable by Cursor
 and other supporting hosts, with MCP as the leading candidate. The transport
 choice must be recorded in an ADR before implementation. It must use the same
@@ -129,7 +157,8 @@ bridge is acceptable only as optional host glue during transition when it:
 
 | Priority | Stage | Outcome | Primary dependency |
 |---|---|---|---|
-| 1 | E1 typed tool transport | Remove shell, heredoc, quoting, and manual JSON transport from the normal agent path. | E0 contract baseline |
+| Gate | E0-R product/reference repository boundary | Make Rust product ownership and Python reference ownership visibly asymmetric and machine-enforced. | E0 contract baseline |
+| 1 | E1 typed tool transport | Remove shell, heredoc, quoting, and manual JSON transport from the normal agent path. | E0-R boundary gate |
 | 2 | E2 selection tokens | Replace an observed exact selection without copying old text, coordinates, or trailing newlines. | E1 schemas and core token contract |
 | 3 | E3 successor proofs | Continue safe edits in observed or newly produced scope without mechanically re-reading after each write. | E2 proof model |
 | 4 | E4 transactional single-file apply | Stage several typed edits and publish one verified candidate. | E2 and E3 |
@@ -137,9 +166,10 @@ bridge is acceptable only as optional host glue during transition when it:
 | 6 | E6 bounded patch resolver | Resolve a slightly stale proposal into a current strict patch without adding fuzz to commit. | E2 candidate tokens |
 | 7 | E7 richer ambiguity selectors | Select repeated matches by bounded candidate token and exact contextual constraints instead of guessing or copying occurrence numbers. | E2 and E6 candidate model |
 
-E0 is a prerequisite contract stage rather than a user feature. E1-E7 retain the
-priority order above even when independent test or design work can run in
-parallel.
+E0 and E0-R are prerequisite stages rather than user features. E0-R is a hard
+gate for E1 because typed transport must land only after production/reference
+ownership is unambiguous. E1-E7 retain the priority order above even when
+independent test or design work can run in parallel.
 
 ## E0 - Freeze the ergonomics contract and measurements
 
@@ -178,7 +208,109 @@ Exit gate:
 Commit boundary: ADR, roadmap/register promotion, typed contract fixtures, and
 measurement harness only.
 
+## E0-R - Separate product and reference repository ownership
+
+The current runtime decision is already asymmetric: installed `uni-edit` is
+the Rust product, while `uni-edit-reference` is a maintainer oracle. However,
+`rust-core/` and `src/uni_edit/` still look like peer top-level implementations,
+so agents and contributors can place new product work in the reference tree or
+restore Python as an accidental production backend.
+
+E0-R turns the runtime decision into a repository ownership boundary before
+typed transport work begins. The exact move and package names require an ADR,
+but the default target is:
+
+- production Rust crates under an explicitly product-owned tree such as
+  `crates/uni-edit-core`, `crates/uni-edit-cli`, and `crates/uni-edit-typed`;
+- Python under an explicitly reference-owned tree such as `reference/python`;
+- language-neutral `corpus/` and vectors remain shared top-level contracts;
+- host manifests, adapters, hooks, installers, and release assembly point only
+  at Rust product entry points;
+- packaging and release artifacts exclude the Python reference unless a
+  maintainer-only reference package is deliberately built.
+
+The repository should remain a monorepo during this roadmap so both sides use
+the same-version corpus, vectors, ADRs, and release evidence. Splitting into
+independent repositories is out of scope unless a later ADR proves equivalent
+version pairing and differential-test reliability.
+
+### Python reference role after separation
+
+The Python code remains valuable as an independently executable differential
+corpus oracle, fixture generator, compatibility probe, and maintainer diagnostic.
+It is not required to mirror every E1-E7 production feature.
+
+- E1 transport and host integration are Rust-product-only responsibilities.
+- Token/proof algorithms may use portable vectors or a focused independent
+  reference when that adds real cross-language fault-detection value.
+- Filesystem publication, Windows identity handling, and transport lifecycle
+  are not reimplemented in Python merely for symmetry.
+- Python code is added for oracle, fixture, or differential-test value rather
+  than as the default first implementation of a production feature.
+
+The Python command remains `uni-edit-reference` throughout the initial move.
+Renaming its distribution or import package toward `uni-edit-reference` and
+`uni_edit_reference` should be evaluated as a staged compatibility change, but
+the directory and executable roles must already remove production ambiguity
+before E1 begins.
+
+### Machine-enforced ownership
+
+Directory movement and prose are insufficient. Add checked repository-boundary
+rules that fail when:
+
+- a production Rust crate or build script imports or executes reference code;
+- an adapter, hook, installer, or host manifest invokes `uni-edit-reference`;
+- a native archive contains the Python reference or requires Python at runtime;
+- a typed server or tool is implemented under the reference tree;
+- a new production feature is added only to Python without an explicit
+  oracle/fixture justification;
+- a release or host test exercises the reference while claiming product proof.
+
+CI and test names should distinguish roles, for example
+`native-product-tests`, `reference-python-tests`,
+`differential-product-reference`, and `installed-native-smoke`. The exact names
+are decided by the E0-R ADR, but product and reference evidence must remain
+immediately distinguishable in local and remote output.
+
+Repository agent guidance must state that new production behavior normally
+lands in the Rust product tree. Any Python reference change must explain its
+oracle, fixture, compatibility, or differential-test purpose.
+
+### Migration discipline
+
+Perform the separation as a dedicated structural series without typed-tool
+feature changes. Preserve file history where practical, update imports and
+packaging mechanically, move tests into explicit product/reference groups, and
+avoid mixing unrelated safety refactors into relocation commits.
+
+If a full Python distribution or module rename has disproportionate compatibility
+cost, stage it behind compatibility aliases. The top-level location, executable
+name, manifests, CI labels, and machine checks must still make reference status
+unambiguous before E1.
+
+Exit gate:
+
+- repository layout and package metadata visibly identify Rust as the sole
+  production implementation and Python as reference/maintainer code;
+- product crates, adapters, hooks, installers, and manifests do not depend on the
+  Python reference tree;
+- installed native product and archive smoke pass with Python absent;
+- Python reference tests and differential corpus runs remain independently green;
+- CI, docs, manifests, and release checks name product/reference roles honestly;
+- agent guidance and automated checks reject reference-first production work;
+- the complete existing corpus and release evidence remain valid after relocation.
+
+Commit boundary: repository moves, package/import compatibility, build wiring,
+CI/agent guardrails, and documentation only. Do not add E1 transport or proof
+features in this stage.
+
 ## E1 - Typed tool transport
+
+Do not begin E1 until E0-R has passed its exit gate. Typed server and tool
+implementations live in the Rust product tree. The Python reference does not
+implement the E1 surface; an optional transition bridge may only frame requests
+and launch the native Rust product.
 
 Expose typed operations that map directly onto current public behavior. The
 minimum useful surface is:
@@ -218,6 +350,10 @@ Exit gate:
   PowerShell or CMD command string;
 - all typed results match the corresponding native CLI semantics and errors;
 - adapter conformance tests prove no target-file I/O occurs outside the core;
+- no typed server or tool implementation resides in or imports the Python
+  reference tree;
+- repository searches, manifests, and contributor guidance route E1 work to the
+  Rust product tree;
 - installed native archives pass typed workflow smoke on supported hosts;
 - CLI fallback and existing adapters remain green;
 - measured transport overhead stays within the E0 budget.
@@ -469,6 +605,29 @@ identity, revision, and candidate checks.
 
 Each stage must add evidence at the appropriate layers.
 
+### Repository ownership conformance
+
+- production crates, adapters, hooks, manifests, and release scripts must not
+  import, execute, or package code from the Python reference tree;
+- native archives and installed typed workflow smoke run with Python absent;
+- CI distinguishes native product, Python reference, and differential jobs in
+  names and required checks;
+- repository rules and focused tests route new production features to Rust;
+- relocation tests prove documentation links, package metadata, corpus paths,
+  and maintainer commands remain valid.
+
+### Python reference scope
+
+- Keep the Python implementation independently runnable for differential
+  corpus evidence and maintainer diagnostics.
+- Do not require it to mirror transports, host manifests, publication state
+  machines, or every E1-E7 feature.
+- Add reference algorithms only when cross-language independence can catch a
+  class of product errors more effectively than portable vectors and Rust
+  fault tests.
+- Treat shared corpus and vectors, together with accepted ADRs, as the product
+  contract rather than treating Python source layout as production ownership.
+
 ### Public executable/transport corpus
 
 - Run equivalent workflow cases through the CLI and typed transport.
@@ -515,6 +674,11 @@ The E0 harness must set fixed budgets and later stages must demonstrate:
 
 ## Rollout and compatibility
 
+- Complete E0-R before any typed server or host manifest lands.
+- Keep product and reference in one monorepo unless a later ADR proves shared
+  corpus/version synchronization remains equally reliable across repositories.
+- Preserve `uni-edit-reference` as the maintainer command during package/module
+  migration, but do not expose it through production adapters.
 - Ship typed transport as additive and initially opt-in.
 - Keep the CLI as a supported fallback throughout the roadmap.
 - Version all tokens from their first release and reject unknown versions.
@@ -527,8 +691,10 @@ The E0 harness must set fixed budgets and later stages must demonstrate:
 
 ## Dependency and commit discipline
 
-Implement in E1-E7 priority order. E2 token primitives may be developed in a
-separate core branch while E1 host wiring is reviewed, but E2 must not ship
+Complete E0 and then E0-R before implementing E1-E7 in priority order. E0-R is
+a hard gate: typed transport code must not land while product and reference
+ownership remains ambiguous. E2 token primitives may be developed in a separate
+Rust product branch while E1 host wiring is reviewed, but E2 must not ship
 without typed schemas and compatibility tests. E3 precedes E4 so multi-edit
 requests can reuse formally scoped proof. E5 waits for stable transport and
 policy diagnostics. E6 and E7 share candidate-token foundations but remain
@@ -539,6 +705,8 @@ Every stage requires:
 - an accepted ADR or explicit amendment;
 - active-register and execution-mirror promotion;
 - focused unit/vector/corpus/adapter tests;
+- repository ownership checks for dependency, manifest, packaging, and path
+  changes;
 - applicable full Rust, reference, corpus, docs, release, and archive gates;
 - a dedicated commit or small independently green commit series;
 - completion evidence before any roadmap status is marked done.
@@ -547,6 +715,10 @@ Every stage requires:
 
 This roadmap is complete only when:
 
+- repository layout, package names, CI labels, manifests, and agent guidance
+  unambiguously identify Rust as product and Python as reference;
+- no production CLI, typed tool, adapter, hook, or archive depends on the Python
+  reference tree;
 - a supported Cursor workflow performs ordinary managed edits without shell or
   PowerShell command construction;
 - selection and candidate tokens remove manual old-text, occurrence, newline,
