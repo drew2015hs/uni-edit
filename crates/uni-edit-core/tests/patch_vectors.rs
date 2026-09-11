@@ -6,11 +6,12 @@ use uni_edit_rs::unified_diff;
 
 #[test]
 fn patch_vectors_match_the_language_independent_contract() {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("corpus")
-        .join("vectors")
-        .join("patch.json");
+    let vectors = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .map(|dir| dir.join("corpus").join("vectors"))
+        .find(|dir| dir.is_dir())
+        .unwrap();
+    let path = vectors.join("patch.json");
     let document: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
     assert_eq!(document["version"], 1);
     assert_eq!(document["kind"], "unified_patch");

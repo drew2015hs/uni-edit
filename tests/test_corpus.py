@@ -13,8 +13,8 @@ from pathlib import Path
 from corpus.runner import missing_capabilities
 
 ROOT = Path(__file__).resolve().parent.parent
-RUST_CORE_DIR = ROOT / "rust-core"
-RUST_BINARY = RUST_CORE_DIR / "target" / "release" / (
+RUST_WORKSPACE_DIR = ROOT / "crates"
+RUST_BINARY = RUST_WORKSPACE_DIR / "target" / "release" / (
     "uni-edit-rs.exe" if os.name == "nt" else "uni-edit-rs"
 )
 
@@ -129,7 +129,7 @@ class RustCorpusTests(unittest.TestCase):
                 self.skipTest("rust core binary missing and cargo unavailable")
             build = subprocess.run(
                 ["cargo", "build", "--release", "--locked"],
-                cwd=RUST_CORE_DIR,
+                cwd=RUST_WORKSPACE_DIR,
                 capture_output=True,
                 text=True,
                 timeout=600,

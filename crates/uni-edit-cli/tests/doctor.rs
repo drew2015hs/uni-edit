@@ -450,7 +450,11 @@ fn cli_help_and_all_presentations_are_stable_and_native() {
     assert!(help.status.success());
     assert_eq!(help.stdout, uni_edit_rs::help::DOCTOR.as_bytes());
 
-    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let repo = manifest
+        .ancestors()
+        .find(|dir| dir.join("corpus").is_dir())
+        .unwrap();
     let command = |mode: Option<&str>| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_uni-edit-rs"));
         command

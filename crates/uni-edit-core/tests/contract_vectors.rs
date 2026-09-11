@@ -6,11 +6,12 @@ use serde_json::Value;
 use uni_edit_rs::{profile, semantic_diff, structured_edit, verify};
 
 fn vector(name: &str) -> Value {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("corpus")
-        .join("vectors")
-        .join(name);
+    let vectors = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .map(|dir| dir.join("corpus").join("vectors"))
+        .find(|dir| dir.is_dir())
+        .unwrap();
+    let path = vectors.join(name);
     serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
 }
 

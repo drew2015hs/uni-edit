@@ -17,7 +17,7 @@ native archive and run its install.sh or install.ps1 so the binary and adapter
 assets are installed and rolled back together.
 
 The source defaults to UNI_EDIT_NATIVE_BIN, an installed plugin binary, then
-rust-core/target/release or rust-core/target/debug. Script launchers and Python
+crates/target/release or crates/target/debug. Script launchers and Python
 reference executables are rejected.
 EOF
 }
@@ -69,8 +69,8 @@ resolve_source() {
 
   repo_root="$(cd "$(dirname "$0")/.." && pwd)"
   for candidate in \
-    "${repo_root}/rust-core/target/release/uni-edit-rs" \
-    "${repo_root}/rust-core/target/debug/uni-edit-rs"; do
+    "${repo_root}/crates/target/release/uni-edit-rs" \
+    "${repo_root}/crates/target/debug/uni-edit-rs"; do
     if candidate="$(native_source "${candidate}")"; then
       printf '%s\n' "${candidate}"
       return 0
@@ -78,7 +78,7 @@ resolve_source() {
   done
 
   printf '%s\n' 'install-cli-path: no built native binary found.' >&2
-  printf '%s\n' 'next_action: cargo build --manifest-path rust-core/Cargo.toml --release --locked' >&2
+  printf '%s\n' 'next_action: cargo build --manifest-path crates/Cargo.toml --release --locked' >&2
   exit 1
 }
 

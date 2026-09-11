@@ -11,4 +11,4 @@ dist/
 tests/_hook_tmp/
 tests/_e2e_tmp/
 .worktrees/
-rust-core/target/
+crates/target/

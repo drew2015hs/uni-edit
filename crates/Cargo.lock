@@ -327,7 +327,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
-name = "uni-edit-rs"
+name = "uni-edit-cli"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "encoding_rs",
+ "libc",
+ "regex",
+ "serde_json",
+ "sha2",
+ "toml",
+ "uni-edit-core",
+ "windows-sys",
+]
+
+[[package]]
+name = "uni-edit-core"
 version = "0.1.0"
 dependencies = [
  "base64",

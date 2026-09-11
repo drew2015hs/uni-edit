@@ -39,10 +39,10 @@ def binary_path(raw: Path) -> Path:
 
 
 def cargo_version() -> str:
-    payload = tomllib.loads((ROOT / "rust-core" / "Cargo.toml").read_text(encoding="utf-8"))
+    payload = tomllib.loads((ROOT / "crates" / "uni-edit-core" / "Cargo.toml").read_text(encoding="utf-8"))
     value = payload.get("package", {}).get("version")
     if not isinstance(value, str) or not value:
-        raise CertificationError("rust-core/Cargo.toml has no package version")
+        raise CertificationError("crates/uni-edit-core/Cargo.toml has no package version")
     return value
 
 

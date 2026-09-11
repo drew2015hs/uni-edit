@@ -46,7 +46,7 @@ class DocumentationChecksTests(unittest.TestCase):
             root = Path(temp_dir)
             documents = [
                 root / ".opencode" / "node_modules" / "pkg" / "README.md",
-                root / "rust-core" / "target" / "doc" / "README.md",
+                root / "crates" / "target" / "doc" / "README.md",
             ]
             for document in documents:
                 document.parent.mkdir(parents=True, exist_ok=True)

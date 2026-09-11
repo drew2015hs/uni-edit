@@ -15,8 +15,8 @@ if not defined UNI_EDIT_HOOK_BIN if defined CLAUDE_PLUGIN_ROOT if exist "%CLAUDE
 if not defined UNI_EDIT_HOOK_BIN if defined CURSOR_PLUGIN_ROOT if exist "%CURSOR_PLUGIN_ROOT%\bin\uni-edit.exe" set "UNI_EDIT_HOOK_BIN=%CURSOR_PLUGIN_ROOT%\bin\uni-edit.exe"
 if not defined UNI_EDIT_HOOK_BIN if defined CURSOR_PLUGIN_ROOT if exist "%CURSOR_PLUGIN_ROOT%\..\..\bin\uni-edit.exe" set "UNI_EDIT_HOOK_BIN=%CURSOR_PLUGIN_ROOT%\..\..\bin\uni-edit.exe"
 if not defined UNI_EDIT_HOOK_BIN if exist "%HOOK_DIR%..\..\..\bin\uni-edit.exe" set "UNI_EDIT_HOOK_BIN=%HOOK_DIR%..\..\..\bin\uni-edit.exe"
-if not defined UNI_EDIT_HOOK_BIN if exist "%HOOK_DIR%..\rust-core\target\release\uni-edit-rs.exe" set "UNI_EDIT_HOOK_BIN=%HOOK_DIR%..\rust-core\target\release\uni-edit-rs.exe"
-if not defined UNI_EDIT_HOOK_BIN if exist "%HOOK_DIR%..\rust-core\target\debug\uni-edit-rs.exe" set "UNI_EDIT_HOOK_BIN=%HOOK_DIR%..\rust-core\target\debug\uni-edit-rs.exe"
+if not defined UNI_EDIT_HOOK_BIN if exist "%HOOK_DIR%..\crates\target\release\uni-edit-rs.exe" set "UNI_EDIT_HOOK_BIN=%HOOK_DIR%..\crates\target\release\uni-edit-rs.exe"
+if not defined UNI_EDIT_HOOK_BIN if exist "%HOOK_DIR%..\crates\target\debug\uni-edit-rs.exe" set "UNI_EDIT_HOOK_BIN=%HOOK_DIR%..\crates\target\debug\uni-edit-rs.exe"
 if not defined UNI_EDIT_HOOK_BIN (
     for /f "delims=" %%P in ('where uni-edit.exe 2^>nul') do (
         if not defined UNI_EDIT_HOOK_BIN set "UNI_EDIT_HOOK_BIN=%%P"

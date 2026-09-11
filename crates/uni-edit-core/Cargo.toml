@@ -1,7 +1,10 @@
 [package]
-name = "uni-edit-rs"
+name = "uni-edit-core"
 version = "0.1.0"
 edition = "2024"
+
+[lib]
+name = "uni_edit_rs"
 
 [dependencies]
 base64 = "0.23.0"

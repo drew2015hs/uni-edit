@@ -719,7 +719,7 @@ guard/post verify；仅有说明文件或别的宿主 hook 不会被误认为强
 本地开发快速路径必须先构建 Rust binary：
 
 ```bash
-cargo build --manifest-path rust-core/Cargo.toml --release --locked
+cargo build --manifest-path crates/Cargo.toml --release --locked
 claude plugin marketplace add /path/to/uni_edit_tool
 claude plugin install uni-edit@uni-edit-dev --scope project
 claude plugin list   # 确认 uni-edit@uni-edit-dev enabled

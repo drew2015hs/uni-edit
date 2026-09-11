@@ -55,9 +55,9 @@ adapter assets as one unit and retains explicit offline rollback.
 For source development only, build first and link the actual binary:
 
 ```bash
-cargo build --manifest-path rust-core/Cargo.toml --release --locked
+cargo build --manifest-path crates/Cargo.toml --release --locked
 /path/to/uni_edit_tool/scripts/install-cli-path.sh \
-  /path/to/uni_edit_tool/rust-core/target/release/uni-edit-rs
+  /path/to/uni_edit_tool/crates/target/release/uni-edit-rs
 ```
 
 Ensure the selected prefix's `bin` directory is on `PATH` in shells used by the

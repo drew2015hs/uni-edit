@@ -121,7 +121,7 @@ cd uni-edit-<version>-x86_64-pc-windows-msvc
 或 debug 原生二进制，缺失时提示构建，绝不自动调用 Cargo 或降级到 Python：
 
 ```bash
-cargo build --manifest-path rust-core/Cargo.toml --release --locked
+cargo build --manifest-path crates/Cargo.toml --release --locked
 ./uni-edit --version
 ```
 
@@ -301,7 +301,7 @@ CLI 的 JSON 输出就是 ABI（见 [docs/cli-json-contract.md](docs/cli-json-co
 文件树、原始 stdin、模式与链接；任何实现只要给出可执行路径就能被
 `corpus/runner.py` 通过纯 subprocess 验证，纯转换另由五组共享向量锁定。
 
-用户默认入口现为 `rust-core/` 产出的纯 Rust CLI；Python 实现只以
+用户默认入口现为 `crates/` 产出的纯 Rust CLI；Python 实现只以
 `uni-edit-reference` 作为独立行为 oracle。两者共同通过 80/80 黄金夹具，Rust
 原生覆盖全部命令、编码/换行引擎、安全写入状态机和 adapter hook。四个受支持
 target 均在匹配原生主机上完成构建、安装、无 Python hook 与性能认证：
@@ -325,13 +325,13 @@ python -m mypy src scripts/package_native.py scripts/native_archive_smoke.py scr
 python scripts/docs_checks.py     # 文档不变量
 python -m unittest discover -v    # 全量测试（含 corpus 双核差分）
 python scripts/release_checks.py  # 版本一致性
-cargo fmt --manifest-path rust-core/Cargo.toml --all -- --check
-cargo clippy --manifest-path rust-core/Cargo.toml --all-targets --locked -- -D warnings
-cargo test --manifest-path rust-core/Cargo.toml --locked
+cargo fmt --manifest-path crates/Cargo.toml --all -- --check
+cargo clippy --manifest-path crates/Cargo.toml --all-targets --locked -- -D warnings
+cargo test --manifest-path crates/Cargo.toml --locked
 ```
 
 - `src/uni_edit/__init__.py` 是唯一版本源，`package.json`、插件清单与
-  `rust-core/Cargo.toml` 是受检镜像；Rust 工具链由 `rust-toolchain.toml` 固定；
+  `crates/uni-edit-core/Cargo.toml` 是受检镜像；Rust 工具链由 `rust-toolchain.toml` 固定；
 - CI 在 Linux x64、macOS arm64、macOS Intel、Windows x64 上强制执行 Rust
   fmt、clippy、单元/差分测试、release 构建、归档安装和无 Python adapter/hook
   冒烟；汇总 job 校验完整四目标集合并生成 `SHA256SUMS`，标签发布只消费认证产物；

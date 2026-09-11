@@ -37,8 +37,8 @@ uni_edit_cmd() {
   for candidate in \
     "${_REPO_ROOT}/../../bin/uni-edit" \
     "${_REPO_ROOT}/bin/uni-edit" \
-    "${_REPO_ROOT}/rust-core/target/release/uni-edit-rs" \
-    "${_REPO_ROOT}/rust-core/target/debug/uni-edit-rs"; do
+    "${_REPO_ROOT}/crates/target/release/uni-edit-rs" \
+    "${_REPO_ROOT}/crates/target/debug/uni-edit-rs"; do
     if _print_native_candidate "${candidate}"; then
       return 0
     fi

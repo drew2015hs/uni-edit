@@ -23,12 +23,12 @@ def native_binary() -> Path:
 
     suffix = ".exe" if os.name == "nt" else ""
     for profile in ("release", "debug"):
-        candidate = REPO_ROOT / "rust-core" / "target" / profile / f"uni-edit-rs{suffix}"
+        candidate = REPO_ROOT / "crates" / "target" / profile / f"uni-edit-rs{suffix}"
         if candidate.is_file():
             return candidate
     raise RuntimeError(
         "native hook tests require a built Rust CLI; run "
-        "cargo build --manifest-path rust-core/Cargo.toml --locked"
+        "cargo build --manifest-path crates/Cargo.toml --locked"
     )
 
 

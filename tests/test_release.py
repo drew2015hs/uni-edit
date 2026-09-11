@@ -22,12 +22,12 @@ def native_cli_command() -> list[str]:
     if os.name != "nt":
         return [str(ROOT / "uni-edit")]
     for profile in ("release", "debug"):
-        candidate = ROOT / "rust-core" / "target" / profile / "uni-edit-rs.exe"
+        candidate = ROOT / "crates" / "target" / profile / "uni-edit-rs.exe"
         if candidate.is_file():
             return [str(candidate)]
     raise RuntimeError(
         "native release tests require a built Rust CLI; run "
-        "cargo build --manifest-path rust-core/Cargo.toml --locked"
+        "cargo build --manifest-path crates/Cargo.toml --locked"
     )
 
 
@@ -79,7 +79,7 @@ class ReleaseChecksTests(unittest.TestCase):
 
         self.assertNotIn("python", native_launcher.lower())
         self.assertNotIn("uni-edit-reference", native_launcher)
-        self.assertIn("rust-core/target/release/uni-edit-rs", native_launcher)
+        self.assertIn("crates/target/release/uni-edit-rs", native_launcher)
         self.assertTrue(reference_launcher.startswith("#!/usr/bin/env python3\n"))
 
         reference = subprocess.run(

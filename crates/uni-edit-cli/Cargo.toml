@@ -1,0 +1,23 @@
+[package]
+name = "uni-edit-cli"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+uni-edit-core = { path = "../uni-edit-core" }
+base64 = "0.23.0"
+encoding_rs = "0.8.35"
+regex = "1.12"
+serde_json = { version = "1.0.151", features = ["preserve_order"] }
+sha2 = "0.11.0"
+toml = "1.1.3"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.189"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+
+[[bin]]
+name = "uni-edit-rs"
+path = "src/main.rs"

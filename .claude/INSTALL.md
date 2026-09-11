@@ -38,7 +38,7 @@ For source development, the repository can be the marketplace after the native
 binary has been built:
 
 ```bash
-cargo build --manifest-path rust-core/Cargo.toml --release --locked
+cargo build --manifest-path crates/Cargo.toml --release --locked
 claude plugin marketplace add /path/to/uni_edit_tool
 claude plugin install uni-edit@uni-edit-dev --scope project
 ```

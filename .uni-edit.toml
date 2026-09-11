@@ -22,7 +22,7 @@ encoding = "utf-8"
 newline = "lf"
 
 [[rules]]
-glob = "rust-core/**"
+glob = "crates/**"
 encoding = "utf-8"
 newline = "lf"
 
