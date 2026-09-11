@@ -1,5 +1,5 @@
 // The read command surface: linear reads, literal search, continuation.
-// Mirrors src/uni_edit/core.py read paths and the cli.py agent projection.
+// Mirrors reference/python/uni_edit/core.py read paths and the cli.py agent projection.
 
 use crate::config::{self, Config, Rule};
 use crate::jsonu;

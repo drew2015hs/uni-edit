@@ -733,7 +733,7 @@ claude plugin list   # 确认 uni-edit@uni-edit-dev enabled
 Plugin 已在真实任务中跑通，ADR-0002 的条件已满足并由 ADR-0020
 取代为当前优先级决策。若未来批准 MCP 提案，候选范围包括：
 
-- 实现 `src/uni_edit/mcp.py`（或独立 MCP 包）；
+- 实现 `reference/python/src/uni_edit/mcp.py`（或独立 MCP 包）；
 - plugin 挂载 `mcpServers`；
 - 更新 `skills/using-uni-edit/SKILL.md`：明确 MCP 与 Bash fallback。
 

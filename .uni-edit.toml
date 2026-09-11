@@ -27,6 +27,11 @@ encoding = "utf-8"
 newline = "lf"
 
 [[rules]]
+glob = "reference/python/**"
+encoding = "utf-8"
+newline = "lf"
+
+[[rules]]
 glob = "*.md"
 encoding = "utf-8"
 newline = "lf"

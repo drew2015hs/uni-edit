@@ -386,6 +386,7 @@ def validate_archive(path: Path, *, version: str, target: str) -> dict[str, obje
         name
         for name in actual
         if "/src/uni_edit/" in name
+        or "/reference/python/" in name
         or "/tests/" in name
         or "__pycache__" in name
         or name.endswith(".pyc")

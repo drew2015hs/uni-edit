@@ -1,5 +1,5 @@
 // File loading, encoding detection, byte profile, and risk flags.
-// Mirrors src/uni_edit/core.py detection and diagnostics.profile_risk_flags.
+// Mirrors reference/python/uni_edit/core.py detection and diagnostics.profile_risk_flags.
 
 use crate::config::{self, Config, Rule};
 use crate::fs_safety::{self, MetadataSnapshot};

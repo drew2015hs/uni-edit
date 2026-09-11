@@ -414,7 +414,11 @@ def resolve_bundle_root() -> Path:
         value = os.environ.get(name, "").strip()
         if value:
             return Path(value).expanduser().resolve()
-    return Path(__file__).resolve().parents[2]
+    here = Path(__file__).resolve()
+    for ancestor in here.parents:
+        if (ancestor / "uni-edit").is_file() and (ancestor / "hooks").is_dir():
+            return ancestor
+    return here.parents[2]
 
 
 def detect_adapter(requested: str) -> str:

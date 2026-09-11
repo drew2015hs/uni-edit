@@ -1,5 +1,5 @@
 // Configuration discovery, validation, and first-match glob rules.
-// Mirrors src/uni_edit/config.py and diagnostics.check_config.
+// Mirrors reference/python/uni_edit/config.py and diagnostics.check_config.
 
 use crate::fs_safety::{self, FileSnapshot};
 use crate::{UeResult, UniEditError};

@@ -26,7 +26,7 @@ class ReleaseCheckError(RuntimeError):
 
 
 def source_version(root: Path = ROOT) -> str:
-    source_path = root / "src" / "uni_edit" / "__init__.py"
+    source_path = root / "reference" / "python" / "src" / "uni_edit" / "__init__.py"
     tree = ast.parse(source_path.read_text(encoding="utf-8"), filename=str(source_path))
     for statement in tree.body:
         if not isinstance(statement, ast.Assign):
@@ -67,7 +67,9 @@ def check_repository(root: Path = ROOT) -> str:
     version = source_version(root)
     errors: list[str] = []
 
-    pyproject = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+    pyproject = tomllib.loads(
+        (root / "reference" / "python" / "pyproject.toml").read_text(encoding="utf-8")
+    )
     project = pyproject.get("project", {})
     if project.get("version") is not None:
         errors.append("pyproject.toml must not duplicate a static project.version")

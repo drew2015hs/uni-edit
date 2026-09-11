@@ -18,7 +18,7 @@ jobs:
           cache: pip
       - uses: dtolnay/rust-toolchain@1.94.1
       - name: Install quality tools
-        run: python -m pip install --disable-pip-version-check -e ".[quality]"
+        run: python -m pip install --disable-pip-version-check -e "./reference/python[quality]"
       - name: Build native hook test binary
         run: cargo build --manifest-path crates/Cargo.toml --locked
       - name: Ruff
@@ -32,8 +32,8 @@ jobs:
           UNI_EDIT_NATIVE_BIN: crates/target/debug/uni-edit-rs
         run: python -m unittest discover -v
 
-  package-smoke:
-    name: Package smoke (${{ matrix.os }})
+  reference-package-smoke:
+    name: Reference package smoke (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -49,7 +49,7 @@ jobs:
           python-version: "3.12"
           cache: pip
       - name: Install package
-        run: python -m pip install --disable-pip-version-check .
+        run: python -m pip install --disable-pip-version-check ./reference/python
       - name: Installed CLI smoke
         run: python scripts/package_smoke.py
 
@@ -131,7 +131,7 @@ jobs:
           path: dist/native/*
           if-no-files-found: error
 
-  build:
+  reference-package:
     runs-on: ubuntu-latest
     needs:
       - quality
@@ -145,13 +145,13 @@ jobs:
           python-version: "3.12"
           cache: pip
       - name: Install release tools
-        run: python -m pip install --disable-pip-version-check ".[release]"
+        run: python -m pip install --disable-pip-version-check "./reference/python[release]"
       - name: Fix reproducible build epoch
         run: echo "SOURCE_DATE_EPOCH=$(git log -1 --pretty=%ct)" >> "$GITHUB_ENV"
-      - name: Build twice
+      - name: Build reference package twice
         run: |
-          python -m build --outdir dist/first
-          python -m build --outdir dist/second
+          python -m build ./reference/python --outdir dist/first
+          python -m build ./reference/python --outdir dist/second
       - name: Normalize sdist archive metadata
         run: |
           python scripts/normalize_sdist.py dist/first/*.tar.gz --epoch "$SOURCE_DATE_EPOCH"
@@ -179,10 +179,10 @@ jobs:
     runs-on: ubuntu-24.04
     needs:
       - quality
-      - package-smoke
+      - reference-package-smoke
       - native-product
       - native-release
-      - build
+      - reference-package
     permissions:
       contents: write
     steps:

@@ -330,7 +330,7 @@ cargo clippy --manifest-path crates/Cargo.toml --all-targets --locked -- -D warn
 cargo test --manifest-path crates/Cargo.toml --locked
 ```
 
-- `src/uni_edit/__init__.py` 是唯一版本源，`package.json`、插件清单与
+- `reference/python/src/uni_edit/__init__.py` 是唯一版本源，`package.json`、插件清单与
   `crates/uni-edit-core/Cargo.toml` 是受检镜像；Rust 工具链由 `rust-toolchain.toml` 固定；
 - CI 在 Linux x64、macOS arm64、macOS Intel、Windows x64 上强制执行 Rust
   fmt、clippy、单元/差分测试、release 构建、归档安装和无 Python adapter/hook
