@@ -101,6 +101,20 @@ differential role changes.
 - The complete existing corpus and release evidence remain valid after
   relocation, and `python scripts/docs_checks.py` stays green.
 
+## Outcome
+
+Landed on 2026-09-11 as three structural commits: the Rust product moved to
+a `crates/` workspace (`uni-edit-core` library, `uni-edit-cli` binary) with
+the repository wrapper, hooks, CI, packaging, and tests repointed; the
+Python reference moved to `reference/python` with its own README, LICENSE,
+and packaging while the root pyproject keeps only quality tool config; and
+`scripts/ownership_checks.py` now fails when product wiring references the
+reference tree, when legacy `rust-core/` or `src/uni_edit/` paths reappear,
+or when CI stops naming the native-product and reference-package roles.
+The reference launcher keeps the `uni-edit-reference` name. The full Rust
+(135 tests), Python (255 tests), differential corpus, and documentation
+gates stayed green after each relocation.
+
 ## Alternatives considered
 
 ### Rename the Python package in the same series

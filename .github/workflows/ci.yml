@@ -24,9 +24,11 @@ jobs:
       - name: Ruff
         run: python -m ruff check .
       - name: Mypy
-        run: python -m mypy src scripts/package_native.py scripts/native_archive_smoke.py scripts/native_manifest.py tests/test_hooks.py
+        run: python -m mypy reference/python/src scripts/ownership_checks.py scripts/package_native.py scripts/native_archive_smoke.py scripts/native_manifest.py tests/test_hooks.py
       - name: Documentation consistency
         run: python scripts/docs_checks.py
+      - name: Repository ownership checks
+        run: python scripts/ownership_checks.py
       - name: Unit tests
         env:
           UNI_EDIT_NATIVE_BIN: crates/target/debug/uni-edit-rs

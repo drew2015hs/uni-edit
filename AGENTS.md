@@ -2,6 +2,16 @@
 
 This repository exists to prevent AI tools from corrupting file bytes while editing mixed-encoding projects.
 
+## Repository ownership
+
+Product Rust lives in `crates/uni-edit-core` (library) and
+`crates/uni-edit-cli` (the `uni-edit-rs` binary behind the `./uni-edit`
+wrapper). The Python implementation is a maintainer reference only,
+under `reference/python/src/uni_edit`, runnable as `uni-edit-reference`;
+never add production behavior there and never invoke the reference from
+adapters, hooks, packaging, or CI. `scripts/ownership_checks.py`
+enforces this boundary.
+
 ## Required workflow
 
 Use two calls for a normal existing-file edit:

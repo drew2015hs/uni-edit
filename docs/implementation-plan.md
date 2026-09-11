@@ -216,11 +216,11 @@ live status remains in the active register.
     product test tree measures all eight representative workflows and asserts
     the recorded host-independent call counts and output bytes plus warm
     latency ceilings; no transport, token, or proof implementation landed.
-- [ ] E0-R separate product and reference repository ownership (A65, ADR-0055)
-  - Acceptance covers the crates/ and reference/python relocation through
-    history-preserving structural commits, Rust-only production wiring for the
-    wrapper, manifests, installers, and CI, machine-enforced ownership checks,
-    distinguished CI job roles, Python-free installed smoke, and independently
-    green reference and differential evidence.
+- [x] E0-R separate product and reference repository ownership (A65, ADR-0055)
+  - Complete 2026-09-11 in three structural commits: the crates/ workspace
+    relocation, the reference/python relocation with its own packaging, and
+    the machine-enforced `scripts/ownership_checks.py` guardrail with
+    CI-native-product/reference-package job naming; full Rust, Python,
+    differential corpus, and documentation gates stayed green.
 
 Each checked item requires focused tests, relevant full regression, an ADR or ADR amendment, documentation/status updates, and a dedicated commit.
