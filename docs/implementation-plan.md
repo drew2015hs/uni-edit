@@ -203,4 +203,23 @@ docs/windows-hardening-roadmap.md.
 - Deferred proposals (not active backlog): MCP/daemon, audit log, new adapter
   transports, durable crash recovery, and AST-aware operations.
 
+## E: agent ergonomics and typed editing
+
+Dependency order, gates, and the typed contract are recorded in
+docs/agent-ergonomics-roadmap.md under ADR-0054 (E0) and ADR-0055 (E0-R);
+live status remains in the active register.
+
+- [ ] E0 freeze the typed ergonomics contract and measurement baseline (A64, ADR-0054)
+  - Acceptance covers the frozen typed operation families and error mapping,
+    the proof taxonomy and token envelope requirements, transport-independent
+    limits as one contract fixture, the eight representative workflows, and a
+    reproducible Linux/macOS/Windows baseline harness; no transport, token, or
+    proof implementation lands under E0.
+- [ ] E0-R separate product and reference repository ownership (A65, ADR-0055)
+  - Acceptance covers the crates/ and reference/python relocation through
+    history-preserving structural commits, Rust-only production wiring for the
+    wrapper, manifests, installers, and CI, machine-enforced ownership checks,
+    distinguished CI job roles, Python-free installed smoke, and independently
+    green reference and differential evidence.
+
 Each checked item requires focused tests, relevant full regression, an ADR or ADR amendment, documentation/status updates, and a dedicated commit.

@@ -175,6 +175,8 @@ Statuses are `open`, `in_progress`, `done`, or `accepted`. Priorities are P0 (tr
 | A61 | P2 | done | Rust integration tests hardcode POSIX absolute paths and one Git fixture uses a newline-bearing filename illegal on Windows, creating false product failures. | ADR-0053/W3: host-native absolute fixtures and capability-scoped filename coverage let the complete Windows suite test equivalent behavior. |
 | A62 | P2 | done | Manual Windows installation guidance runs a bare executable even though `install.ps1` deliberately does not update `PATH`. | ADR-0053/W3: the immediate verification command uses the default absolute install path and optional PATH guidance is explicit. |
 | A63 | P1 | done | Stable Windows Rust builds were blocked by nightly-only `std::os::windows::fs::MetadataExt` handle methods. | The preceding dedicated Windows-only commit uses target-scoped `windows-sys` handle queries; locked Windows build and snapshot tests remain the regression gate. |
+| A64 | P1 | accepted | The agent ergonomics roadmap is a prioritized proposal without a frozen typed contract, proof taxonomy, transport-independent limits, or a reproducible measurement baseline, so typed transport could start without targets and ergonomics claims would be unverifiable. | ADR-0054/E0: the contract ADR, frozen operation families, proof taxonomy, limits, representative workflows, and the measurement harness land before any typed transport code; live exit-gate status stays in this register and the execution mirror. |
+| A65 | P0 | accepted | `rust-core/` and `src/uni_edit/` present peer top-level implementations although the installed product is Rust-only, so product work can land in the Python reference tree or restore an accidental Python backend. | ADR-0055/E0-R: product crates and the reference tree become visibly asymmetric, machine-enforced ownership checks pass, native smoke runs with Python absent, and reference and differential evidence stay independently green. |
 
 ## Stage 1 - trustworthy write boundary
 
@@ -398,6 +400,14 @@ With S3.0 and S3.1 complete, the active ordering is:
   fixtures, standalone and archive installation certification, the full local
   release gate, and direct release-CLI workflow evidence are recorded in
   [the Windows hardening roadmap](../windows-hardening-roadmap.md).
+- Agent ergonomics and typed editing (E0-E7) is scheduled under ADR-0054 and
+  ADR-0055 with its dependency order and gates recorded in
+  [the agent ergonomics roadmap](../agent-ergonomics-roadmap.md). E0 (A64)
+  freezes the typed contract and measurement baseline, and E0-R (A65) makes
+  Rust product and Python reference ownership machine-enforced; both are hard
+  prerequisites for E1 typed transport. E1-E7 remain proposal-only until each
+  stage is individually promoted through an accepted ADR, this register, and
+  the execution mirror.
 
 Python remains directly runnable as the differential oracle, but the installed
 product has no Python fallback. Each S4 item closed through a dedicated commit

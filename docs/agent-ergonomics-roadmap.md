@@ -6,12 +6,13 @@ product outcomes, dependency order, safety boundaries, acceptance gates, and
 commit boundaries for a repository-ownership prerequisite and seven
 ergonomics stages.
 
-This is a prioritized proposal, not a second active backlog. The canonical
-status and scheduling authority remains
+E0 and E0-R are promoted as accepted prerequisite stages under ADR-0054
+(E0, A64) and ADR-0055 (E0-R, A65). Their canonical status lives in
 [the active audit register](findings/2026-07-23-deep-audit-and-roadmap.md), and
-execution remains mirrored in [the implementation plan](implementation-plan.md).
-Before implementation begins, the relevant stage must be promoted through an
-ADR, the active register, the execution mirror, and the documentation checker.
+execution is mirrored in [the implementation plan](implementation-plan.md).
+E1-E7 remain a prioritized proposal, not a second active backlog. Before
+implementation begins, the relevant stage must be promoted through an ADR, the
+active register, the execution mirror, and the documentation checker.
 
 ## Product outcome
 
