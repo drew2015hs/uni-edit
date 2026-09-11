@@ -118,6 +118,24 @@ reviewed artifact that E1-E7 ADRs must cite instead of restating semantics.
 - No typed transport, token issuance, or proof implementation lands under E0.
 - `python scripts/docs_checks.py` and the full release gates remain green.
 
+## Outcome
+
+The contract fixture (`corpus/typed_contract.json` with frozen operation
+families, error mapping, proof taxonomy, token requirements, limits, typed
+budgets, and the recorded baseline) and the measurement harness (the
+`ergonomics_baseline` integration test in the Rust product tree) landed on
+2026-09-11. The harness measures all eight representative workflows through
+agent presentations with relative workspace paths, so recorded call counts and
+output bytes are host-independent; it asserts them against the committed
+baseline and asserts warm p95 latency inside the per-call ceiling on every
+run. The recorded Windows debug-build baseline is 2 calls for known-range and
+unknown-anchor replacement, 3 for repeated-anchor selection and stale-patch
+recovery, 4 for three same-file edits, 3 for read-write-write continuation
+(the core already chains write revisions without a mechanical re-read), 2 for
+a deterministic version bump, and 3 for create plus batch apply, at a p50 of
+13-20 ms per call. No typed transport, token issuance, or proof semantics were
+added.
+
 ## Alternatives considered
 
 ### Start E1 without E0

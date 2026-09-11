@@ -209,12 +209,13 @@ Dependency order, gates, and the typed contract are recorded in
 docs/agent-ergonomics-roadmap.md under ADR-0054 (E0) and ADR-0055 (E0-R);
 live status remains in the active register.
 
-- [ ] E0 freeze the typed ergonomics contract and measurement baseline (A64, ADR-0054)
-  - Acceptance covers the frozen typed operation families and error mapping,
-    the proof taxonomy and token envelope requirements, transport-independent
-    limits as one contract fixture, the eight representative workflows, and a
-    reproducible Linux/macOS/Windows baseline harness; no transport, token, or
-    proof implementation lands under E0.
+- [x] E0 freeze the typed ergonomics contract and measurement baseline (A64, ADR-0054)
+  - Complete 2026-09-11: `corpus/typed_contract.json` freezes the operation
+    families, error mapping, proof taxonomy, token envelope requirements,
+    limits, and typed budgets; the `ergonomics_baseline` harness in the Rust
+    product test tree measures all eight representative workflows and asserts
+    the recorded host-independent call counts and output bytes plus warm
+    latency ceilings; no transport, token, or proof implementation landed.
 - [ ] E0-R separate product and reference repository ownership (A65, ADR-0055)
   - Acceptance covers the crates/ and reference/python relocation through
     history-preserving structural commits, Rust-only production wiring for the
