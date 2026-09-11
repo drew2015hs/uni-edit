@@ -20,6 +20,7 @@ pub mod process;
 pub mod profile;
 pub mod publication;
 pub mod read;
+pub mod selection_token;
 pub mod semantic_diff;
 pub mod structured_edit;
 pub mod unified_diff;

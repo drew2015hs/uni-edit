@@ -223,4 +223,24 @@ live status remains in the active register.
     CI-native-product/reference-package job naming; full Rust, Python,
     differential corpus, and documentation gates stayed green.
 
+- [x] E1 typed MCP stdio transport (A66, ADR-0056)
+  - Complete 2026-09-11: the `uni-edit-mcp` stateless JSON-RPC server in
+    `crates/uni-edit-typed` serves the ten-tool E1 surface through the shared
+    CLI presentation layer; conformance tests assert byte-identical results
+    and error taxonomy against the CLI, and native archives ship and smoke
+    the server with the handshake.
+  - Acceptance covers the stateless JSON-RPC handshake and tool dispatch,
+    the ten-tool E1 surface sharing the CLI presentation layer, byte-identical
+    results and error taxonomy, native archive shipping with handshake smoke,
+    unchanged CLI behavior, and transport overhead inside the E0 budgets.
+- [x] E2 revision-bound selection tokens (A67, ADR-0057)
+  - Complete 2026-09-11: the core `uest1` token module mints and strictly
+    validates path/policy/revision/range/digest bindings, typed reads emit
+    tokens for complete selections, typed token replacement publishes through
+    the strict replace pipeline, and the fail-closed drift matrix passes.
+  - Acceptance covers the `uest1` envelope with canonical payload and
+    checksum, additive typed read emission for complete selections, the
+    typed token replacement compiling through the strict replace pipeline,
+    and the stale/tampered/cross-path/replay/drift fail-closed matrix.
+
 Each checked item requires focused tests, relevant full regression, an ADR or ADR amendment, documentation/status updates, and a dedicated commit.

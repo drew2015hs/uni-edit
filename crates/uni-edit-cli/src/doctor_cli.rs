@@ -1,5 +1,6 @@
 // Command-line parsing and presentation for native doctor.
 
+use crate::CommandOutput;
 use serde_json::{Map, Value, json};
 use std::path::PathBuf;
 use uni_edit_rs::{UeResult, UniEditError, doctor, process::RealProcessRunner};
@@ -13,7 +14,7 @@ struct DoctorArgs {
     json: bool,
 }
 
-pub fn run_doctor(rest: &[String]) -> UeResult<u8> {
+pub fn doctor_output(rest: &[String]) -> UeResult<CommandOutput> {
     let args = parse_args(rest)?;
     let host = doctor::HostEvidence::capture();
     let mut payload = doctor::doctor(
@@ -31,14 +32,20 @@ pub fn run_doctor(rest: &[String]) -> UeResult<u8> {
         );
     }
 
-    if args.agent {
-        crate::emit_payload(&Value::Object(agent_doctor_result(&payload)), true, false);
+    let exit = if ok { 0 } else { 1 };
+    Ok(if args.agent {
+        CommandOutput::agent(Value::Object(agent_doctor_result(&payload)), exit)
     } else if args.json {
-        crate::emit_payload(&Value::Object(payload), false, true);
+        CommandOutput::json(Value::Object(payload), exit)
     } else {
-        println!("{}", render_doctor_result(&payload));
-    }
-    Ok(if ok { 0 } else { 1 })
+        CommandOutput::plain(render_doctor_result(&payload), exit)
+    })
+}
+
+pub fn run_doctor(rest: &[String]) -> UeResult<u8> {
+    let output = doctor_output(rest)?;
+    output.emit();
+    Ok(output.exit)
 }
 
 fn parse_args(rest: &[String]) -> UeResult<DoctorArgs> {

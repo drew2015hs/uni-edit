@@ -44,7 +44,13 @@ fn invalid_arguments(message: impl Into<String>) -> UniEditError {
     UniEditError::new("invalid_arguments", message)
 }
 
-pub fn run_read(args: ReadArgs) -> UeResult<u8> {
+pub struct ReadOutput {
+    pub outcome: ReadOutcome,
+    pub agent: bool,
+    pub json_mode: bool,
+}
+
+pub fn read_output(args: ReadArgs) -> UeResult<ReadOutput> {
     if let Some(token) = &args.continuation {
         if args.file.is_some()
             || args.config.is_some()
@@ -63,8 +69,11 @@ pub fn run_read(args: ReadArgs) -> UeResult<u8> {
             return Err(invalid_arguments("--continue requires --agent or --json"));
         }
         let outcome = continue_read(token, args.agent)?;
-        emit_read(&outcome, args.agent, args.json);
-        return Ok(0);
+        return Ok(ReadOutput {
+            outcome,
+            agent: args.agent,
+            json_mode: args.json,
+        });
     }
 
     let file = args
@@ -134,7 +143,16 @@ pub fn run_read(args: ReadArgs) -> UeResult<u8> {
             args.agent,
         )?
     };
-    emit_read(&outcome, args.agent, args.json);
+    Ok(ReadOutput {
+        outcome,
+        agent: args.agent,
+        json_mode: args.json,
+    })
+}
+
+pub fn run_read(args: ReadArgs) -> UeResult<u8> {
+    let output = read_output(args)?;
+    emit_read(&output.outcome, output.agent, output.json_mode);
     Ok(0)
 }
 
@@ -263,7 +281,7 @@ fn validate_read_limits(max_bytes: Option<i64>, max_tokens: Option<i64>) -> UeRe
 // CRLF/LF/CR logical line spans as byte offsets (newline bytes never occur
 // inside multi-byte UTF-8 sequences, so byte scanning matches Python's
 // char-based iter_text_line_spans structurally).
-fn text_line_spans(text: &str) -> Vec<(usize, usize)> {
+pub fn text_line_spans(text: &str) -> Vec<(usize, usize)> {
     let bytes = text.as_bytes();
     let mut spans = Vec::new();
     let mut start = 0usize;
@@ -1372,7 +1390,7 @@ fn build_literal_context_result(
 // Continuation tokens (uec2) and the read policy fingerprint.
 // ---------------------------------------------------------------------------
 
-fn read_policy_fingerprint(
+pub(crate) fn read_policy_fingerprint(
     path: &Path,
     loaded_config: &Config,
     rule: &Rule,
@@ -1462,7 +1480,7 @@ fn encode_read_continuation(
     Ok(token)
 }
 
-fn base64url_decode(value: &str) -> UeResult<Vec<u8>> {
+pub(crate) fn base64url_decode(value: &str) -> UeResult<Vec<u8>> {
     if value.is_empty() || value.contains('=') {
         return Err(invalid_continuation());
     }
@@ -1476,7 +1494,7 @@ fn base64url_decode(value: &str) -> UeResult<Vec<u8>> {
 }
 
 #[cfg(windows)]
-fn valid_token_path_text(value: &str) -> bool {
+pub(crate) fn valid_token_path_text(value: &str) -> bool {
     if value.is_empty() || value.contains('\0') {
         return false;
     }
@@ -1515,7 +1533,7 @@ fn valid_token_path_text(value: &str) -> bool {
         .any(|component| component == "." || component == "..")
 }
 
-fn valid_digest(value: &str) -> bool {
+pub(crate) fn valid_digest(value: &str) -> bool {
     value.len() == 64
         && value
             .chars()
@@ -1758,7 +1776,10 @@ pub fn agent_encoding_evidence(profile: &FileProfile) -> Option<Value> {
     }))
 }
 
-fn agent_read_result(payload: &Map<String, Value>, profile: &FileProfile) -> Map<String, Value> {
+pub fn agent_read_result(
+    payload: &Map<String, Value>,
+    profile: &FileProfile,
+) -> Map<String, Value> {
     let mut result = Map::new();
     result.insert("revision".to_string(), json!(profile.sha256));
     result.insert(

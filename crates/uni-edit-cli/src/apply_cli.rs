@@ -1,5 +1,6 @@
 // CLI parsing and presentation for native preview and structured apply.
 
+use crate::CommandOutput;
 use serde_json::{Map, Value, json};
 use std::io::Read;
 use std::path::PathBuf;
@@ -7,14 +8,14 @@ use uni_edit_rs::apply_spec::{self, PreparedApply};
 use uni_edit_rs::{UeResult, UniEditError, batch_publication, publication, semantic_diff};
 
 #[derive(Debug)]
-struct ApplyArgs {
-    spec: Option<String>,
-    config: Option<String>,
-    require_hash: bool,
-    dry_run: bool,
-    max_diff_lines: i64,
-    agent: bool,
-    json: bool,
+pub struct ApplyArgs {
+    pub spec: Option<String>,
+    pub config: Option<String>,
+    pub require_hash: bool,
+    pub dry_run: bool,
+    pub max_diff_lines: i64,
+    pub agent: bool,
+    pub json: bool,
 }
 
 impl Default for ApplyArgs {
@@ -31,7 +32,7 @@ impl Default for ApplyArgs {
     }
 }
 
-pub fn run_apply(rest: &[String], preview_command: bool) -> UeResult<u8> {
+pub fn apply_output(rest: &[String], preview_command: bool) -> UeResult<CommandOutput> {
     let args = parse_args(rest, !preview_command)?;
     if args.max_diff_lines < 1 {
         return Err(UniEditError::new(
@@ -56,6 +57,20 @@ pub fn run_apply(rest: &[String], preview_command: bool) -> UeResult<u8> {
             args.require_hash,
         )?
     };
+    apply_output_prepared(args, preview_command, prepared)
+}
+
+pub fn apply_output_prepared(
+    args: ApplyArgs,
+    preview_command: bool,
+    prepared: PreparedApply,
+) -> UeResult<CommandOutput> {
+    if args.max_diff_lines < 1 {
+        return Err(UniEditError::new(
+            "invalid_arguments",
+            "--max-diff-lines must be positive",
+        ));
+    }
     let preview = preview_command || args.dry_run;
     let payload = match prepared {
         PreparedApply::Single(candidate) if preview => {
@@ -66,7 +81,12 @@ pub fn run_apply(rest: &[String], preview_command: bool) -> UeResult<u8> {
         PreparedApply::Batch(batch) => batch_publication::publish_batch(&batch)?,
     };
     let batch = payload.get("batch").and_then(Value::as_bool) == Some(true);
-    if args.agent {
+    let exit = if preview {
+        0
+    } else {
+        write_result_exit_code(&payload)
+    };
+    Ok(if args.agent {
         let projected = if batch {
             agent_batch_result(&payload, preview)
         } else if preview {
@@ -74,21 +94,22 @@ pub fn run_apply(rest: &[String], preview_command: bool) -> UeResult<u8> {
         } else {
             agent_write_result(&payload)
         };
-        crate::emit_payload(&Value::Object(projected), true, false);
+        CommandOutput::agent(Value::Object(projected), exit)
     } else if args.json {
-        crate::emit_payload(&Value::Object(payload.clone()), false, true);
+        CommandOutput::json(Value::Object(payload.clone()), exit)
     } else if batch {
-        println!("{}", render_batch_result(&payload));
+        CommandOutput::plain(render_batch_result(&payload), exit)
     } else if preview {
-        println!("{}", render_preview(&payload));
+        CommandOutput::plain(render_preview(&payload), exit)
     } else {
-        println!("{}", render_write_result(&payload));
-    }
-    Ok(if preview {
-        0
-    } else {
-        write_result_exit_code(&payload)
+        CommandOutput::plain(render_write_result(&payload), exit)
     })
+}
+
+pub fn run_apply(rest: &[String], preview_command: bool) -> UeResult<u8> {
+    let output = apply_output(rest, preview_command)?;
+    output.emit();
+    Ok(output.exit)
 }
 
 fn parse_args(rest: &[String], allow_dry_run: bool) -> UeResult<ApplyArgs> {

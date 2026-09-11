@@ -357,6 +357,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "uni-edit-typed"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "serde_json",
+ "uni-edit-cli",
+ "uni-edit-core",
+]
+
+[[package]]
 name = "unicode-ident"
 version = "1.0.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -1,5 +1,6 @@
 // CLI parsing, projections, and plain rendering for diagnostic commands.
 
+use crate::CommandOutput;
 use serde_json::{Map, Value};
 use std::path::PathBuf;
 use uni_edit_rs::{
@@ -16,7 +17,7 @@ struct DiagnosticArgs {
     json: bool,
 }
 
-pub fn run_explain(rest: &[String]) -> UeResult<u8> {
+pub fn explain_output(rest: &[String]) -> UeResult<CommandOutput> {
     let args = parse_args(rest, false)?;
     let file = args.file.ok_or_else(|| {
         UniEditError::new(
@@ -28,17 +29,22 @@ pub fn run_explain(rest: &[String]) -> UeResult<u8> {
         &PathBuf::from(file),
         args.config.as_deref().map(PathBuf::from).as_ref(),
     )?;
-    if args.agent {
-        crate::emit_payload(&Value::Object(agent_explain_result(&payload)), true, false);
+    Ok(if args.agent {
+        CommandOutput::agent(Value::Object(agent_explain_result(&payload)), 0)
     } else if args.json {
-        crate::emit_payload(&Value::Object(payload), false, true);
+        CommandOutput::json(Value::Object(payload), 0)
     } else {
-        println!("{}", render_explain_result(&payload));
-    }
-    Ok(0)
+        CommandOutput::plain(render_explain_result(&payload), 0)
+    })
 }
 
-pub fn run_verify(rest: &[String]) -> UeResult<u8> {
+pub fn run_explain(rest: &[String]) -> UeResult<u8> {
+    let output = explain_output(rest)?;
+    output.emit();
+    Ok(output.exit)
+}
+
+pub fn verify_output(rest: &[String]) -> UeResult<CommandOutput> {
     let args = parse_args(rest, true)?;
     if !args.changed && args.all_files {
         return Err(UniEditError::new(
@@ -73,14 +79,20 @@ pub fn run_verify(rest: &[String]) -> UeResult<u8> {
         verify::verify_file(&PathBuf::from(file), config_path.as_ref())?
     };
     let ok = payload.get("ok").and_then(Value::as_bool).unwrap_or(false);
-    if args.agent {
-        crate::emit_payload(&Value::Object(agent_verify_result(&payload)), true, false);
+    let exit = if ok { 0 } else { 1 };
+    Ok(if args.agent {
+        CommandOutput::agent(Value::Object(agent_verify_result(&payload)), exit)
     } else if args.json {
-        crate::emit_payload(&Value::Object(payload), false, true);
+        CommandOutput::json(Value::Object(payload), exit)
     } else {
-        println!("{}", render_verify_result(&payload));
-    }
-    Ok(if ok { 0 } else { 1 })
+        CommandOutput::plain(render_verify_result(&payload), exit)
+    })
+}
+
+pub fn run_verify(rest: &[String]) -> UeResult<u8> {
+    let output = verify_output(rest)?;
+    output.emit();
+    Ok(output.exit)
 }
 
 fn parse_args(rest: &[String], allow_verify_flags: bool) -> UeResult<DiagnosticArgs> {

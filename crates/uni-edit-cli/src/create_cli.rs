@@ -1,6 +1,7 @@
 // Native create command: complete in-memory policy validation followed by the
 // exclusive ownership-proving publisher from ADR-0046.
 
+use crate::CommandOutput;
 use serde_json::{Map, Value, json};
 use std::fs;
 use std::io::Read;
@@ -21,7 +22,7 @@ struct CreateArgs {
     json: bool,
 }
 
-pub fn run_create(rest: &[String]) -> UeResult<u8> {
+pub fn create_output(rest: &[String]) -> UeResult<CommandOutput> {
     let args = parse_args(rest)?;
     let file = args.file.as_deref().ok_or_else(|| {
         UniEditError::new(
@@ -87,14 +88,19 @@ pub fn run_create(rest: &[String]) -> UeResult<u8> {
         ))
     })?;
 
-    if args.agent {
-        crate::emit_payload(&Value::Object(agent_create_result(&payload)), true, false);
+    Ok(if args.agent {
+        CommandOutput::agent(Value::Object(agent_create_result(&payload)), 0)
     } else if args.json {
-        crate::emit_payload(&Value::Object(payload.clone()), false, true);
+        CommandOutput::json(Value::Object(payload.clone()), 0)
     } else {
-        println!("{}", render_create_result(&payload));
-    }
-    Ok(0)
+        CommandOutput::plain(render_create_result(&payload), 0)
+    })
+}
+
+pub fn run_create(rest: &[String]) -> UeResult<u8> {
+    let output = create_output(rest)?;
+    output.emit();
+    Ok(output.exit)
 }
 
 fn parse_args(rest: &[String]) -> UeResult<CreateArgs> {

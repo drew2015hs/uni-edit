@@ -112,7 +112,12 @@ def repository_version(root: Path = ROOT) -> str:
         raise NativePackageError(str(error)) from error
 
 
-def validate_binary(binary: Path, version: str, target: str) -> None:
+def validate_binary(
+    binary: Path,
+    version: str,
+    target: str,
+    product: str = "uni-edit",
+) -> None:
     contract = target_contract(target)
     if not binary.is_file():
         raise NativePackageError(f"native binary does not exist: {binary}")
@@ -138,6 +143,13 @@ def validate_binary(binary: Path, version: str, target: str) -> None:
         )
 
 
+def typed_server(binary: Path, executable_suffix: str) -> Path:
+    mcp = binary.with_name(f"uni-edit-mcp{executable_suffix}")
+    if not mcp.is_file():
+        raise NativePackageError(f"typed server binary does not exist: {mcp}")
+    return mcp
+
+
 def runtime_entries(
     binary: Path,
     *,
@@ -158,6 +170,10 @@ def runtime_entries(
         ),
         f"bin/uni-edit{contract.executable_suffix}": ArchiveEntry(
             binary.read_bytes(),
+            0o755,
+        ),
+        f"bin/uni-edit-mcp{contract.executable_suffix}": ArchiveEntry(
+            typed_server(binary, contract.executable_suffix).read_bytes(),
             0o755,
         ),
     }
@@ -313,6 +329,7 @@ def expected_paths(version: str, target: str) -> tuple[set[str], dict[str, int]]
         "install.sh": 0o755,
         "install.ps1": 0o644,
         f"bin/uni-edit{contract.executable_suffix}": 0o755,
+        f"bin/uni-edit-mcp{contract.executable_suffix}": 0o755,
     }
     for relative in RUNTIME_FILES:
         relative_modes[f"share/uni-edit/{relative}"] = (
@@ -414,6 +431,12 @@ def build_archive(
 ) -> tuple[Path, Path]:
     version = repository_version(root)
     validate_binary(binary, version, target)
+    validate_binary(
+        typed_server(binary, target_contract(target).executable_suffix),
+        version,
+        target,
+        product="uni-edit-mcp",
+    )
     timestamp = epoch_value(epoch)
     entries = runtime_entries(
         binary,

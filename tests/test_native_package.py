@@ -36,6 +36,8 @@ class NativePackageTests(unittest.TestCase):
             fake_unix.write_bytes(b"native-binary-fixture\n")
             fake_windows.write_bytes(b"native-binary-fixture\n")
             fake_unix.chmod(0o755)
+            (root / "uni-edit-mcp").write_bytes(b"typed-server-fixture\n")
+            (root / "uni-edit-mcp.exe").write_bytes(b"typed-server-fixture\n")
 
             for target, contract in package_native.SUPPORTED_TARGETS.items():
                 with self.subTest(target=target):

@@ -104,6 +104,12 @@ def install_binary(source: Path, bin_dir: Path) -> Path:
     shutil.copy2(source, installed)
     if os.name != "nt":
         installed.chmod(installed.stat().st_mode | 0o111)
+    typed_source = source.with_name(f"uni-edit-mcp{suffix}")
+    if typed_source.is_file():
+        typed_installed = bin_dir / f"uni-edit-mcp{suffix}"
+        shutil.copy2(typed_source, typed_installed)
+        if os.name != "nt":
+            typed_installed.chmod(typed_installed.stat().st_mode | 0o111)
     return installed
 
 
@@ -187,6 +193,36 @@ def certify_functional(
         "functional_read": True,
         "functional_write": True,
     }
+
+
+def certify_typed(bin_dir: Path, environment: dict[str, str]) -> dict[str, object]:
+    suffix = ".exe" if os.name == "nt" else ""
+    mcp = bin_dir / f"uni-edit-mcp{suffix}"
+    if not mcp.is_file():
+        return {"typed_handshake": False}
+    request = (
+        json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+        + chr(10)
+    ).encode()
+    completed = subprocess.run(
+        [str(mcp)],
+        input=request,
+        capture_output=True,
+        timeout=10,
+        env=environment,
+    )
+    if completed.returncode != 0:
+        raise CertificationError(
+            f"typed handshake failed: returncode={completed.returncode} "
+            f"stderr={completed.stderr!r}"
+        )
+    try:
+        response = json.loads(completed.stdout.decode("utf-8").splitlines()[0])
+    except (ValueError, IndexError) as error:
+        raise CertificationError(f"typed handshake produced no JSON: {error}") from error
+    if response.get("result", {}).get("serverInfo", {}).get("name") != "uni-edit":
+        raise CertificationError("typed handshake returned unexpected server info")
+    return {"typed_handshake": True}
 
 
 def certify_performance(
@@ -310,6 +346,7 @@ def main() -> int:
                     version=version,
                 )
             )
+            evidence.update(certify_typed(bin_dir, environment))
             if args.performance:
                 evidence.update(
                     certify_performance(

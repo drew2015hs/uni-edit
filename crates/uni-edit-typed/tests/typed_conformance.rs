@@ -1,0 +1,449 @@
+//! Typed transport conformance (ADR-0056) and selection token gates (ADR-0057).
+
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use uni_edit_typed::handle_line;
+
+static TEMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+struct Workspace {
+    path: PathBuf,
+}
+
+impl Workspace {
+    fn new(label: &str) -> Self {
+        let serial = TEMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let path = std::env::temp_dir().join(format!("uni-edit-typed-{label}-{serial}"));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(
+            path.join(".uni-edit.toml"),
+            "[defaults]\nencoding = \"utf-8\"\nnewline = \"preserve\"\nmanaged = true\n",
+        )
+        .unwrap();
+        Self { path }
+    }
+
+    fn call(&self, name: &str, arguments: Value) -> (Value, bool) {
+        let request = json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": {"name": name, "arguments": arguments}
+        });
+        self.raw_call(&request)
+    }
+
+    fn raw_call(&self, request: &Value) -> (Value, bool) {
+        let line = handle_line(&request.to_string()).expect("request must answer");
+        let response: Value = serde_json::from_str(&line).unwrap();
+        let result = response.get("result").expect("tools/call result");
+        let payload = result
+            .get("structuredContent")
+            .cloned()
+            .expect("structured content");
+        (
+            payload,
+            result.get("isError").and_then(Value::as_bool) == Some(true),
+        )
+    }
+}
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+fn wp(workspace: &Workspace, name: &str) -> String {
+    workspace.path.join(name).to_str().unwrap().to_string()
+}
+
+fn cli_binary() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .map(|dir| dir.join("target").join("debug").join("uni-edit-rs.exe"))
+        .find(|candidate| candidate.is_file())
+        .or_else(|| {
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .ancestors()
+                .map(|dir| dir.join("target").join("debug").join("uni-edit-rs"))
+                .find(|candidate| candidate.is_file())
+        })
+        .expect("uni-edit-rs binary built in the workspace target directory")
+}
+
+fn cli_agent(workspace: &Workspace, args: &[&str]) -> Value {
+    let output = Command::new(cli_binary())
+        .current_dir(&workspace.path)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "cli {:?} failed: {}",
+        args,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    match serde_json::from_slice(&output.stdout) {
+        Ok(value) => value,
+        Err(error) => panic!(
+            "cli {:?} stdout not json: {error}; stdout={:?} stderr={}",
+            args,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        ),
+    }
+}
+
+#[test]
+fn handshake_tools_list_and_error_framing_follow_jsonrpc() {
+    let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}});
+    let response: Value = serde_json::from_str(&handle_line(&init.to_string()).unwrap()).unwrap();
+    assert_eq!(response["result"]["protocolVersion"], "2025-06-18");
+    assert_eq!(response["result"]["serverInfo"]["name"], "uni-edit");
+
+    let notification = json!({"jsonrpc":"2.0","method":"notifications/initialized"});
+    assert!(handle_line(&notification.to_string()).is_none());
+
+    let listing = json!({"jsonrpc":"2.0","id":2,"method":"tools/list"});
+    let response: Value =
+        serde_json::from_str(&handle_line(&listing.to_string()).unwrap()).unwrap();
+    let names: Vec<&str> = response["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names.len(), 10);
+    assert!(names.contains(&"uni_edit_read"));
+    assert!(names.contains(&"uni_edit_replace"));
+
+    let unknown = json!({"jsonrpc":"2.0","id":3,"method":"resources/list"});
+    let response: Value =
+        serde_json::from_str(&handle_line(&unknown.to_string()).unwrap()).unwrap();
+    assert_eq!(response["error"]["code"], -32601);
+
+    assert!(handle_line("not json {").is_some(), "parse error answered");
+}
+
+#[test]
+fn read_create_replace_patch_apply_match_cli_presentations() {
+    let workspace = Workspace::new("parity");
+    std::fs::write(
+        workspace.path.join("a.txt"),
+        "alpha line
+beta line
+gamma line
+",
+    )
+    .unwrap();
+
+    let (payload, is_error) = workspace.call(
+        "uni_edit_read",
+        json!({"file": wp(&workspace, "a.txt"), "lines": "2-3"}),
+    );
+    assert!(!is_error, "{payload}");
+    let mut typed_read = payload.clone();
+    typed_read
+        .as_object_mut()
+        .unwrap()
+        .remove("selection_token");
+    assert_eq!(
+        typed_read,
+        cli_agent(&workspace, &["read", "a.txt", "--lines", "2-3", "--agent"])
+    );
+
+    let (payload, is_error) = workspace.call(
+        "uni_edit_create",
+        json!({"file": wp(&workspace, "typed-new.txt"), "content": "created via typed\n"}),
+    );
+    assert!(!is_error, "{payload}");
+    assert_eq!(
+        payload,
+        cli_agent(
+            &workspace,
+            &[
+                "create",
+                "cli-new.txt",
+                "--content",
+                "created via typed\n",
+                "--agent"
+            ]
+        )
+    );
+
+    std::fs::write(
+        workspace.path.join("typed-r.txt"),
+        "alpha line\nbeta line\n",
+    )
+    .unwrap();
+    std::fs::write(workspace.path.join("cli-r.txt"), "alpha line\nbeta line\n").unwrap();
+    let revision = cli_agent(
+        &workspace,
+        &["read", "cli-r.txt", "--lines", "1-2", "--agent"],
+    )["revision"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (payload, is_error) = workspace.call(
+        "uni_edit_replace",
+        json!({"file": wp(&workspace, "typed-r.txt"), "old": "beta line", "new": "BETA line", "expect_hash": revision}),
+    );
+    assert!(!is_error, "{payload}");
+    let cli_revision = cli_agent(
+        &workspace,
+        &["read", "cli-r.txt", "--lines", "1-2", "--agent"],
+    )["revision"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        payload,
+        cli_agent(
+            &workspace,
+            &[
+                "replace",
+                "cli-r.txt",
+                "--old",
+                "beta line",
+                "--new",
+                "BETA line",
+                "--expect-hash",
+                &cli_revision,
+                "--agent"
+            ]
+        )
+    );
+
+    std::fs::write(workspace.path.join("typed-p.txt"), "one\ntwo\nthree\n").unwrap();
+    std::fs::write(workspace.path.join("cli-p.txt"), "one\ntwo\nthree\n").unwrap();
+    let diff = "--- a/typed-p.txt\n+++ b/typed-p.txt\n@@ -1,3 +1,3 @@\n one\n-two\n+TWO\n three\n";
+    let revision = cli_agent(&workspace, &["read", "typed-p.txt", "--agent"])["revision"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (payload, is_error) = workspace.call(
+        "uni_edit_patch",
+        json!({"file": wp(&workspace, "typed-p.txt"), "diff": diff, "expect_hash": revision}),
+    );
+    assert!(!is_error, "{payload}");
+    let cli_revision = cli_agent(&workspace, &["read", "cli-p.txt", "--agent"])["revision"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let cli_diff = "--- a/cli-p.txt\n+++ b/cli-p.txt\n@@ -1,3 +1,3 @@\n one\n-two\n+TWO\n three\n";
+
+    std::fs::write(workspace.path.join("cli-diff.patch"), cli_diff).unwrap();
+    assert_eq!(
+        payload,
+        cli_agent(
+            &workspace,
+            &[
+                "patch",
+                "cli-p.txt",
+                "cli-diff.patch",
+                "--expect-hash",
+                &cli_revision,
+                "--agent"
+            ]
+        )
+    );
+    assert_eq!(
+        std::fs::read(workspace.path.join("typed-p.txt")).unwrap(),
+        std::fs::read(workspace.path.join("cli-p.txt")).unwrap()
+    );
+    let _ = cli_diff;
+
+    std::fs::write(workspace.path.join("typed-a.txt"), "k1\nk2\n").unwrap();
+    std::fs::write(workspace.path.join("cli-a.txt"), "k1\nk2\n").unwrap();
+    let spec_for = |file: &str, revision: &str| {
+        json!({"file": file, "expect_hash": revision,
+               "edits": [{"type": "replace", "old": "k1\n", "new": "K1\n"}]})
+        .to_string()
+    };
+    let revision = cli_agent(&workspace, &["read", "typed-a.txt", "--agent"])["revision"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (payload, is_error) = workspace.call(
+        "uni_edit_apply",
+        json!({"spec": spec_for(&wp(&workspace, "typed-a.txt"), &revision)}),
+    );
+    assert!(!is_error, "{payload}");
+    let cli_revision = cli_agent(&workspace, &["read", "cli-a.txt", "--agent"])["revision"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    std::fs::write(
+        workspace.path.join("cli-spec.json"),
+        spec_for("cli-a.txt", &cli_revision),
+    )
+    .unwrap();
+    assert_eq!(
+        payload,
+        cli_agent(&workspace, &["apply", "cli-spec.json", "--agent"])
+    );
+
+    std::fs::write(
+        workspace.path.join("typed-v.txt"),
+        "k1
+k2
+",
+    )
+    .unwrap();
+    std::fs::write(
+        workspace.path.join("cli-v.txt"),
+        "k1
+k2
+",
+    )
+    .unwrap();
+    let preview_revision = cli_agent(&workspace, &["read", "typed-v.txt", "--agent"])["revision"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (mut payload, is_error) = workspace.call(
+        "uni_edit_preview",
+        json!({"spec": spec_for(&wp(&workspace, "typed-v.txt"), &preview_revision), "dry_run": true}),
+    );
+    assert!(!is_error, "{payload}");
+    let cli_revision = cli_agent(&workspace, &["read", "cli-v.txt", "--agent"])["revision"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    std::fs::write(
+        workspace.path.join("cli-preview.json"),
+        spec_for("cli-v.txt", &cli_revision),
+    )
+    .unwrap();
+    let mut cli_preview = cli_agent(&workspace, &["preview", "cli-preview.json", "--agent"]);
+    // Diff headers embed each file's own path; scrub the differing labels.
+    for (value, label) in [(&mut payload, "typed-v"), (&mut cli_preview, "cli-v")] {
+        let diff = value["diff"].as_str().unwrap().replace(label, "parity-v");
+        value["diff"] = json!(diff);
+    }
+    assert_eq!(payload, cli_preview);
+
+    let (payload, is_error) =
+        workspace.call("uni_edit_explain", json!({"file": wp(&workspace, "a.txt")}));
+    assert!(!is_error, "{payload}");
+    assert_eq!(
+        payload,
+        cli_agent(&workspace, &["explain", "a.txt", "--agent"])
+    );
+}
+
+fn read_token(workspace: &Workspace, file: &str, lines: &str) -> (String, String) {
+    let (payload, is_error) = workspace.call(
+        "uni_edit_read",
+        json!({"file": wp(workspace, file), "lines": lines}),
+    );
+    assert!(!is_error, "{payload}");
+    let token = payload["selection_token"]
+        .as_str()
+        .expect("token emitted")
+        .to_string();
+    let revision = payload["revision"].as_str().expect("revision").to_string();
+    (token, revision)
+}
+
+#[test]
+fn selection_token_replaces_exactly_without_copying_text() {
+    let workspace = Workspace::new("token-ok");
+    std::fs::write(
+        workspace.path.join("a.txt"),
+        "keep A\nchange ME please\nkeep B\n",
+    )
+    .unwrap();
+    let (token, _revision) = read_token(&workspace, "a.txt", "2-2");
+    let (payload, is_error) = workspace.call(
+        "uni_edit_replace",
+        json!({"file": wp(&workspace, "a.txt"), "selection_token": token, "text": "changed line\n"}),
+    );
+    assert!(!is_error, "{payload}");
+    assert_eq!(payload["ok"], json!(true));
+    assert_eq!(
+        std::fs::read(workspace.path.join("a.txt")).unwrap(),
+        b"keep A\nchanged line\nkeep B\n"
+    );
+}
+
+#[test]
+fn selection_tokens_fail_closed_on_every_drift() {
+    let workspace = Workspace::new("token-faults");
+    std::fs::write(workspace.path.join("a.txt"), "dup\ndup\ntail\n").unwrap();
+    let (token, _revision) = read_token(&workspace, "a.txt", "2-2");
+
+    // Tampered payload: flip one payload character, keep the framing.
+    let parts: Vec<&str> = token.split('.').collect();
+    let mut payload = base64url_decode(parts[1]);
+    payload[0] ^= 0x01;
+    let tampered = format!("{}.{}.{}", parts[0], base64url_encode(&payload), parts[2]);
+    let (payload_value, is_error) = workspace.call(
+        "uni_edit_replace",
+        json!({"file": wp(&workspace, "a.txt"), "selection_token": tampered, "text": "x\n"}),
+    );
+    assert!(is_error);
+    assert_eq!(payload_value["error"], json!("invalid_selection_token"));
+
+    // Malformed: truncated token.
+    let (payload_value, is_error) = workspace.call(
+        "uni_edit_replace",
+        json!({"file": wp(&workspace, "a.txt"), "selection_token": &token[..token.len() / 2], "text": "x\n"}),
+    );
+    assert!(is_error);
+    assert_eq!(payload_value["error"], json!("invalid_selection_token"));
+
+    // Cross-path: same bytes at another path cannot satisfy the bound path.
+    std::fs::copy(workspace.path.join("a.txt"), workspace.path.join("b.txt")).unwrap();
+    let (payload_value, is_error) = workspace.call(
+        "uni_edit_replace",
+        json!({"file": wp(&workspace, "b.txt"), "selection_token": token, "text": "x\n"}),
+    );
+    assert!(is_error);
+    assert_eq!(payload_value["error"], json!("selection_token_stale"));
+
+    // Replay after a verified write: the revision moved on.
+    let (fresh_token, _revision) = read_token(&workspace, "a.txt", "2-2");
+    let (payload_value, is_error) = workspace.call(
+        "uni_edit_replace",
+        json!({"file": wp(&workspace, "a.txt"), "selection_token": fresh_token, "text": "replaced\n"}),
+    );
+    assert!(!is_error, "{payload_value}");
+    let (payload_value, is_error) = workspace.call(
+        "uni_edit_replace",
+        json!({"file": wp(&workspace, "a.txt"), "selection_token": fresh_token, "text": "replayed\n"}),
+    );
+    assert!(is_error);
+    assert_eq!(payload_value["error"], json!("selection_token_stale"));
+
+    // Policy drift: changing the effective rule invalidates the token.
+    let workspace2 = Workspace::new("token-policy");
+    std::fs::write(workspace2.path.join("a.txt"), "first\nsecond\n").unwrap();
+    let (token, _revision) = read_token(&workspace2, "a.txt", "1-1");
+    std::fs::write(
+        workspace2.path.join(".uni-edit.toml"),
+        "[defaults]\nencoding = \"utf-8\"\nnewline = \"crlf\"\nmanaged = true\n",
+    )
+    .unwrap();
+    let (payload_value, is_error) = workspace2.call(
+        "uni_edit_replace",
+        json!({"file": wp(&workspace, "a.txt"), "selection_token": token, "text": "changed\n"}),
+    );
+    assert!(is_error);
+    assert_eq!(payload_value["error"], json!("selection_token_stale"));
+}
+
+fn base64url_encode(data: &[u8]) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(data)
+}
+
+fn base64url_decode(text: &str) -> Vec<u8> {
+    use base64::Engine;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(text)
+        .unwrap()
+}

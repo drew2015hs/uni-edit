@@ -3,6 +3,9 @@ name = "uni-edit-cli"
 version = "0.1.0"
 edition = "2024"
 
+[lib]
+name = "uni_edit_cli"
+
 [dependencies]
 uni-edit-core = { path = "../uni-edit-core" }
 base64 = "0.23.0"

@@ -22,6 +22,8 @@ class NativeManifestTests(unittest.TestCase):
         binary.write_bytes(b"native-binary-fixture\n")
         windows_binary.write_bytes(b"native-binary-fixture\n")
         binary.chmod(0o755)
+        (dist.parent / "uni-edit-mcp").write_bytes(b"typed-server-fixture\n")
+        (dist.parent / "uni-edit-mcp.exe").write_bytes(b"typed-server-fixture\n")
 
         with mock.patch.object(package_native, "validate_binary"):
             for target, contract in package_native.SUPPORTED_TARGETS.items():

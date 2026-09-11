@@ -1,5 +1,6 @@
 // CLI parsing and presentation for native safe literal replacement.
 
+use crate::CommandOutput;
 use serde_json::{Map, Value, json};
 use std::fs;
 use std::path::PathBuf;
@@ -20,7 +21,7 @@ struct ReplaceArgs {
     json: bool,
 }
 
-pub fn run_replace(rest: &[String]) -> UeResult<u8> {
+pub fn replace_output(rest: &[String]) -> UeResult<CommandOutput> {
     let args = parse_args(rest)?;
     let file = args.file.as_deref().ok_or_else(|| {
         UniEditError::new(
@@ -61,15 +62,20 @@ pub fn run_replace(rest: &[String]) -> UeResult<u8> {
     )?;
     let payload = publication::publish_prepared(&prepared)?;
 
-    if args.agent {
-        let compact = agent_write_result(&payload);
-        crate::emit_payload(&Value::Object(compact), true, false);
+    let exit = write_result_exit_code(&payload);
+    Ok(if args.agent {
+        CommandOutput::agent(Value::Object(agent_write_result(&payload)), exit)
     } else if args.json {
-        crate::emit_payload(&Value::Object(payload.clone()), false, true);
+        CommandOutput::json(Value::Object(payload.clone()), exit)
     } else {
-        println!("{}", render_write_result(&payload));
-    }
-    Ok(write_result_exit_code(&payload))
+        CommandOutput::plain(render_write_result(&payload), exit)
+    })
+}
+
+pub fn run_replace(rest: &[String]) -> UeResult<u8> {
+    let output = replace_output(rest)?;
+    output.emit();
+    Ok(output.exit)
 }
 
 fn parse_args(rest: &[String]) -> UeResult<ReplaceArgs> {
@@ -172,7 +178,7 @@ fn load_text_arg(direct: Option<&str>, file: Option<&str>) -> UeResult<String> {
         .ok_or_else(|| UniEditError::new("invalid_arguments", "missing required text argument"))
 }
 
-fn agent_write_result(payload: &Map<String, Value>) -> Map<String, Value> {
+pub fn agent_write_result(payload: &Map<String, Value>) -> Map<String, Value> {
     let verified = payload.get("verified").and_then(Value::as_object);
     let ok = verified
         .and_then(|value| value.get("ok"))
@@ -236,7 +242,7 @@ fn python_bool(value: bool) -> &'static str {
     if value { "True" } else { "False" }
 }
 
-fn write_result_exit_code(payload: &Map<String, Value>) -> u8 {
+pub fn write_result_exit_code(payload: &Map<String, Value>) -> u8 {
     if payload
         .get("verified")
         .and_then(Value::as_object)

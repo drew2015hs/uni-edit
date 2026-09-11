@@ -1,5 +1,6 @@
 // CLI integration for strict revision-bound unified patches.
 
+use crate::CommandOutput;
 use serde_json::{Map, Value, json};
 use std::fs::File;
 use std::io::Read;
@@ -9,15 +10,15 @@ use uni_edit_rs::{
 };
 
 #[derive(Debug)]
-struct PatchArgs {
-    file: Option<String>,
-    source: Option<String>,
-    expect_hash: Option<String>,
-    dry_run: bool,
-    max_diff_lines: i64,
-    config: Option<String>,
-    agent: bool,
-    json: bool,
+pub struct PatchArgs {
+    pub file: Option<String>,
+    pub source: Option<String>,
+    pub expect_hash: Option<String>,
+    pub dry_run: bool,
+    pub max_diff_lines: i64,
+    pub config: Option<String>,
+    pub agent: bool,
+    pub json: bool,
 }
 
 impl Default for PatchArgs {
@@ -35,9 +36,9 @@ impl Default for PatchArgs {
     }
 }
 
-pub fn run_patch(rest: &[String]) -> UeResult<u8> {
+pub fn patch_output(rest: &[String]) -> UeResult<CommandOutput> {
     let args = parse_args(rest)?;
-    let file = args.file.as_deref().ok_or_else(|| {
+    args.file.as_deref().ok_or_else(|| {
         UniEditError::new(
             "invalid_arguments",
             "the following arguments are required: file, patch_source",
@@ -47,6 +48,30 @@ pub fn run_patch(rest: &[String]) -> UeResult<u8> {
         UniEditError::new(
             "invalid_arguments",
             "the following arguments are required: patch_source",
+        )
+    })?;
+    args.expect_hash.as_deref().ok_or_else(|| {
+        UniEditError::new(
+            "hash_required",
+            "patch requires --expect-hash from the establishing read",
+        )
+    })?;
+    if args.max_diff_lines < 1 {
+        return Err(UniEditError::new(
+            "invalid_arguments",
+            "--max-diff-lines must be positive",
+        ));
+    }
+
+    let patch_text = load_patch_content(source)?;
+    patch_output_loaded(args, patch_text)
+}
+
+pub fn patch_output_loaded(args: PatchArgs, patch_text: String) -> UeResult<CommandOutput> {
+    let file = args.file.as_deref().ok_or_else(|| {
+        UniEditError::new(
+            "invalid_arguments",
+            "the following arguments are required: file, patch_source",
         )
     })?;
     let expect_hash = args.expect_hash.as_deref().ok_or_else(|| {
@@ -61,8 +86,6 @@ pub fn run_patch(rest: &[String]) -> UeResult<u8> {
             "--max-diff-lines must be positive",
         ));
     }
-
-    let patch_text = load_patch_content(source)?;
     let requested_path = PathBuf::from(file);
     let config_path = args.config.as_deref().map(PathBuf::from);
     let loaded = profile::load_file(&requested_path, config_path.as_ref())?;
@@ -122,25 +145,31 @@ pub fn run_patch(rest: &[String]) -> UeResult<u8> {
         }),
     );
 
-    if args.agent {
+    let exit = if args.dry_run {
+        0
+    } else {
+        write_result_exit_code(&payload)
+    };
+    Ok(if args.agent {
         let compact = if args.dry_run {
             agent_patch_preview(&payload)
         } else {
             agent_patch_write(&payload)
         };
-        crate::emit_payload(&Value::Object(compact), true, false);
+        CommandOutput::agent(Value::Object(compact), exit)
     } else if args.json {
-        crate::emit_payload(&Value::Object(payload.clone()), false, true);
+        CommandOutput::json(Value::Object(payload.clone()), exit)
     } else if args.dry_run {
-        println!("{}", render_patch_preview(&payload));
+        CommandOutput::plain(render_patch_preview(&payload), exit)
     } else {
-        println!("{}", render_patch_write(&payload));
-    }
-    Ok(if args.dry_run {
-        0
-    } else {
-        write_result_exit_code(&payload)
+        CommandOutput::plain(render_patch_write(&payload), exit)
     })
+}
+
+pub fn run_patch(rest: &[String]) -> UeResult<u8> {
+    let output = patch_output(rest)?;
+    output.emit();
+    Ok(output.exit)
 }
 
 fn parse_args(rest: &[String]) -> UeResult<PatchArgs> {

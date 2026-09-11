@@ -178,6 +178,9 @@ Statuses are `open`, `in_progress`, `done`, or `accepted`. Priorities are P0 (tr
 | A64 | P1 | done | The agent ergonomics roadmap is a prioritized proposal without a frozen typed contract, proof taxonomy, transport-independent limits, or a reproducible measurement baseline, so typed transport could start without targets and ergonomics claims would be unverifiable. | ADR-0054/E0: on 2026-09-11 the contract fixture, limits, typed budgets, eight representative workflows, and the reproducible measurement harness landed in `corpus/typed_contract.json` and the Rust product test tree; no transport, token, or proof code was added. |
 | A65 | P0 | done | `rust-core/` and `src/uni_edit/` present peer top-level implementations although the installed product is Rust-only, so product work can land in the Python reference tree or restore an accidental Python backend. | ADR-0055/E0-R: on 2026-09-11 the product moved to `crates/uni-edit-core` + `crates/uni-edit-cli`, the reference to `reference/python`, `scripts/ownership_checks.py` enforces the boundary, CI names native-product and reference-package roles, and the full Rust/Python/corpus/docs gates stayed green after relocation. |
 
+| A66 | P1 | done | The agent path still requires shell quoting, heredocs, and manual revision handling between structured reads and writes, so typed transport could not start until the E0 contract and E0-R ownership gate passed. | ADR-0056/E1: on 2026-09-11 the typed surface landed as a stateless MCP JSON-RPC stdio server in `crates/uni-edit-typed` over a shared CLI presentation layer; conformance tests prove byte-identical results and error taxonomy, native archives ship and smoke the server Python-free, and the CLI stayed byte-identical. |
+| A67 | P1 | done | Context-dependent edits still require copying old text, coordinates, and trailing-newline state between the read and the write, which is exactly the friction the E0 contract budgets at two calls. | ADR-0057/E2: on 2026-09-11 `uest1` selection tokens landed in the core with the continuation-token envelope, typed reads emit them for complete selections, and typed token replacement compiles through the strict replace pipeline; the tampered/malformed/cross-path/replay/policy-drift matrix fails closed in tests. |
+
 ## Stage 1 - trustworthy write boundary
 
 Stage 1 fixes correctness and safety semantics before adding new surfaces.
@@ -408,8 +411,9 @@ With S3.0 and S3.1 complete, the active ordering is:
   E0-R (A65) is complete on 2026-09-11: product crates and the
   reference tree are visibly asymmetric with machine-enforced ownership,
   and it was the hard prerequisite for E1 typed transport.
-  E1-E7 remain proposal-only until each stage is individually promoted through
-  an accepted ADR, this register, and the execution mirror.
+  E1 (A66, ADR-0056) and E2 (A67, ADR-0057) are complete on 2026-09-11;
+  E3-E7 remain proposal-only until each stage is individually promoted
+  through an accepted ADR, this register, and the execution mirror.
 
 Python remains directly runnable as the differential oracle, but the installed
 product has no Python fallback. Each S4 item closed through a dedicated commit
