@@ -324,6 +324,14 @@ live status remains in the active register.
     fail closed; `explain` reports flag and availability; non-opt-in returns
     `quick_replace_not_allowed` toward the normal read-proof workflow.
   - Deferred still: E6 bounded resolver and E7 candidate tokens.
-- [ ] E6.0 bounded patch resolver resolve-only (A77, ADR-0062)
+- [x] E6.0 bounded patch resolver resolve-only (A77, ADR-0062)
+  - Complete 2026-09-12: core `patch_resolver` + typed `uni_edit_resolve_patch`
+    search within E0 line/byte windows for exact old-side context/remove text;
+    unique relocation returns `resolved_diff` plus evidence; ambiguous matches
+    return capped structural locations; whitespace/newline/oversized-window/
+    stale-hash cases fail closed; no write path and no `uect1`; zero-fuzz
+    `patch` semantics unchanged.
+  - Deferred still: E6.1 same-snapshot resolve→commit; E7 candidate tokens;
+    A77 stays accepted until E6.1 lands destination.
 
 Each checked item requires focused tests, relevant full regression, an ADR or ADR amendment, documentation/status updates, and a dedicated commit.

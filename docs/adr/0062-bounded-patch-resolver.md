@@ -70,8 +70,12 @@ transactional `{patch}` committer, plus adversarial ambiguity tests.
 
 ## Outcome
 
-Specified as E6 under this ADR. E6.0 implementation follows the promote → land
-pair for A77; E6.1 amends Outcome when resolve+commit lands.
+E6.0 landed 2026-09-12 as resolve-only under A77 / ADR-0062: core
+`patch_resolver` plus typed `uni_edit_resolve_patch` return a current strict
+`resolved_diff` with evidence, capped structural multi-match locations, or
+fail-closed errors, without writing and without minting `uect1`.
+`apply_unified_patch` / `uni_edit_patch` remain zero-fuzz. E6.1 (same-snapshot
+resolve→commit) and marking A77 done remain pending.
 
 ## Alternatives considered
 

@@ -23,6 +23,7 @@ use uni_edit_cli::patch_cli::{self, PatchArgs};
 use uni_edit_cli::replace_cli;
 use uni_edit_rs::selection_token;
 use uni_edit_rs::successor_proof;
+use uni_edit_rs::patch_resolver;
 use uni_edit_rs::semantic_diff;
 use uni_edit_rs::{ReadArgs, UeResult, UniEditError, config, profile, read};
 
@@ -103,14 +104,20 @@ fn tool_result(payload: Value, exit: u8) -> Value {
 }
 
 fn error_json(error: &UniEditError) -> Value {
-    let code = error.code.clone();
-    let message = error.message.clone();
-    json!({
-        "ok": false,
-        "error": code,
-        "message": message,
-        "next_action": error_next_action(&code, false, false),
-    })
+    let mut payload = Map::new();
+    payload.insert("ok".to_string(), json!(false));
+    payload.insert("error".to_string(), json!(error.code.clone()));
+    payload.insert("message".to_string(), json!(error.message.clone()));
+    payload.insert(
+        "next_action".to_string(),
+        json!(error_next_action(&error.code, false, false)),
+    );
+    for (key, value) in &error.details {
+        if !payload.contains_key(key) {
+            payload.insert(key.clone(), value.clone());
+        }
+    }
+    Value::Object(payload)
 }
 
 fn string_arg<'a>(args: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
@@ -208,6 +215,7 @@ fn dispatch_tool(name: &str, args: &Map<String, Value>) -> UeResult<(Value, u8)>
         "uni_edit_create" => tool_create(args),
         "uni_edit_replace" => tool_replace(args),
         "uni_edit_patch" => tool_patch(args),
+        "uni_edit_resolve_patch" => tool_resolve_patch(args),
         "uni_edit_apply" => tool_apply(args, false),
         "uni_edit_preview" => tool_apply(args, true),
         "uni_edit_verify" => cli_tool(args, "verify", diagnostic_cli::verify_output),
@@ -554,6 +562,16 @@ fn tool_patch(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
     Ok((with_resolved_path(payload, &file), exit))
 }
 
+fn tool_resolve_patch(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
+    let file = require_absolute_path("file", require_string(args, "file")?)?;
+    let config_path = optional_absolute_path("config", string_arg(args, "config"))?;
+    let diff = require_string(args, "diff")?;
+    let expect_hash = string_arg(args, "expect_hash");
+    let loaded = profile::load_file(&file, config_path.as_ref())?;
+    let payload = patch_resolver::resolve_patch(&loaded, diff, expect_hash)?;
+    Ok((with_resolved_path(Value::Object(payload), &file), 0))
+}
+
 fn tool_apply(args: &Map<String, Value>, preview_command: bool) -> UeResult<(Value, u8)> {
     let config_path = optional_absolute_path("config", string_arg(args, "config"))?;
     let has_spec = string_arg(args, "spec").is_some();
@@ -787,6 +805,20 @@ fn tool_definitions() -> Value {
                     "config": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."}
                 },
                 "required": ["file", "diff", "expect_hash"]
+            }),
+        ),
+        (
+            "uni_edit_resolve_patch",
+            "E6.0 resolve-only: search within E0 windows for exact old-side context/remove text and return a current strict resolved_diff plus evidence, or capped structural candidates / fail-closed errors. Never writes; never softens zero-fuzz patch.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "file": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."},
+                    "diff": {"type": "string"},
+                    "expect_hash": {"type": "string"},
+                    "config": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."}
+                },
+                "required": ["file", "diff"]
             }),
         ),
         (

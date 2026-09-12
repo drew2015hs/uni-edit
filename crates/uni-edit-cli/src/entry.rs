@@ -642,6 +642,13 @@ pub fn error_next_action(code: &str, find_read: bool, continuation_read: bool) -
     }
     if matches!(
         code,
+        "patch_resolve_window_exceeded" | "patch_resolve_failed"
+    ) {
+        return "Re-read the target, narrow the proposal, or regenerate a strict unified diff for the current revision."
+            .to_string();
+    }
+    if matches!(
+        code,
         "invalid_patch"
             | "unsupported_patch_operation"
             | "patch_context_mismatch"
