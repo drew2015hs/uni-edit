@@ -273,8 +273,8 @@ live status remains in the active register.
     closed; preview shares the compiler; agent apply emits
     `changed_range`+`successor_proof` with unioned prior scope.
   - Deferred beyond E4.0: successor-proof apply consumption landed as E4.1
-    (A72); strict hunks, zero-width insert/delete sugar, and later full-E4
-    variants remain later slices.
+    (A72); strict hunks promoted as E4.2 (A73); zero-width insert/delete sugar
+    and later full-E4 variants remain later slices.
 - [x] E4.1 successor-proof apply consumption (A72, ADR-0060)
   - Complete 2026-09-12: typed transactional apply accepts non-overlapping
     `{successor_proof, text}` whole-scope edits (alone or mixed with E4.0
@@ -283,8 +283,17 @@ live status remains in the active register.
     one candidate/publish/verify; preview shares the compiler without minting
     successor fields; agent apply still emits `changed_range`+`successor_proof`
     with unioned prior scope.
-  - Deferred still: strict hunks, zero-width insert/delete sugar, CLI
-    apply-spec v1/v2 wire changes, cross-file atomicity, full-file
+  - Deferred still: strict hunks promoted as E4.2; zero-width insert/delete
+    sugar, CLI apply-spec v1/v2 wire changes, cross-file atomicity, full-file
     observation reuse.
+- [ ] E4.2 strict hunk/patch fragments in apply (A73, ADR-0060)
+  - Acceptance: typed transactional apply accepts exclusive `{patch}` edits
+    (alone or mixed with E4.0/E4.1 shapes) that compile strict unified-diff
+    hunks onto one immutable snapshot; top-level `expect_hash` binds patch
+    edits; overlap/stale hash/invalid patch fail closed before write; preview
+    shares the compiler without minting successor fields; agent apply still
+    emits `changed_range`+`successor_proof` with unioned prior scope.
+  - Deferred still: zero-width insert/delete sugar, CLI apply-spec v1/v2 wire
+    changes, cross-file atomicity, full-file observation reuse.
 
 Each checked item requires focused tests, relevant full regression, an ADR or ADR amendment, documentation/status updates, and a dedicated commit.

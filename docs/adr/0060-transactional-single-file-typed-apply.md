@@ -65,10 +65,11 @@ every edit variant:
    opaque `spec` string; agent projection surfaces successor fields.
 
 Deferred beyond E4.0 (still in-scope for later E4 slices, not for this first
-land): strict hunk / patch fragments inside apply, zero-width insert/delete
-sugar, changing CLI apply-spec v1/v2 wire semantics, cross-file atomicity
-expansion, and full-file observation reuse. Consuming `successor_proof`
-inside apply edits is specified as the E4.1 slice below.
+land): zero-width insert/delete sugar, changing CLI apply-spec v1/v2 wire
+semantics, cross-file atomicity expansion, and full-file observation reuse.
+Consuming `successor_proof` inside apply edits is specified as the E4.1 slice
+below. Strict hunk / patch fragments inside apply are specified as the E4.2
+slice below.
 
 ### E4.1 slice
 
@@ -89,6 +90,25 @@ non-overlapping whole-scope successor replacements:
 4. Preview and commit continue to share one compiler; successful agent/typed
    apply still emits additive `changed_range` and `successor_proof` with a
    unioned `prior_scope`.
+
+### E4.2 slice
+
+Extend the typed transactional apply path so `edits` may include exclusive
+strict unified-diff patch fragments compiled onto the same immutable snapshot:
+
+1. `{ patch }` carries hunk-only or `---`/`+++` unified diff text (headers
+   diagnostic only; ADR-0048). One edit may contain multiple hunks.
+2. Each hunk compiles to a snapshot byte span (old line coords → range;
+   new side → replacement text) and joins the existing overlap / duplicate /
+   adjacent-ok / right-to-left materialize pipeline with E4.0/E4.1 shapes.
+3. Patch edits bind revision through top-level typed `expect_hash` equal to
+   the loaded snapshot; mixed requests must agree (`mixed_revision`). Stale
+   hash, invalid patch grammar, and overlapping spans fail closed before any
+   write.
+4. Preview and commit share one compiler; preview does not mint successor
+   fields; successful apply still emits additive `changed_range` and
+   `successor_proof` with a unioned `prior_scope`.
+5. Legacy `uni_edit_patch` and apply-spec v1/v2 remain unchanged.
 
 ## Consequences
 
@@ -118,6 +138,11 @@ non-overlapping whole-scope successor replacements:
 - Publication and verification occur once per successful request.
 - Legacy v1/v2 apply corpus and CLI behavior stay byte-compatible.
 - Successor emission after multi-edit uses a coherent unioned `prior_scope`.
+- A typed transactional apply may include exclusive `{ patch }` edits that
+  compile strict unified-diff hunks onto the same immutable snapshot as other
+  E4 shapes; stale `expect_hash`, invalid patch grammar, and overlapping spans
+  fail before publication; preview and commit candidate bytes match when
+  revision and policy are unchanged.
 
 ## Outcome
 
@@ -134,8 +159,9 @@ Landed on 2026-09-12 as E4.1: the same compiler accepts exclusive
 `{successor_proof, text}` whole-scope edits (alone or mixed with E4.0 shapes),
 reusing ADR-0059 validation without publishing from the compiler; stale,
 replay, overlap, and mixed shapes fail closed before any write; preview
-compiles proof edits without minting successor fields. Strict hunks, zero-width
-insert/delete sugar, and remaining later E4 variants stay deferred.
+compiles proof edits without minting successor fields. Strict hunks are
+specified as E4.2; zero-width insert/delete sugar and remaining later E4
+variants stay deferred.
 
 ## Alternatives
 
