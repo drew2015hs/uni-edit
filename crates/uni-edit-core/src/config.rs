@@ -31,6 +31,7 @@ pub struct Rule {
     pub encoding: String,
     pub newline: String,
     pub managed: bool,
+    pub quick_replace: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -42,6 +43,7 @@ pub struct Config {
     pub default_encoding: String,
     pub default_newline: String,
     pub default_managed: bool,
+    pub default_quick_replace: bool,
     pub rules: Vec<Rule>,
 }
 
@@ -53,6 +55,7 @@ impl Config {
                 encoding: self.default_encoding.clone(),
                 newline: self.default_newline.clone(),
                 managed: false,
+                quick_replace: false,
             });
         }
         let resolved = resolve_lexical(file_path);
@@ -82,6 +85,7 @@ impl Config {
             encoding: self.default_encoding.clone(),
             newline: self.default_newline.clone(),
             managed: self.default_managed,
+            quick_replace: self.default_quick_replace,
         })
     }
 }
@@ -237,6 +241,7 @@ pub fn discover_config(start_path: &Path, explicit: Option<&PathBuf>) -> UeResul
         default_encoding: "auto".to_string(),
         default_newline: "preserve".to_string(),
         default_managed: true,
+        default_quick_replace: false,
         rules: Vec::new(),
     })
 }
@@ -288,7 +293,7 @@ fn load_config(config_path: &Path, explicit: bool) -> UeResult<Config> {
         None => &empty,
     };
     for key in defaults.keys() {
-        if !matches!(key.as_str(), "encoding" | "newline" | "managed") {
+        if !matches!(key.as_str(), "encoding" | "newline" | "managed" | "quick_replace") {
             return Err(config_error(format!(
                 "unknown key(s) in [defaults]: '{key}'"
             )));
@@ -315,6 +320,11 @@ fn load_config(config_path: &Path, explicit: bool) -> UeResult<Config> {
         Some(toml::Value::Boolean(value)) => *value,
         Some(_) => return Err(config_error("defaults.managed must be a boolean")),
     };
+    let default_quick_replace = match defaults.get("quick_replace") {
+        None => false,
+        Some(toml::Value::Boolean(value)) => *value,
+        Some(_) => return Err(config_error("defaults.quick_replace must be a boolean")),
+    };
     let mut rules = Vec::new();
     if let Some(raw_rules) = table.get("rules") {
         let rule_items = raw_rules
@@ -326,7 +336,10 @@ fn load_config(config_path: &Path, explicit: bool) -> UeResult<Config> {
                 .as_table()
                 .ok_or_else(|| config_error(format!("rules[{index}] must be a table")))?;
             for key in rule_table.keys() {
-                if !matches!(key.as_str(), "glob" | "encoding" | "newline" | "managed") {
+                if !matches!(
+                    key.as_str(),
+                    "glob" | "encoding" | "newline" | "managed" | "quick_replace"
+                ) {
                     return Err(config_error(format!(
                         "unknown key(s) in rules[{index}]: '{key}'"
                     )));
@@ -358,11 +371,21 @@ fn load_config(config_path: &Path, explicit: bool) -> UeResult<Config> {
                     )));
                 }
             };
+            let quick_replace = match rule_table.get("quick_replace") {
+                None => default_quick_replace,
+                Some(toml::Value::Boolean(value)) => *value,
+                Some(_) => {
+                    return Err(config_error(format!(
+                        "rules[{index}].quick_replace must be a boolean"
+                    )));
+                }
+            };
             rules.push(Rule {
                 glob,
                 encoding,
                 newline,
                 managed,
+                quick_replace,
             });
         }
     }
@@ -377,6 +400,7 @@ fn load_config(config_path: &Path, explicit: bool) -> UeResult<Config> {
         default_encoding,
         default_newline,
         default_managed,
+        default_quick_replace,
         rules,
     })
 }
@@ -509,6 +533,7 @@ pub fn check_config(start_path: &Path, explicit: Option<&PathBuf>) -> UeResult<M
             "encoding": config.default_encoding,
             "newline": config.default_newline,
             "managed": config.default_managed,
+            "quick_replace": config.default_quick_replace,
         }),
     );
     payload.insert("rule_count".to_string(), json!(config.rules.len()));
@@ -523,6 +548,7 @@ pub fn check_config(start_path: &Path, explicit: Option<&PathBuf>) -> UeResult<M
                 "encoding": rule.encoding,
                 "newline": rule.newline,
                 "managed": rule.managed,
+                "quick_replace": rule.quick_replace,
             })
         })
         .collect();

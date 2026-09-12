@@ -81,8 +81,10 @@ actionable recommendation when the flag is set but the profile blocks it.
 
 ## Outcome
 
-Specified as E5 under this ADR; implementation follows the promote → land
-commit pair for A76.
+Landed 2026-09-13 as E5 / A76: `quick_replace` policy (default false),
+typed `uni_edit_replace` fourth mode without `expect_hash` for opted-in
+low-risk UTF-8/ASCII unique exact matches, `explain` availability reporting,
+and fail-closed `quick_replace_not_allowed` when policy or profile blocks.
 
 ## Alternatives considered
 

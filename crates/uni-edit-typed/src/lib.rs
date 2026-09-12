@@ -490,6 +490,25 @@ fn tool_replace(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
             ),
         ));
     }
+    let expect_hash = string_arg(args, "expect_hash");
+    if expect_hash.is_none() {
+        // E5 fourth mode: file+old+new without expect_hash/tokens/occurrence.
+        if int_arg(args, "occurrence").is_some() {
+            return Err(UniEditError::new(
+                "invalid_arguments",
+                "occurrence requires expect_hash; quick replace allows only a unique exact match",
+            ));
+        }
+        let old = require_string(args, "old")?;
+        let new = require_string(args, "new")?;
+        let loaded = profile::load_file(&file, config_path.as_ref())?;
+        let payload = uni_edit_rs::quick_replace::publish_quick_replace(loaded, old, new)?;
+        let projected = Value::Object(replace_cli::agent_write_result(&payload));
+        return Ok((
+            with_resolved_path(projected, &file),
+            replace_cli::write_result_exit_code(&payload),
+        ));
+    }
     let mut argv = vec!["replace".to_string()];
     if let Some(config) = config_path.as_ref() {
         argv.push("--config".to_string());
@@ -501,7 +520,7 @@ fn tool_replace(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
     argv.push("--new".to_string());
     argv.push(require_string(args, "new")?.to_string());
     argv.push("--expect-hash".to_string());
-    argv.push(require_string(args, "expect_hash")?.to_string());
+    argv.push(expect_hash.expect("checked above").to_string());
     if let Some(occurrence) = int_arg(args, "occurrence") {
         argv.push("--occurrence".to_string());
         argv.push(occurrence.to_string());
@@ -737,7 +756,7 @@ fn tool_definitions() -> Value {
         ),
         (
             "uni_edit_replace",
-            "Strict exact unique literal replacement bound to the revision from the establishing read.",
+            "Strict exact unique literal replacement bound to the revision from the establishing read. When expect_hash is omitted, E5 policy-gated quick replace may run for opted-in low-risk UTF-8/ASCII paths with a unique exact old→new match.",
             json!({
                 "type": "object",
                 "properties": {

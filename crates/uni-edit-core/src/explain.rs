@@ -2,6 +2,7 @@
 
 use crate::config;
 use crate::profile;
+use crate::quick_replace;
 use crate::verify;
 use crate::{UeResult, UniEditError};
 use serde_json::{Map, Value, json};
@@ -30,6 +31,7 @@ pub fn explain_file(
     effective.insert("encoding".to_string(), json!(rule.encoding));
     effective.insert("newline".to_string(), json!(rule.newline));
     effective.insert("managed".to_string(), json!(rule.managed));
+    effective.insert("quick_replace".to_string(), json!(rule.quick_replace));
 
     let mut result = Map::new();
     result.insert("ok".to_string(), json!(true));
@@ -55,6 +57,7 @@ pub fn explain_file(
         ));
     }
 
+    let mut loaded_profile = None;
     if path.is_file() {
         let loaded = profile::load_file(&path, config_path)?;
         let verification = verify::verify_loaded(&loaded)?;
@@ -110,7 +113,19 @@ pub fn explain_file(
                 "Review encoding_evidence and set an explicit encoding rule before writing this file.",
             ));
         }
+        loaded_profile = Some(loaded.profile);
     }
+
+    let availability =
+        quick_replace::availability_report(&rule, loaded_profile.as_ref());
+    if availability.get("available").and_then(Value::as_bool) != Some(true)
+        && rule.quick_replace
+    {
+        if let Some(action) = availability.get("reason").and_then(Value::as_str) {
+            recommendations.push(recommendation("quick_replace_blocked", action));
+        }
+    }
+    result.insert("quick_replace".to_string(), Value::Object(availability));
 
     result.insert("recommendations".to_string(), Value::Array(recommendations));
     Ok(result)

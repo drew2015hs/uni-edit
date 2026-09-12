@@ -85,6 +85,7 @@ pub fn init_scan(
         default_encoding: "auto".to_string(),
         default_newline: "preserve".to_string(),
         default_managed: false,
+        default_quick_replace: false,
         rules: Vec::new(),
     };
     let mut state = ScanState {
@@ -241,6 +242,7 @@ fn profile_path(path: &Path, relative: String, state: &mut ScanState<'_>) {
             encoding: "auto".to_string(),
             newline: "preserve".to_string(),
             managed: false,
+            quick_replace: false,
         },
     ) {
         Ok(loaded) => loaded,

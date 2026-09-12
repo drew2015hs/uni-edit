@@ -19,6 +19,7 @@ pub mod onboarding;
 pub mod process;
 pub mod profile;
 pub mod publication;
+pub mod quick_replace;
 pub mod read;
 pub mod selection_token;
 pub mod successor_proof;

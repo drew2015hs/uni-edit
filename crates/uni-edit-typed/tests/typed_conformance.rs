@@ -86,16 +86,19 @@ fn assert_resolved_path(payload: &Value, expected: &str) {
 }
 
 fn cli_binary() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .map(|dir| dir.join("target").join("debug").join("uni-edit-rs.exe"))
+    let mut candidates = Vec::new();
+    if let Ok(target_dir) = std::env::var("CARGO_TARGET_DIR") {
+        let root = PathBuf::from(target_dir);
+        candidates.push(root.join("debug").join("uni-edit-rs.exe"));
+        candidates.push(root.join("debug").join("uni-edit-rs"));
+    }
+    for dir in Path::new(env!("CARGO_MANIFEST_DIR")).ancestors() {
+        candidates.push(dir.join("target").join("debug").join("uni-edit-rs.exe"));
+        candidates.push(dir.join("target").join("debug").join("uni-edit-rs"));
+    }
+    candidates
+        .into_iter()
         .find(|candidate| candidate.is_file())
-        .or_else(|| {
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .ancestors()
-                .map(|dir| dir.join("target").join("debug").join("uni-edit-rs"))
-                .find(|candidate| candidate.is_file())
-        })
         .expect("uni-edit-rs binary built in the workspace target directory")
 }
 
@@ -1167,6 +1170,127 @@ fn transactional_apply_rejects_empty_unique_old_and_insert_before_mix() {
     assert!(is_error, "{payload}");
     assert_eq!(payload["error"], json!("selection_token_stale"));
 }
+
+#[test]
+fn e5_quick_replace_opted_in_unique_succeeds_without_hash() {
+    let workspace = Workspace::new("e5-ok");
+    std::fs::write(
+        workspace.path.join(".uni-edit.toml"),
+        "[defaults]\nencoding = \"utf-8\"\nnewline = \"require-lf\"\nmanaged = true\nquick_replace = true\n",
+    )
+    .unwrap();
+    std::fs::write(workspace.path.join("v.txt"), "version = \"1.0.0\"\n").unwrap();
+
+    let (payload, is_error) = workspace.call(
+        "uni_edit_replace",
+        json!({"file": wp(&workspace, "v.txt"), "old": "1.0.0", "new": "1.0.1"}),
+    );
+    assert!(!is_error, "{payload}");
+    assert_eq!(payload["changed"], json!(true));
+    assert_eq!(
+        std::fs::read_to_string(workspace.path.join("v.txt")).unwrap(),
+        "version = \"1.0.1\"\n"
+    );
+}
+
+#[test]
+fn e5_quick_replace_zero_match_fails_without_write() {
+    let workspace = Workspace::new("e5-zero");
+    std::fs::write(
+        workspace.path.join(".uni-edit.toml"),
+        "[defaults]\nencoding = \"utf-8\"\nnewline = \"require-lf\"\nmanaged = true\nquick_replace = true\n",
+    )
+    .unwrap();
+    std::fs::write(workspace.path.join("v.txt"), "version = \"1.0.0\"\n").unwrap();
+    let before = std::fs::read(workspace.path.join("v.txt")).unwrap();
+
+    let (payload, is_error) = workspace.call(
+        "uni_edit_replace",
+        json!({"file": wp(&workspace, "v.txt"), "old": "missing", "new": "x"}),
+    );
+    assert!(is_error, "{payload}");
+    assert_eq!(payload["error"], json!("target_not_found"));
+    assert_eq!(std::fs::read(workspace.path.join("v.txt")).unwrap(), before);
+}
+
+#[test]
+fn e5_quick_replace_ambiguous_fails_without_write() {
+    let workspace = Workspace::new("e5-ambig");
+    std::fs::write(
+        workspace.path.join(".uni-edit.toml"),
+        "[defaults]\nencoding = \"utf-8\"\nnewline = \"require-lf\"\nmanaged = true\nquick_replace = true\n",
+    )
+    .unwrap();
+    std::fs::write(workspace.path.join("v.txt"), "aa aa\n").unwrap();
+    let before = std::fs::read(workspace.path.join("v.txt")).unwrap();
+
+    let (payload, is_error) = workspace.call(
+        "uni_edit_replace",
+        json!({"file": wp(&workspace, "v.txt"), "old": "aa", "new": "bb"}),
+    );
+    assert!(is_error, "{payload}");
+    assert_eq!(payload["error"], json!("ambiguous_match"));
+    assert_eq!(std::fs::read(workspace.path.join("v.txt")).unwrap(), before);
+}
+
+#[test]
+fn e5_quick_replace_non_opt_in_fails() {
+    let workspace = Workspace::new("e5-off");
+    std::fs::write(workspace.path.join("v.txt"), "version = \"1.0.0\"\n").unwrap();
+    let before = std::fs::read(workspace.path.join("v.txt")).unwrap();
+
+    let (payload, is_error) = workspace.call(
+        "uni_edit_replace",
+        json!({"file": wp(&workspace, "v.txt"), "old": "1.0.0", "new": "1.0.1"}),
+    );
+    assert!(is_error, "{payload}");
+    assert_eq!(payload["error"], json!("quick_replace_not_allowed"));
+    assert!(
+        payload["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("next_action"),
+        "{payload}"
+    );
+    assert_eq!(std::fs::read(workspace.path.join("v.txt")).unwrap(), before);
+}
+
+#[test]
+fn e5_expect_hash_path_still_works_when_opted_in() {
+    let workspace = Workspace::new("e5-hash");
+    std::fs::write(
+        workspace.path.join(".uni-edit.toml"),
+        "[defaults]\nencoding = \"utf-8\"\nnewline = \"require-lf\"\nmanaged = true\nquick_replace = true\n",
+    )
+    .unwrap();
+    std::fs::write(workspace.path.join("v.txt"), "version = \"1.0.0\"\n").unwrap();
+    let revision = workspace
+        .call(
+            "uni_edit_read",
+            json!({"file": wp(&workspace, "v.txt"), "lines": "1-1"}),
+        )
+        .0["revision"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let (payload, is_error) = workspace.call(
+        "uni_edit_replace",
+        json!({
+            "file": wp(&workspace, "v.txt"),
+            "old": "1.0.0",
+            "new": "1.0.1",
+            "expect_hash": revision
+        }),
+    );
+    assert!(!is_error, "{payload}");
+    assert_eq!(payload["changed"], json!(true));
+    assert_eq!(
+        std::fs::read_to_string(workspace.path.join("v.txt")).unwrap(),
+        "version = \"1.0.1\"\n"
+    );
+}
+
 
 fn base64url_encode(data: &[u8]) -> String {
     use base64::Engine;
