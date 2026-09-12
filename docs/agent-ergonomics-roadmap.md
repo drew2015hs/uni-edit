@@ -7,8 +7,8 @@ commit boundaries for a repository-ownership prerequisite and seven
 ergonomics stages.
 
 E0 and E0-R are promoted as accepted prerequisite stages under ADR-0054
-(E0, A64) and ADR-0055 (E0-R, A65). E1–E2 (plus E1.1 / E2.1) are landed, and
-E3 is promoted under ADR-0059 (A70). Their canonical status lives in
+(E0, A64) and ADR-0055 (E0-R, A65). E1–E3 (plus E1.1 / E2.1) are landed under
+ADR-0056/0057/0059. Their canonical status lives in
 [the active audit register](findings/2026-07-23-deep-audit-and-roadmap.md), and
 execution is mirrored in [the implementation plan](implementation-plan.md).
 E4-E7 remain a prioritized proposal, not a second active backlog. Before

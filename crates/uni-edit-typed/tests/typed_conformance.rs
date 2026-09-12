@@ -562,6 +562,158 @@ fn relative_paths_are_rejected_on_typed_surface() {
     assert_resolved_path(&payload, &abs);
 }
 
+#[test]
+fn successor_proof_write_then_write_without_middle_read() {
+    let workspace = Workspace::new("uesp1-ok");
+    std::fs::write(
+        workspace.path.join("a.txt"),
+        "keep A\nchange ME please\nkeep B\n",
+    )
+    .unwrap();
+    let (token, _revision) = read_token(&workspace, "a.txt", "2-2");
+    let (first, is_error) = workspace.call(
+        "uni_edit_replace",
+        json!({"file": wp(&workspace, "a.txt"), "selection_token": token, "text": "changed line\n"}),
+    );
+    assert!(!is_error, "{first}");
+    assert_eq!(first["ok"], json!(true));
+    let proof = first["successor_proof"]
+        .as_str()
+        .expect("successor_proof emitted")
+        .to_string();
+    assert!(proof.starts_with("uesp1."));
+    assert!(proof.len() <= 512);
+    assert_eq!(first["changed_range"]["text"], json!("changed line\n"));
+    assert_eq!(first["changed_range"]["line_start"], json!(2));
+    assert_eq!(first["changed_range"]["line_end"], json!(2));
+
+    let (second, is_error) = workspace.call(
+        "uni_edit_replace",
+        json!({"file": wp(&workspace, "a.txt"), "successor_proof": proof, "text": "final line\n"}),
+    );
+    assert!(!is_error, "{second}");
+    assert_eq!(second["ok"], json!(true));
+    assert!(second.get("successor_proof").and_then(Value::as_str).is_some());
+    assert_eq!(
+        std::fs::read(workspace.path.join("a.txt")).unwrap(),
+        b"keep A\nfinal line\nkeep B\n"
+    );
+}
+
+#[test]
+fn successor_proofs_fail_closed_on_every_drift() {
+    let workspace = Workspace::new("uesp1-faults");
+    std::fs::write(workspace.path.join("a.txt"), "keep\nselect me\ntail\n").unwrap();
+    let (token, _revision) = read_token(&workspace, "a.txt", "2-2");
+    let (first, is_error) = workspace.call(
+        "uni_edit_replace",
+        json!({"file": wp(&workspace, "a.txt"), "selection_token": token, "text": "changed\n"}),
+    );
+    assert!(!is_error, "{first}");
+    let proof = first["successor_proof"]
+        .as_str()
+        .expect("successor_proof")
+        .to_string();
+
+    // Tampered payload checksum fails closed.
+    let parts: Vec<&str> = proof.split('.').collect();
+    let mut payload = base64url_decode(parts[1]);
+    payload[0] ^= 0x01;
+    let tampered = format!("{}.{}.{}", parts[0], base64url_encode(&payload), parts[2]);
+    let (payload_value, is_error) = workspace.call(
+        "uni_edit_replace",
+        json!({"file": wp(&workspace, "a.txt"), "successor_proof": tampered, "text": "x\n"}),
+    );
+    assert!(is_error);
+    assert_eq!(payload_value["error"], json!("invalid_successor_proof"));
+
+    // Truncated proof fails closed.
+    let (payload_value, is_error) = workspace.call(
+        "uni_edit_replace",
+        json!({"file": wp(&workspace, "a.txt"), "successor_proof": &proof[..proof.len() / 2], "text": "x\n"}),
+    );
+    assert!(is_error);
+    assert_eq!(payload_value["error"], json!("invalid_successor_proof"));
+
+    // Cross-path: bound path identity rejects another file.
+    std::fs::copy(workspace.path.join("a.txt"), workspace.path.join("b.txt")).unwrap();
+    let (payload_value, is_error) = workspace.call(
+        "uni_edit_replace",
+        json!({"file": wp(&workspace, "b.txt"), "successor_proof": &proof, "text": "x\n"}),
+    );
+    assert!(is_error);
+    assert_eq!(payload_value["error"], json!("successor_proof_stale"));
+
+    // External mutate under the bound revision fails closed as replay.
+    std::fs::write(workspace.path.join("a.txt"), "keep\nmutated\ntail\n").unwrap();
+    let (payload_value, is_error) = workspace.call(
+        "uni_edit_replace",
+        json!({"file": wp(&workspace, "a.txt"), "successor_proof": &proof, "text": "x\n"}),
+    );
+    assert!(is_error);
+    assert!(
+        payload_value["error"] == json!("successor_proof_replay")
+            || payload_value["error"] == json!("successor_proof_stale"),
+        "{payload_value}"
+    );
+    assert_eq!(
+        std::fs::read(workspace.path.join("a.txt")).unwrap(),
+        b"keep\nmutated\ntail\n"
+    );
+
+    // Replay after a verified successor write fails closed.
+    std::fs::write(workspace.path.join("a.txt"), "keep\nselect me\ntail\n").unwrap();
+    let (token, _revision) = read_token(&workspace, "a.txt", "2-2");
+    let (first, is_error) = workspace.call(
+        "uni_edit_replace",
+        json!({"file": wp(&workspace, "a.txt"), "selection_token": token, "text": "changed\n"}),
+    );
+    assert!(!is_error, "{first}");
+    let fresh_proof = first["successor_proof"].as_str().unwrap().to_string();
+    let (second, is_error) = workspace.call(
+        "uni_edit_replace",
+        json!({"file": wp(&workspace, "a.txt"), "successor_proof": &fresh_proof, "text": "again\n"}),
+    );
+    assert!(!is_error, "{second}");
+    let (payload_value, is_error) = workspace.call(
+        "uni_edit_replace",
+        json!({"file": wp(&workspace, "a.txt"), "successor_proof": &fresh_proof, "text": "replayed\n"}),
+    );
+    assert!(is_error);
+    assert_eq!(payload_value["error"], json!("successor_proof_replay"));
+
+    // Policy drift invalidates an otherwise intact proof.
+    let workspace2 = Workspace::new("uesp1-policy");
+    std::fs::write(workspace2.path.join("a.txt"), "first\nsecond\n").unwrap();
+    let (token, _revision) = read_token(&workspace2, "a.txt", "1-1");
+    let (first, is_error) = workspace2.call(
+        "uni_edit_replace",
+        json!({"file": wp(&workspace2, "a.txt"), "selection_token": token, "text": "changed\n"}),
+    );
+    assert!(!is_error, "{first}");
+    let proof = first["successor_proof"].as_str().unwrap().to_string();
+    std::fs::write(
+        workspace2.path.join(".uni-edit.toml"),
+        "[defaults]\nencoding = \"utf-8\"\nnewline = \"crlf\"\nmanaged = true\n",
+    )
+    .unwrap();
+    let (payload_value, is_error) = workspace2.call(
+        "uni_edit_replace",
+        json!({"file": wp(&workspace2, "a.txt"), "successor_proof": proof, "text": "later\n"}),
+    );
+    assert!(is_error);
+    assert_eq!(payload_value["error"], json!("successor_proof_stale"));
+
+    // Oversized proof fails closed without writing.
+    let oversized = format!("uesp1.{}.{}", "A".repeat(512), "B".repeat(44));
+    let (payload_value, is_error) = workspace.call(
+        "uni_edit_replace",
+        json!({"file": wp(&workspace, "a.txt"), "successor_proof": oversized, "text": "x\n"}),
+    );
+    assert!(is_error);
+    assert_eq!(payload_value["error"], json!("successor_proof_too_large"));
+}
+
 fn base64url_encode(data: &[u8]) -> String {
     use base64::Engine;
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(data)

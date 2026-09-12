@@ -242,18 +242,20 @@ pub fn replace_with_selection_token(
     edit.insert("new".to_string(), json!(new_text));
     edit.insert("occurrence".to_string(), json!(occurrence));
     let transformed = crate::structured_edit::prepare_structured_apply_text(&loaded, &[edit])?;
-    let prepared = crate::candidate::prepare_text_candidate(
+    let prior_scope = crate::successor_proof::LineRange::new(parsed.line_start, parsed.line_end)?;
+    let mut prepared = crate::candidate::prepare_text_candidate(
         loaded,
         transformed.text,
         1,
         transformed.match_count,
         transformed.last_active_old,
     )?;
+    prepared.active_occurrence = occurrence as usize;
+    prepared.prior_scope = Some(prior_scope);
     Ok(Value::Object(crate::publication::publish_prepared(
         &prepared,
     )?))
 }
-
 
 #[cfg(test)]
 mod tests {

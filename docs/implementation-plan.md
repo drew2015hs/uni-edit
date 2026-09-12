@@ -258,7 +258,7 @@ live status remains in the active register.
     relative reject; stale baseline path and MCP candidate docs are fixed.
   - Deferred still: `uni-edit` → `uni-edit-reference` package rename,
     plugin-shipped `mcpServers`, and any `uest2` field additions.
-- [ ] E3 successor proofs for safe continued editing (A70, ADR-0059)
+- [x] E3 successor proofs for safe continued editing (A70, ADR-0059)
   - Acceptance: verified replace emits additive `changed_range` plus
     `uesp1` successor proof; in-scope `read -> replace -> replace` needs
     no middle read; out-of-scope, replay, external mutate, and

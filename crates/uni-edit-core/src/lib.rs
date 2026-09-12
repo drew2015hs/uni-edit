@@ -21,6 +21,7 @@ pub mod profile;
 pub mod publication;
 pub mod read;
 pub mod selection_token;
+pub mod successor_proof;
 pub mod semantic_diff;
 pub mod structured_edit;
 pub mod unified_diff;
@@ -37,8 +38,7 @@ pub struct UniEditError {
 }
 
 impl UniEditError {
-    pub fn new(code: &str, message: impl Into<String>) -> Self {
-        Self {
+    pub fn new(code: &str, message: impl Into<String>) -> Self {        Self {
             code: code.to_string(),
             message: message.into(),
             details: Vec::new(),

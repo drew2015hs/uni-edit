@@ -391,6 +391,13 @@ fn write_payload(
             .unwrap_or_else(|| Value::Array(Vec::new())),
     );
     payload.insert("verified".to_string(), Value::Object(verified));
+    if verification
+        .get("ok")
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        crate::successor_proof::attach_successor_fields(&mut payload, candidate, refreshed, None);
+    }
     payload
 }
 

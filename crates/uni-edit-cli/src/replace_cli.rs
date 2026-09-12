@@ -53,13 +53,16 @@ pub fn replace_output(rest: &[String]) -> UeResult<CommandOutput> {
         edit.insert("occurrence".to_string(), json!(occurrence));
     }
     let transformed = structured_edit::prepare_structured_apply_text(&loaded, &[edit])?;
-    let prepared = candidate::prepare_text_candidate(
+    let mut prepared = candidate::prepare_text_candidate(
         loaded,
         transformed.text,
         1,
         transformed.match_count,
         transformed.last_active_old,
     )?;
+    if let Some(occurrence) = args.occurrence {
+        prepared.active_occurrence = occurrence as usize;
+    }
     let payload = publication::publish_prepared(&prepared)?;
 
     let exit = write_result_exit_code(&payload);
@@ -67,8 +70,7 @@ pub fn replace_output(rest: &[String]) -> UeResult<CommandOutput> {
         CommandOutput::agent(Value::Object(agent_write_result(&payload)), exit)
     } else if args.json {
         CommandOutput::json(Value::Object(payload.clone()), exit)
-    } else {
-        CommandOutput::plain(render_write_result(&payload), exit)
+    } else {        CommandOutput::plain(render_write_result(&payload), exit)
     })
 }
 
@@ -189,6 +191,8 @@ pub fn agent_write_result(payload: &Map<String, Value>) -> Map<String, Value> {
     copy_field(&mut result, payload, "changed", "changed");
     copy_field(&mut result, payload, "after_sha256", "revision");
     copy_field(&mut result, payload, "match_count", "matches");
+    copy_field(&mut result, payload, "changed_range", "changed_range");
+    copy_field(&mut result, payload, "successor_proof", "successor_proof");
     if let Some(issues) = verified
         .and_then(|value| value.get("issues"))
         .and_then(Value::as_array)

@@ -87,6 +87,17 @@ multi-edit are deferred.
 - Existing CLI non-agent output remains backward compatible; new fields are
   additive.
 
+## Outcome
+
+Landed on 2026-09-12: core `successor_proof` mints and strictly decodes
+`uesp1` envelopes (config-root-relative path binding plus base64url digests so
+the 512-byte budget survives Windows verbatim paths), verified replace emits
+additive `changed_range` and `successor_proof`, and typed replace consumes
+`successor_proof` plus new text for in-scope write-then-write without a middle
+read. The fail-closed matrix (tampered/truncated, cross-path, external mutate,
+replay, policy drift, oversized) is covered by core unit and typed conformance
+tests. Full-file reuse and patch/apply/create consumption remain deferred.
+
 ## Alternatives considered
 
 ### Overload `uest1` after write

@@ -16,13 +16,16 @@ pub struct PreparedCandidate {
     pub candidate: LoadedFile,
     pub match_count: usize,
     pub last_active_old: String,
+    /// 1-based occurrence of `last_active_old` that this write replaced (E3).
+    pub active_occurrence: usize,
+    /// Optional prior selection/read span that authored this write (E3).
+    pub prior_scope: Option<crate::successor_proof::LineRange>,
 }
 
 impl PreparedCandidate {
     pub fn changed(&self) -> bool {
         self.output_bytes != self.loaded.raw
     }
-
     pub fn preview_payload(&self, max_diff_lines: i64) -> UeResult<Map<String, Value>> {
         let mut result = Map::new();
         result.insert("ok".to_string(), json!(true));
@@ -98,6 +101,8 @@ pub fn prepare_text_candidate(
         candidate,
         match_count,
         last_active_old,
+        active_occurrence: 1,
+        prior_scope: None,
     })
 }
 
@@ -105,9 +110,7 @@ pub fn ensure_write_safe(loaded: &LoadedFile) -> UeResult<()> {
     semantic_diff::ensure_semantic_text_safe(loaded)?;
     fs_safety::ensure_supported_metadata(&loaded.path, loaded.metadata.as_ref())
 }
-
-pub fn check_expected_hash(
-    loaded: &LoadedFile,
+pub fn check_expected_hash(    loaded: &LoadedFile,
     expect_hash: Option<&Value>,
     require_hash: bool,
 ) -> UeResult<()> {

@@ -22,6 +22,7 @@ use uni_edit_cli::entry::error_next_action;
 use uni_edit_cli::patch_cli::{self, PatchArgs};
 use uni_edit_cli::replace_cli;
 use uni_edit_rs::selection_token;
+use uni_edit_rs::successor_proof;
 use uni_edit_rs::semantic_diff;
 use uni_edit_rs::{ReadArgs, UeResult, UniEditError, config, profile, read};
 
@@ -376,6 +377,25 @@ fn tool_replace(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
             ),
         ));
     }
+    if let Some(proof) = string_arg(args, "successor_proof") {
+        let new_text = require_string(args, "text")?;
+        let loaded = profile::load_file(&file, config_path.as_ref())?;
+        let payload = successor_proof::replace_with_successor_proof(
+            loaded,
+            config_path.as_ref(),
+            proof,
+            new_text,
+        )?;
+        let projected = Value::Object(replace_cli::agent_write_result(
+            payload.as_object().expect("publication payload object"),
+        ));
+        return Ok((
+            with_resolved_path(projected, &file),
+            replace_cli::write_result_exit_code(
+                payload.as_object().expect("publication payload object"),
+            ),
+        ));
+    }
     let mut argv = vec!["replace".to_string()];
     if let Some(config) = config_path.as_ref() {
         argv.push("--config".to_string());
@@ -553,6 +573,7 @@ fn tool_definitions() -> Value {
                     "new": {"type": "string"},
                     "expect_hash": {"type": "string"},
                     "selection_token": {"type": "string"},
+                    "successor_proof": {"type": "string"},
                     "text": {"type": "string"},
                     "occurrence": {"type": "integer"},
                     "config": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."}
