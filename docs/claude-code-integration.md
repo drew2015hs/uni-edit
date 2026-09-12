@@ -419,32 +419,32 @@ emit_pre_tool_deny "Use ./uni-edit instead of Edit/Write for this path."
 
 ---
 
-## 方案 C：MCP 原生工具（候选提案，未批准）
+## 方案 C：MCP 原生工具（已落地，路径契约见 ADR-0058）
 
-Claude Code plugin 支持 `mcpServers`（见 CC 源码 `types/plugin.ts`）。在 `.claude-plugin/plugin.json` 或 `.mcp.json` 中挂载 stdio server：
+产品二进制 `uni-edit-mcp`（ADR-0056）以 newline-delimited JSON-RPC stdio
+挂载。Host 配置示例（路径与命令按本机安装位置调整）：
 
 ```json
 {
   "mcpServers": {
     "uni-edit": {
-      "command": "python3",
-      "args": ["-m", "uni_edit.mcp"],
-      "cwd": "${CLAUDE_PLUGIN_ROOT}"
+      "command": "uni-edit-mcp"
     }
   }
 }
 ```
 
-若未来提案获批，暴露工具建议：`inspect`、`read`、`create`、`replace`、
-`patch`、`apply`、`verify`；transport 不得重新实现
-creation/revision/zero-fuzz 语义。
+路径契约（ADR-0058 / A68）：typed 工具的 `file` / `config` 以及 apply/preview
+spec 内的每个目标路径**必须是绝对路径**。相对路径以
+`relative_path_rejected` fail-closed，不会回退到 MCP 进程 CWD。成功结果会带回
+`resolved_path` 供核对。不要把 MCP `cwd` 设成 `${CLAUDE_PLUGIN_ROOT}` 并指望
+相对路径指向消费者仓库。
 
 注意：
 
 - MCP 工具同样**不更新** `readFileState`。
 - 受管文件**不应**再走 Edit/Write；MCP + 方案 A 是正确组合。
-- ADR-0002 的 Phase 1 验证前置条件已经满足；是否实现仍需独立提案，
-  不属于当前活动 backlog（ADR-0020）。
+- CLI 相对路径语义保持不变；绝对路径要求仅约束 typed MCP 表面。
 
 ---
 

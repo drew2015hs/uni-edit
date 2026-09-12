@@ -1,4 +1,4 @@
-//! Typed transport conformance (ADR-0056) and selection token gates (ADR-0057).
+//! Typed transport conformance (ADR-0056/ADR-0058) and selection token gates (ADR-0057).
 
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -58,6 +58,31 @@ impl Drop for Workspace {
 
 fn wp(workspace: &Workspace, name: &str) -> String {
     workspace.path.join(name).to_str().unwrap().to_string()
+}
+
+fn strip_typed_advisory(mut payload: Value) -> Value {
+    if let Some(object) = payload.as_object_mut() {
+        object.remove("selection_token");
+        object.remove("resolved_path");
+    }
+    payload
+}
+
+fn assert_resolved_path(payload: &Value, expected: &str) {
+    let resolved = payload
+        .get("resolved_path")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("missing resolved_path in {payload}"));
+    assert!(
+        Path::new(resolved).is_absolute(),
+        "resolved_path must be absolute: {resolved}"
+    );
+    let left = std::fs::canonicalize(resolved).unwrap_or_else(|_| PathBuf::from(resolved));
+    let right = std::fs::canonicalize(expected).unwrap_or_else(|_| PathBuf::from(expected));
+    assert_eq!(
+        left, right,
+        "resolved_path mismatch: {resolved} vs {expected}"
+    );
 }
 
 fn cli_binary() -> PathBuf {
@@ -145,13 +170,9 @@ gamma line
         json!({"file": wp(&workspace, "a.txt"), "lines": "2-3"}),
     );
     assert!(!is_error, "{payload}");
-    let mut typed_read = payload.clone();
-    typed_read
-        .as_object_mut()
-        .unwrap()
-        .remove("selection_token");
+    assert_resolved_path(&payload, &wp(&workspace, "a.txt"));
     assert_eq!(
-        typed_read,
+        strip_typed_advisory(payload.clone()),
         cli_agent(&workspace, &["read", "a.txt", "--lines", "2-3", "--agent"])
     );
 
@@ -161,7 +182,7 @@ gamma line
     );
     assert!(!is_error, "{payload}");
     assert_eq!(
-        payload,
+        strip_typed_advisory(payload.clone()),
         cli_agent(
             &workspace,
             &[
@@ -200,7 +221,7 @@ gamma line
         .unwrap()
         .to_string();
     assert_eq!(
-        payload,
+        strip_typed_advisory(payload.clone()),
         cli_agent(
             &workspace,
             &[
@@ -237,7 +258,7 @@ gamma line
 
     std::fs::write(workspace.path.join("cli-diff.patch"), cli_diff).unwrap();
     assert_eq!(
-        payload,
+        strip_typed_advisory(payload.clone()),
         cli_agent(
             &workspace,
             &[
@@ -282,7 +303,7 @@ gamma line
     )
     .unwrap();
     assert_eq!(
-        payload,
+        strip_typed_advisory(payload.clone()),
         cli_agent(&workspace, &["apply", "cli-spec.json", "--agent"])
     );
 
@@ -324,13 +345,13 @@ k2
         let diff = value["diff"].as_str().unwrap().replace(label, "parity-v");
         value["diff"] = json!(diff);
     }
-    assert_eq!(payload, cli_preview);
+    assert_eq!(strip_typed_advisory(payload.clone()), cli_preview);
 
     let (payload, is_error) =
         workspace.call("uni_edit_explain", json!({"file": wp(&workspace, "a.txt")}));
     assert!(!is_error, "{payload}");
     assert_eq!(
-        payload,
+        strip_typed_advisory(payload.clone()),
         cli_agent(&workspace, &["explain", "a.txt", "--agent"])
     );
 }
@@ -434,6 +455,88 @@ fn selection_tokens_fail_closed_on_every_drift() {
     );
     assert!(is_error);
     assert_eq!(payload_value["error"], json!("selection_token_stale"));
+}
+
+#[test]
+fn relative_paths_are_rejected_on_typed_surface() {
+    let workspace = Workspace::new("absolute-only");
+    std::fs::write(
+        workspace.path.join("a.txt"),
+        "alpha
+",
+    )
+    .unwrap();
+
+    let (payload, is_error) =
+        workspace.call("uni_edit_read", json!({"file": "a.txt", "lines": "1-1"}));
+    assert!(is_error, "{payload}");
+    assert_eq!(payload["error"], json!("relative_path_rejected"));
+    assert!(
+        payload["next_action"]
+            .as_str()
+            .unwrap_or("")
+            .contains("absolute"),
+        "{payload}"
+    );
+
+    let (payload, is_error) = workspace.call(
+        "uni_edit_create",
+        json!({"file": "rel-new.txt", "content": "nope
+"}),
+    );
+    assert!(is_error, "{payload}");
+    assert_eq!(payload["error"], json!("relative_path_rejected"));
+    assert!(!workspace.path.join("rel-new.txt").exists());
+
+    let revision = cli_agent(&workspace, &["read", "a.txt", "--agent"])["revision"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (payload, is_error) = workspace.call(
+        "uni_edit_replace",
+        json!({
+            "file": "a.txt",
+            "old": "alpha
+        ",
+            "new": "beta
+        ",
+            "expect_hash": revision
+        }),
+    );
+    assert!(is_error, "{payload}");
+    assert_eq!(payload["error"], json!("relative_path_rejected"));
+    assert_eq!(
+        std::fs::read_to_string(workspace.path.join("a.txt")).unwrap(),
+        "alpha
+"
+    );
+
+    let abs = wp(&workspace, "a.txt");
+    let revision = cli_agent(&workspace, &["read", "a.txt", "--agent"])["revision"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let relative_spec = json!({
+        "file": "a.txt",
+        "expect_hash": revision,
+        "edits": [{"type": "replace", "old": "alpha
+", "new": "gamma
+"}]
+    })
+    .to_string();
+    let (payload, is_error) = workspace.call("uni_edit_apply", json!({"spec": relative_spec}));
+    assert!(is_error, "{payload}");
+    assert_eq!(payload["error"], json!("relative_path_rejected"));
+    assert_eq!(
+        std::fs::read_to_string(workspace.path.join("a.txt")).unwrap(),
+        "alpha
+"
+    );
+
+    // Absolute path still works and echoes resolved_path.
+    let (payload, is_error) = workspace.call("uni_edit_read", json!({"file": abs, "lines": "1-1"}));
+    assert!(!is_error, "{payload}");
+    assert_resolved_path(&payload, &abs);
 }
 
 fn base64url_encode(data: &[u8]) -> String {

@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted (2026-09-11)
+Accepted (2026-09-11; amended by ADR-0058 on 2026-09-12)
 
 ## Context
 
@@ -112,10 +112,19 @@ custom bridge; the JSON-RPC subset implemented is small.
 Rejected. The roadmap requires no daemon or shared mutable state, and a
 stateless child per session preserves the CLI's per-call safety model.
 
+## Amendment (2026-09-12, ADR-0058)
+
+The E1 landing left path identity to process CWD. ADR-0058 closes that gap:
+typed MCP `file` / `config` arguments and apply-spec targets must be absolute;
+relative paths fail closed with `relative_path_rejected`, and successful
+path-bearing results echo `resolved_path`. CLI relative-path behavior is
+unchanged. No workspace-root env or MCP roots protocol is introduced here.
+
 ## References
 
 - ADR-0030
 - ADR-0051
 - ADR-0054
 - ADR-0055
+- ADR-0058
 - docs/agent-ergonomics-roadmap.md

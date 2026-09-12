@@ -1,11 +1,16 @@
-//! Typed MCP JSON-RPC stdio transport (ADR-0056).
+//! Typed MCP JSON-RPC stdio transport (ADR-0056 / ADR-0058).
 //!
 //! The server is stateless: every tools/call resolves policy, snapshot,
 //! revision, and publication through the same core and CLI presentation
 //! layer as the native binary, so results and error taxonomy match the
 //! CLI by construction. Framing is newline-delimited JSON-RPC 2.0.
+//!
+//! Path contract (ADR-0058): typed tool `file` / `config` arguments and
+//! apply-spec targets must be absolute. Relative paths fail closed so a
+//! host CWD or jumping agent working directory cannot silently retarget
+//! an edit. Successful path-bearing results echo `resolved_path`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 use uni_edit_cli::apply_cli::{self, ApplyArgs};
@@ -124,6 +129,78 @@ fn require_string<'a>(args: &'a Map<String, Value>, key: &str) -> UeResult<&'a s
     })
 }
 
+/// Reject relative MCP path arguments. Absolute paths are returned after
+/// lexical resolution so callers always operate on a concrete identity.
+fn require_absolute_path(label: &str, value: &str) -> UeResult<PathBuf> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err(UniEditError::new(
+            "invalid_arguments",
+            format!("{label} must be a non-empty absolute path"),
+        ));
+    }
+    let path = Path::new(trimmed);
+    if !path.is_absolute() {
+        return Err(UniEditError::new(
+            "relative_path_rejected",
+            format!(
+                "{label} must be an absolute path; relative paths are rejected on the typed MCP surface so a host CWD cannot retarget the edit"
+            ),
+        ));
+    }
+    Ok(config::resolve_lexical(path))
+}
+
+fn optional_absolute_path(label: &str, value: Option<&str>) -> UeResult<Option<PathBuf>> {
+    match value {
+        None => Ok(None),
+        Some(value) => Ok(Some(require_absolute_path(label, value)?)),
+    }
+}
+
+fn display_resolved(path: &Path) -> String {
+    config::display_path(path)
+}
+
+fn with_resolved_path(mut payload: Value, path: &Path) -> Value {
+    if let Some(object) = payload.as_object_mut() {
+        object.insert("resolved_path".to_string(), json!(display_resolved(path)));
+    }
+    payload
+}
+
+fn reject_relative_spec_targets(spec_text: &str) -> UeResult<()> {
+    let value: Value = serde_json::from_str(spec_text).map_err(|error| {
+        UniEditError::new(
+            "invalid_spec",
+            format!("apply spec is not valid JSON: {error}"),
+        )
+    })?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| UniEditError::new("invalid_spec", "apply spec must be a JSON object"))?;
+    if let Some(file) = object.get("file").and_then(Value::as_str) {
+        require_absolute_path("apply spec file", file)?;
+    }
+    if let Some(files) = object.get("files").and_then(Value::as_array) {
+        for (offset, entry) in files.iter().enumerate() {
+            let index = offset + 1;
+            let file = entry
+                .as_object()
+                .and_then(|item| item.get("file"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    UniEditError::new(
+                        "invalid_spec",
+                        format!("batch file #{index} requires a non-empty 'file' field"),
+                    )
+                })?;
+            require_absolute_path(&format!("batch file #{index} file"), file)?;
+        }
+    }
+    Ok(())
+}
+
 fn dispatch_tool(name: &str, args: &Map<String, Value>) -> UeResult<(Value, u8)> {
     match name {
         "uni_edit_read" => tool_read(args),
@@ -144,9 +221,11 @@ fn dispatch_tool(name: &str, args: &Map<String, Value>) -> UeResult<(Value, u8)>
 }
 
 fn tool_read(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
+    let file = optional_absolute_path("file", string_arg(args, "file"))?;
+    let config_path = optional_absolute_path("config", string_arg(args, "config"))?;
     let read_args = ReadArgs {
-        file: string_arg(args, "file").map(String::from),
-        config: string_arg(args, "config").map(String::from),
+        file: file.as_ref().map(|path| display_resolved(path)),
+        config: config_path.as_ref().map(|path| display_resolved(path)),
         lines: string_arg(args, "lines").map(String::from),
         find: string_arg(args, "find").map(String::from),
         continuation: string_arg(args, "continuation").map(String::from),
@@ -159,10 +238,14 @@ fn tool_read(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
     };
     let output = read::read_output(read_args)?;
     let mut payload = read::agent_read_result(&output.outcome.payload, &output.outcome.profile);
-    if let Ok(Some(token)) = mint_read_token(args, &output) {
+    if let Ok(Some(token)) = mint_read_token(file.as_deref(), config_path.as_ref(), &output) {
         payload.insert("selection_token".to_string(), json!(token));
     }
-    Ok((Value::Object(payload), 0))
+    let mut value = Value::Object(payload);
+    if let Some(path) = file.as_ref() {
+        value = with_resolved_path(value, path);
+    }
+    Ok((value, 0))
 }
 
 /// Mint a selection token covering the complete selection the read actually
@@ -171,10 +254,11 @@ fn tool_read(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
 /// None when no complete selection can be pinned (continuation reads carry
 /// no path argument, so the caller re-reads by path anyway).
 fn mint_read_token(
-    args: &Map<String, Value>,
+    file: Option<&Path>,
+    config_path: Option<&PathBuf>,
     output: &read::ReadOutput,
 ) -> UeResult<Option<String>> {
-    let file = match string_arg(args, "file") {
+    let file = match file {
         Some(file) => file,
         None => return Ok(None),
     };
@@ -235,11 +319,9 @@ fn mint_read_token(
         } else {
             return Ok(None);
         };
-    let path = config::resolve_lexical(std::path::Path::new(file));
-    let config_path = string_arg(args, "config").map(PathBuf::from);
     let token = selection_token::mint_selection_token(
-        &path,
-        config_path.as_ref(),
+        file,
+        config_path,
         line_start,
         line_end,
         &selection_text,
@@ -249,8 +331,14 @@ fn mint_read_token(
 }
 
 fn tool_create(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
-    let mut argv = build_common_argv(args, "create");
-    argv.push(require_string(args, "file")?.to_string());
+    let file = require_absolute_path("file", require_string(args, "file")?)?;
+    let config_path = optional_absolute_path("config", string_arg(args, "config"))?;
+    let mut argv = vec!["create".to_string()];
+    if let Some(config) = config_path.as_ref() {
+        argv.push("--config".to_string());
+        argv.push(display_resolved(config));
+    }
+    argv.push(display_resolved(&file));
     argv.push("--content".to_string());
     argv.push(require_string(args, "content")?.to_string());
     if let Some(encoding) = string_arg(args, "encoding") {
@@ -262,15 +350,16 @@ fn tool_create(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
         argv.push(newline.to_string());
     }
     argv.push("--agent".to_string());
-    into_result(create_cli::create_output(&argv[1..]))
+    let (payload, exit) = into_result(create_cli::create_output(&argv[1..]))?;
+    Ok((with_resolved_path(payload, &file), exit))
 }
 
 fn tool_replace(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
+    let file = require_absolute_path("file", require_string(args, "file")?)?;
+    let config_path = optional_absolute_path("config", string_arg(args, "config"))?;
     if let Some(token) = string_arg(args, "selection_token") {
-        let path = require_string(args, "file")?;
         let new_text = require_string(args, "text")?;
-        let config_path = string_arg(args, "config").map(PathBuf::from);
-        let loaded = profile::load_file(std::path::Path::new(path), config_path.as_ref())?;
+        let loaded = profile::load_file(&file, config_path.as_ref())?;
         let payload = selection_token::replace_with_selection_token(
             loaded,
             config_path.as_ref(),
@@ -281,14 +370,18 @@ fn tool_replace(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
             payload.as_object().expect("publication payload object"),
         ));
         return Ok((
-            projected,
+            with_resolved_path(projected, &file),
             replace_cli::write_result_exit_code(
                 payload.as_object().expect("publication payload object"),
             ),
         ));
     }
-    let mut argv = build_common_argv(args, "replace");
-    argv.push(require_string(args, "file")?.to_string());
+    let mut argv = vec!["replace".to_string()];
+    if let Some(config) = config_path.as_ref() {
+        argv.push("--config".to_string());
+        argv.push(display_resolved(config));
+    }
+    argv.push(display_resolved(&file));
     argv.push("--old".to_string());
     argv.push(require_string(args, "old")?.to_string());
     argv.push("--new".to_string());
@@ -300,12 +393,15 @@ fn tool_replace(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
         argv.push(occurrence.to_string());
     }
     argv.push("--agent".to_string());
-    into_result(replace_cli::replace_output(&argv[1..]))
+    let (payload, exit) = into_result(replace_cli::replace_output(&argv[1..]))?;
+    Ok((with_resolved_path(payload, &file), exit))
 }
 
 fn tool_patch(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
+    let file = require_absolute_path("file", require_string(args, "file")?)?;
+    let config_path = optional_absolute_path("config", string_arg(args, "config"))?;
     let patch_args = PatchArgs {
-        file: Some(require_string(args, "file")?.to_string()),
+        file: Some(display_resolved(&file)),
         source: None,
         expect_hash: Some(require_string(args, "expect_hash")?.to_string()),
         dry_run: args
@@ -314,17 +410,21 @@ fn tool_patch(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
             .unwrap_or(false),
         max_diff_lines: int_arg(args, "max_diff_lines")
             .unwrap_or(semantic_diff::DEFAULT_MAX_DIFF_LINES),
-        config: string_arg(args, "config").map(String::from),
+        config: config_path.as_ref().map(|path| display_resolved(path)),
         agent: true,
         json: false,
     };
-    into_result(patch_cli::patch_output_loaded(
+    let (payload, exit) = into_result(patch_cli::patch_output_loaded(
         patch_args,
         require_string(args, "diff")?.to_string(),
-    ))
+    ))?;
+    Ok((with_resolved_path(payload, &file), exit))
 }
 
 fn tool_apply(args: &Map<String, Value>, preview_command: bool) -> UeResult<(Value, u8)> {
+    let config_path = optional_absolute_path("config", string_arg(args, "config"))?;
+    let spec_text = require_string(args, "spec")?.to_string();
+    reject_relative_spec_targets(&spec_text)?;
     let apply_args = ApplyArgs {
         spec: Some("-".to_string()),
         require_hash: true,
@@ -334,23 +434,35 @@ fn tool_apply(args: &Map<String, Value>, preview_command: bool) -> UeResult<(Val
             .unwrap_or(false),
         max_diff_lines: int_arg(args, "max_diff_lines")
             .unwrap_or(semantic_diff::DEFAULT_MAX_DIFF_LINES),
-        config: string_arg(args, "config").map(String::from),
+        config: config_path.as_ref().map(|path| display_resolved(path)),
         agent: true,
         json: false,
     };
-    let config_path = apply_args.config.as_deref().map(PathBuf::from);
-    let spec_text = require_string(args, "spec")?.to_string();
     let prepared = uni_edit_rs::apply_spec::prepare_spec_text(
         &spec_text,
         config_path.as_ref(),
         apply_args.require_hash,
         None,
     )?;
-    into_result(apply_cli::apply_output_prepared(
+    let resolved = match &prepared {
+        uni_edit_rs::apply_spec::PreparedApply::Single(candidate) => {
+            Some(candidate.loaded.path.clone())
+        }
+        uni_edit_rs::apply_spec::PreparedApply::Batch(batch) => batch
+            .candidates
+            .first()
+            .map(|candidate| candidate.loaded.path.clone()),
+    };
+    let (payload, exit) = into_result(apply_cli::apply_output_prepared(
         apply_args,
         preview_command,
         prepared,
-    ))
+    ))?;
+    if let Some(path) = resolved.as_ref() {
+        Ok((with_resolved_path(payload, path), exit))
+    } else {
+        Ok((payload, exit))
+    }
 }
 
 fn cli_tool(
@@ -358,21 +470,29 @@ fn cli_tool(
     command: &str,
     run: fn(&[String]) -> UeResult<uni_edit_cli::CommandOutput>,
 ) -> UeResult<(Value, u8)> {
-    let mut argv = build_common_argv(args, command);
-    if let Some(file) = string_arg(args, "file") {
-        argv.push(file.to_string());
+    let file = optional_absolute_path("file", string_arg(args, "file"))?;
+    let config_path = optional_absolute_path("config", string_arg(args, "config"))?;
+    let mut argv = vec![command.to_string()];
+    if let Some(config) = config_path.as_ref() {
+        argv.push("--config".to_string());
+        argv.push(display_resolved(config));
+    }
+    if let Some(path) = file.as_ref() {
+        argv.push(display_resolved(path));
+    }
+    if command == "doctor"
+        && let Some(adapter) = string_arg(args, "adapter")
+    {
+        argv.push("--adapter".to_string());
+        argv.push(adapter.to_string());
     }
     argv.push("--agent".to_string());
-    into_result(run(&argv[1..]))
-}
-
-fn build_common_argv(args: &Map<String, Value>, command: &str) -> Vec<String> {
-    let mut argv = vec![command.to_string()];
-    if let Some(config) = string_arg(args, "config") {
-        argv.push("--config".to_string());
-        argv.push(config.to_string());
+    let (payload, exit) = into_result(run(&argv[1..]))?;
+    if let Some(path) = file.as_ref() {
+        Ok((with_resolved_path(payload, path), exit))
+    } else {
+        Ok((payload, exit))
     }
-    argv
 }
 
 fn into_result(output: UeResult<uni_edit_cli::CommandOutput>) -> UeResult<(Value, u8)> {
@@ -395,7 +515,7 @@ fn tool_definitions() -> Value {
             json!({
                 "type": "object",
                 "properties": {
-                    "file": {"type": "string"},
+                    "file": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."},
                     "lines": {"type": "string"},
                     "find": {"type": "string"},
                     "occurrence": {"type": "integer"},
@@ -403,7 +523,7 @@ fn tool_definitions() -> Value {
                     "max_bytes": {"type": "integer"},
                     "max_tokens": {"type": "integer"},
                     "continuation": {"type": "string"},
-                    "config": {"type": "string"}
+                    "config": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."}
                 }
             }),
         ),
@@ -413,11 +533,11 @@ fn tool_definitions() -> Value {
             json!({
                 "type": "object",
                 "properties": {
-                    "file": {"type": "string"},
+                    "file": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."},
                     "content": {"type": "string"},
                     "encoding": {"type": "string"},
                     "newline": {"type": "string"},
-                    "config": {"type": "string"}
+                    "config": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."}
                 },
                 "required": ["file", "content"]
             }),
@@ -428,14 +548,14 @@ fn tool_definitions() -> Value {
             json!({
                 "type": "object",
                 "properties": {
-                    "file": {"type": "string"},
+                    "file": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."},
                     "old": {"type": "string"},
                     "new": {"type": "string"},
                     "expect_hash": {"type": "string"},
                     "selection_token": {"type": "string"},
                     "text": {"type": "string"},
                     "occurrence": {"type": "integer"},
-                    "config": {"type": "string"}
+                    "config": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."}
                 },
                 "required": ["file"]
             }),
@@ -446,39 +566,39 @@ fn tool_definitions() -> Value {
             json!({
                 "type": "object",
                 "properties": {
-                    "file": {"type": "string"},
+                    "file": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."},
                     "diff": {"type": "string"},
                     "expect_hash": {"type": "string"},
                     "dry_run": {"type": "boolean"},
                     "max_diff_lines": {"type": "integer"},
-                    "config": {"type": "string"}
+                    "config": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."}
                 },
                 "required": ["file", "diff", "expect_hash"]
             }),
         ),
         (
             "uni_edit_apply",
-            "Structured edit spec (single or version 2 batch) applied in-band with all-target preflight.",
+            "Structured edit spec (single or version 2 batch) applied in-band with all-target preflight. Every target path inside the spec must be absolute.",
             json!({
                 "type": "object",
                 "properties": {
                     "spec": {"type": "string"},
                     "dry_run": {"type": "boolean"},
                     "max_diff_lines": {"type": "integer"},
-                    "config": {"type": "string"}
+                    "config": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."}
                 },
                 "required": ["spec"]
             }),
         ),
         (
             "uni_edit_preview",
-            "Dry-run the structured edit spec and render the candidate without writing.",
+            "Dry-run the structured edit spec and render the candidate without writing. Every target path inside the spec must be absolute.",
             json!({
                 "type": "object",
                 "properties": {
                     "spec": {"type": "string"},
                     "max_diff_lines": {"type": "integer"},
-                    "config": {"type": "string"}
+                    "config": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."}
                 },
                 "required": ["spec"]
             }),
@@ -488,7 +608,7 @@ fn tool_definitions() -> Value {
             "Verify a file or all changed files against the checkout baseline.",
             json!({
                 "type": "object",
-                "properties": {"file": {"type": "string"}, "config": {"type": "string"}}
+                "properties": {"file": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."}, "config": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."}}
             }),
         ),
         (
@@ -496,7 +616,7 @@ fn tool_definitions() -> Value {
             "Explain the effective policy for a path.",
             json!({
                 "type": "object",
-                "properties": {"file": {"type": "string"}, "config": {"type": "string"}},
+                "properties": {"file": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."}, "config": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."}},
                 "required": ["file"]
             }),
         ),
@@ -505,7 +625,7 @@ fn tool_definitions() -> Value {
             "Report repository, adapter, and runtime health.",
             json!({
                 "type": "object",
-                "properties": {"file": {"type": "string"}, "adapter": {"type": "string"}, "config": {"type": "string"}}
+                "properties": {"file": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."}, "adapter": {"type": "string"}, "config": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."}}
             }),
         ),
         (
@@ -513,7 +633,7 @@ fn tool_definitions() -> Value {
             "Semantic diff between the Git checkout baseline and current bytes.",
             json!({
                 "type": "object",
-                "properties": {"file": {"type": "string"}, "config": {"type": "string"}},
+                "properties": {"file": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."}, "config": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."}},
                 "required": ["file"]
             }),
         ),

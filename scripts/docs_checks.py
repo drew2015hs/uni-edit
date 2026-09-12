@@ -209,7 +209,7 @@ def check_active_register(root: Path) -> list[str]:
     register_text = (root / ACTIVE_REGISTER).read_text(encoding="utf-8")
     rows = list(ISSUE_ROW.finditer(register_text))
     statuses = {match.group("issue"): match.group("status") for match in rows}
-    expected_issues = {f"A{number:02d}" for number in range(1, 68)}
+    expected_issues = {f"A{number:02d}" for number in range(1, 69)}
     if set(statuses) != expected_issues:
         missing = sorted(expected_issues - set(statuses))
         extra = sorted(set(statuses) - expected_issues)
@@ -269,6 +269,7 @@ def check_active_register(root: Path) -> list[str]:
         "E0",
         "E0-R",
         "E1",
+        "E1.1",
         "E2",
     ):
         if re.search(rf"^- \[x] {re.escape(step)}\b", plan_text, re.MULTILINE) is None:

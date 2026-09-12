@@ -233,6 +233,14 @@ live status remains in the active register.
     the ten-tool E1 surface sharing the CLI presentation layer, byte-identical
     results and error taxonomy, native archive shipping with handshake smoke,
     unchanged CLI behavior, and transport overhead inside the E0 budgets.
+- [x] E1.1 MCP absolute path contract (A68, ADR-0058)
+  - Complete 2026-09-12: typed tool `file`/`config` arguments and apply-spec
+    targets must be absolute; relative paths fail closed with
+    `relative_path_rejected`; successful path-bearing results echo
+    `resolved_path`; CLI relative-path behavior stays unchanged.
+  - Acceptance covers the relative-path reject matrix, `resolved_path` echo,
+    absolute-path CLI parity (advisory fields stripped), ADR-0056 amendment,
+    and docs/register/checker updates.
 - [x] E2 revision-bound selection tokens (A67, ADR-0057)
   - Complete 2026-09-11: the core `uest1` token module mints and strictly
     validates path/policy/revision/range/digest bindings, typed reads emit

@@ -363,6 +363,11 @@ Commit boundary: core typed boundary, transport implementation, host manifest
 wiring, and transport conformance tests. Do not include new proof semantics in
 this stage.
 
+Follow-on closed by ADR-0058 / A68 (E1.1): typed MCP path arguments and
+apply-spec targets are absolute-only. Relative paths fail closed so a host CWD
+or jumping agent working directory cannot silently retarget an edit; this is
+not a new E-stage.
+
 ## E2 - Revision-bound selection tokens
 
 Focused reads and exact find operations may return an opaque selection token in

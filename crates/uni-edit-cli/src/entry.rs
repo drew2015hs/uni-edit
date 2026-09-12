@@ -590,6 +590,10 @@ pub fn error_next_action(code: &str, find_read: bool, continuation_read: bool) -
     ) {
         return "Check the command or spec with uni-edit <command> --help, then retry.".to_string();
     }
+    if code == "relative_path_rejected" {
+        return "Pass an absolute filesystem path for file/config (or every apply-spec target); relative paths are rejected on the typed MCP surface."
+            .to_string();
+    }
     if code == "config_not_found" {
         return "Run uni-edit init --scan, review the proposal, then activate .uni-edit.toml."
             .to_string();
