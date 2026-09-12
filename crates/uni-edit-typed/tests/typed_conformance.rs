@@ -1070,6 +1070,104 @@ fn transactional_apply_rejects_overlapping_patch_and_token() {
     );
 }
 
+fn read_caret_token(workspace: &Workspace, file: &str, insert_before: i64) -> (String, String) {
+    let (payload, is_error) = workspace.call(
+        "uni_edit_read",
+        json!({"file": wp(workspace, file), "insert_before": insert_before}),
+    );
+    assert!(!is_error, "{payload}");
+    let token = payload["selection_token"]
+        .as_str()
+        .expect("caret token emitted")
+        .to_string();
+    let revision = payload["revision"].as_str().expect("revision").to_string();
+    assert_eq!(payload["insert_before"], json!(insert_before));
+    (token, revision)
+}
+
+#[test]
+fn transactional_apply_insert_before_caret_and_empty_text_delete() {
+    let workspace = Workspace::new("e43-caret-delete");
+    std::fs::write(workspace.path.join("a.txt"), "one\ntwo\nthree\n").unwrap();
+    let (caret, _) = read_caret_token(&workspace, "a.txt", 2);
+    let (delete_token, _) = read_token(&workspace, "a.txt", "3-3");
+
+    let (preview, is_error) = workspace.call(
+        "uni_edit_preview",
+        json!({
+            "file": wp(&workspace, "a.txt"),
+            "edits": [
+                {"selection_token": caret, "text": "IN\n"},
+                {"selection_token": delete_token, "text": ""}
+            ]
+        }),
+    );
+    assert!(!is_error, "{preview}");
+    assert_eq!(preview["preview"], json!(true));
+    assert_eq!(preview["changed"], json!(true));
+    let candidate_revision = preview["candidate_revision"].as_str().unwrap().to_string();
+
+    let (caret, _) = read_caret_token(&workspace, "a.txt", 2);
+    let (delete_token, _) = read_token(&workspace, "a.txt", "3-3");
+    let (payload, is_error) = workspace.call(
+        "uni_edit_apply",
+        json!({
+            "file": wp(&workspace, "a.txt"),
+            "edits": [
+                {"selection_token": caret, "text": "IN\n"},
+                {"selection_token": delete_token, "text": ""}
+            ]
+        }),
+    );
+    assert!(!is_error, "{payload}");
+    assert_eq!(payload["ok"], json!(true));
+    assert_eq!(payload["revision"], json!(candidate_revision));
+    assert_eq!(
+        std::fs::read_to_string(workspace.path.join("a.txt")).unwrap(),
+        "one\nIN\ntwo\n"
+    );
+}
+
+#[test]
+fn transactional_apply_rejects_empty_unique_old_and_insert_before_mix() {
+    let workspace = Workspace::new("e43-faults");
+    std::fs::write(workspace.path.join("a.txt"), "one\ntwo\n").unwrap();
+    let (payload, is_error) = workspace.call(
+        "uni_edit_apply",
+        json!({
+            "file": wp(&workspace, "a.txt"),
+            "edits": [{"old": "", "new": "x\n"}]
+        }),
+    );
+    assert!(is_error, "{payload}");
+    assert_eq!(payload["error"], json!("invalid_edit"));
+    assert_eq!(
+        std::fs::read_to_string(workspace.path.join("a.txt")).unwrap(),
+        "one\ntwo\n"
+    );
+
+    let (payload, is_error) = workspace.call(
+        "uni_edit_read",
+        json!({
+            "file": wp(&workspace, "a.txt"),
+            "lines": "1-1",
+            "insert_before": 2
+        }),
+    );
+    assert!(is_error, "{payload}");
+    assert_eq!(payload["error"], json!("invalid_arguments"));
+
+    let (payload, is_error) = workspace.call(
+        "uni_edit_read",
+        json!({
+            "file": wp(&workspace, "a.txt"),
+            "insert_before": 99
+        }),
+    );
+    assert!(is_error, "{payload}");
+    assert_eq!(payload["error"], json!("selection_token_stale"));
+}
+
 fn base64url_encode(data: &[u8]) -> String {
     use base64::Engine;
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(data)

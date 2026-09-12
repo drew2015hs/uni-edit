@@ -72,7 +72,8 @@ fn canonical_payload(token: &SelectionToken) -> Value {
 
 /// Mint a selection token for a complete line selection observed under the
 /// given profile. The selection text must be the exact decoded lines,
-/// terminators included.
+/// terminators included. Empty selection text is allowed only for an observed
+/// zero-width caret (`line_start == line_end`), whose digest is sha256("").
 pub fn mint_selection_token(
     path: &Path,
     config_path: Option<&PathBuf>,
@@ -85,7 +86,14 @@ pub fn mint_selection_token(
         return Err(stale_token("selection line range is empty or invalid"));
     }
     if selection_text.is_empty() {
-        return Err(stale_token("selection text is empty"));
+        // E4.3 caret: empty text only when the declared range is a zero-width
+        // line-anchored insertion point (before `line_start`, or EOF when
+        // `line_start == line_count + 1` — validated against the loaded file).
+        if line_start != line_end {
+            return Err(stale_token(
+                "empty selection text is only valid for a zero-width caret",
+            ));
+        }
     }
     let (config, rule) = profile::resolve_config_rule(path, config_path)?;
     let token = SelectionToken {
@@ -224,29 +232,70 @@ pub fn validate_selection_token_against_loaded(
         ));
     }
     let spans = read::text_line_spans(&loaded.text);
-    if parsed.line_end as usize > spans.len() {
-        return Err(stale_token("selection extends past the end of the file"));
-    }
-    let selection_start = spans[(parsed.line_start - 1) as usize].0;
-    let selection_end = spans[(parsed.line_end - 1) as usize].1;
-    let selection_text = loaded.text[selection_start..selection_end].to_string();
-    if profile::sha256_hex(selection_text.as_bytes()) != parsed.digest {
-        return Err(stale_token(
-            "selection bytes no longer match the token digest",
-        ));
-    }
-    let mut occurrence: i64 = 1;
-    let mut from = 0usize;
-    while let Some(position) = loaded.text[from..].find(&selection_text) {
-        let absolute = from + position;
-        if absolute >= selection_start {
-            break;
+    let line_count = spans.len() as i64;
+    let empty_digest = profile::sha256_hex(b"");
+    let is_caret = parsed.line_start == parsed.line_end && parsed.digest == empty_digest;
+
+    let (selection_start, selection_end, selection_text, prior_scope) = if is_caret {
+        // Zero-width caret: before line N, or EOF when N == line_count + 1.
+        // Empty files mint/validate caret at line 1 only.
+        let caret_line = parsed.line_start;
+        let (byte_offset, scope_line) = if line_count == 0 {
+            if caret_line != 1 {
+                return Err(stale_token(
+                    "empty-file caret must use line_start == line_end == 1",
+                ));
+            }
+            (0usize, 1i64)
+        } else if caret_line >= 1 && caret_line <= line_count {
+            (spans[(caret_line - 1) as usize].0, caret_line)
+        } else if caret_line == line_count + 1 {
+            (loaded.text.len(), line_count)
+        } else {
+            return Err(stale_token(
+                "caret line is outside the observed file line range",
+            ));
+        };
+        (
+            byte_offset,
+            byte_offset,
+            String::new(),
+            crate::successor_proof::LineRange::new(scope_line, scope_line)?,
+        )
+    } else {
+        if parsed.line_end as usize > spans.len() || parsed.line_start as usize > spans.len() {
+            return Err(stale_token("selection extends past the end of the file"));
         }
-        occurrence += 1;
-        from = absolute + selection_text.len();
+        let selection_start = spans[(parsed.line_start - 1) as usize].0;
+        let selection_end = spans[(parsed.line_end - 1) as usize].1;
+        let selection_text = loaded.text[selection_start..selection_end].to_string();
+        if profile::sha256_hex(selection_text.as_bytes()) != parsed.digest {
+            return Err(stale_token(
+                "selection bytes no longer match the token digest",
+            ));
+        }
+        if selection_text.is_empty() {
+            return Err(stale_token(
+                "empty selection text is only valid for a zero-width caret",
+            ));
+        }
+        let prior_scope =
+            crate::successor_proof::LineRange::new(parsed.line_start, parsed.line_end)?;
+        (selection_start, selection_end, selection_text, prior_scope)
+    };
+
+    let mut occurrence: i64 = 1;
+    if !selection_text.is_empty() {
+        let mut from = 0usize;
+        while let Some(position) = loaded.text[from..].find(&selection_text) {
+            let absolute = from + position;
+            if absolute >= selection_start {
+                break;
+            }
+            occurrence += 1;
+            from = absolute + selection_text.len();
+        }
     }
-    let prior_scope =
-        crate::successor_proof::LineRange::new(parsed.line_start, parsed.line_end)?;
     Ok(ValidatedSelection {
         token: parsed,
         byte_start: selection_start,
@@ -266,19 +315,32 @@ pub fn replace_with_selection_token(
     new_text: &str,
 ) -> UeResult<Value> {
     let validated = validate_selection_token_against_loaded(&loaded, config_path, token_text)?;
-    let mut edit = serde_json::Map::new();
-    edit.insert("type".to_string(), json!("replace"));
-    edit.insert("old".to_string(), json!(validated.selection_text));
-    edit.insert("new".to_string(), json!(new_text));
-    edit.insert("occurrence".to_string(), json!(validated.occurrence));
-    let transformed = crate::structured_edit::prepare_structured_apply_text(&loaded, &[edit])?;
-    let mut prepared = crate::candidate::prepare_text_candidate(
-        loaded,
-        transformed.text,
-        1,
-        transformed.match_count,
-        transformed.last_active_old,
-    )?;
+    let (_, target_newline) =
+        crate::verify::parse_newline_policy(&loaded.rule.newline, &loaded.profile.dominant_newline)?;
+    let normalized_new = crate::structured_edit::normalize_newlines(new_text, &target_newline)?;
+    let (updated, match_count, last_active_old) = if validated.selection_text.is_empty() {
+        // E4.3 caret insert: zero-width span; structured replace rejects empty old.
+        let mut updated = String::with_capacity(loaded.text.len() + normalized_new.len());
+        updated.push_str(&loaded.text[..validated.byte_start]);
+        updated.push_str(&normalized_new);
+        updated.push_str(&loaded.text[validated.byte_end..]);
+        (updated, 1usize, String::new())
+    } else {
+        let mut edit = serde_json::Map::new();
+        edit.insert("type".to_string(), json!("replace"));
+        edit.insert("old".to_string(), json!(validated.selection_text));
+        edit.insert("new".to_string(), json!(new_text));
+        edit.insert("occurrence".to_string(), json!(validated.occurrence));
+        let transformed = crate::structured_edit::prepare_structured_apply_text(&loaded, &[edit])?;
+        (
+            transformed.text,
+            transformed.match_count,
+            transformed.last_active_old,
+        )
+    };
+    let updated = crate::structured_edit::apply_newline_write_policy(&loaded.rule.newline, &updated)?;
+    let mut prepared =
+        crate::candidate::prepare_text_candidate(loaded, updated, 1, match_count, last_active_old)?;
     prepared.active_occurrence = validated.occurrence as usize;
     prepared.prior_scope = Some(validated.prior_scope);
     Ok(Value::Object(crate::publication::publish_prepared(
@@ -341,8 +403,44 @@ mod tests {
         let loaded = profile::load_file(&path, None).unwrap();
         let error = mint_selection_token(&path, None, 2, 1, "x", &loaded.profile).unwrap_err();
         assert_eq!(error.code, "selection_token_stale");
-        let error = mint_selection_token(&path, None, 1, 1, "", &loaded.profile).unwrap_err();
+        // Empty text with a non-caret (unequal) range stays fail-closed.
+        let error = mint_selection_token(&path, None, 1, 2, "", &loaded.profile).unwrap_err();
         assert_eq!(error.code, "selection_token_stale");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn caret_mint_validate_inserts_before_line_and_at_eof() {
+        let root = temp_dir("caret");
+        let path = root.join("a.txt");
+        fs::write(&path, "one\ntwo\n").unwrap();
+        let loaded = profile::load_file(&path, None).unwrap();
+
+        let before_two =
+            mint_selection_token(&loaded.path, None, 2, 2, "", &loaded.profile).unwrap();
+        let validated =
+            validate_selection_token_against_loaded(&loaded, None, &before_two).unwrap();
+        assert_eq!(validated.byte_start, validated.byte_end);
+        assert_eq!(validated.byte_start, 4); // after "one\n"
+        assert!(validated.selection_text.is_empty());
+        assert_eq!(validated.token.digest, profile::sha256_hex(b""));
+
+        let at_eof =
+            mint_selection_token(&loaded.path, None, 3, 3, "", &loaded.profile).unwrap();
+        let validated = validate_selection_token_against_loaded(&loaded, None, &at_eof).unwrap();
+        assert_eq!(validated.byte_start, loaded.text.len());
+        assert_eq!(validated.byte_end, loaded.text.len());
+
+        let out_of_range =
+            mint_selection_token(&loaded.path, None, 4, 4, "", &loaded.profile).unwrap();
+        let error =
+            validate_selection_token_against_loaded(&loaded, None, &out_of_range).unwrap_err();
+        assert_eq!(error.code, "selection_token_stale");
+
+        let published = replace_with_selection_token(loaded, None, &before_two, "IN\n").unwrap();
+        assert_eq!(published["changed"], json!(true));
+        assert_eq!(published["verified"]["ok"], json!(true));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "one\nIN\ntwo\n");
         let _ = fs::remove_dir_all(&root);
     }
 

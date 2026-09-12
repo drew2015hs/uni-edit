@@ -1,9 +1,10 @@
-//! Transactional single-file typed apply compiler (E4.0–E4.2 / ADR-0060).
+//! Transactional single-file typed apply compiler (E4.0–E4.3 / ADR-0060).
 //!
-//! Compiles non-overlapping selection-token, unique replaces, whole-scope
-//! successor-proof edits, and strict unified-diff patch fragments against one
-//! immutable snapshot, then builds a single PreparedCandidate for preview or
-//! publish. Legacy sequential apply-spec semantics stay untouched.
+//! Compiles non-overlapping selection-token (including zero-width carets and
+//! empty-text deletes), unique replaces, whole-scope successor-proof edits,
+//! and strict unified-diff patch fragments against one immutable snapshot,
+//! then builds a single PreparedCandidate for preview or publish. Legacy
+//! sequential apply-spec semantics stay untouched.
 
 use crate::candidate::{self, PreparedCandidate};
 use crate::profile::LoadedFile;
@@ -16,7 +17,7 @@ use crate::{UeResult, UniEditError};
 use serde_json::{Map, Value};
 use std::path::PathBuf;
 
-/// One edit accepted by the E4.0–E4.2 snapshot compiler.
+/// One edit accepted by the E4.0–E4.3 snapshot compiler.
 #[derive(Clone, Debug)]
 pub enum TxEdit {
     SelectionToken { token: String, text: String },
@@ -73,7 +74,7 @@ fn empty_edits() -> UniEditError {
     )
 }
 
-/// Parse the typed E4.0–E4.2 `edits` array. Rejects unknown shapes fail-closed.
+/// Parse the typed E4.0–E4.3 `edits` array. Rejects unknown shapes fail-closed.
 pub fn parse_tx_edits(edits: &[Value]) -> UeResult<Vec<TxEdit>> {
     if edits.is_empty() {
         return Err(empty_edits());
@@ -512,7 +513,7 @@ fn materialize_updated_text(snapshot_text: &str, plan: &TransactionalPlan) -> Ue
     Ok(text)
 }
 
-/// Compile E4.0–E4.2 edits against one loaded snapshot into a verified candidate.
+/// Compile E4.0–E4.3 edits against one loaded snapshot into a verified candidate.
 pub fn prepare_transactional_candidate(
     loaded: LoadedFile,
     config_path: Option<&PathBuf>,
@@ -534,7 +535,7 @@ pub fn prepare_transactional_candidate(
     Ok(prepared)
 }
 
-/// Preview the E4.0–E4.2 candidate without writing.
+/// Preview the E4.0–E4.3 candidate without writing.
 pub fn preview_transactional(
     loaded: LoadedFile,
     config_path: Option<&PathBuf>,
@@ -546,7 +547,7 @@ pub fn preview_transactional(
     prepared.preview_payload(max_diff_lines)
 }
 
-/// Publish the E4.0–E4.2 candidate once.
+/// Publish the E4.0–E4.3 candidate once.
 pub fn publish_transactional(
     loaded: LoadedFile,
     config_path: Option<&PathBuf>,
@@ -901,5 +902,85 @@ mod tests {
         };
         assert_eq!(error.code, "invalid_edit");
         assert!(error.message.contains("must not mix"));
+    }
+
+    #[test]
+    fn compiles_caret_insert_and_empty_text_delete() {
+        let root = temp_dir("e43-caret-delete");
+        let file = root.join("a.txt");
+        fs::write(&file, "one\ntwo\nthree\n").unwrap();
+        let loaded = crate::profile::load_file(&file, None).unwrap();
+        let caret = selection_token::mint_selection_token(
+            &loaded.path,
+            None,
+            2,
+            2,
+            "",
+            &loaded.profile,
+        )
+        .unwrap();
+        let delete_token = selection_token::mint_selection_token(
+            &loaded.path,
+            None,
+            3,
+            3,
+            "three\n",
+            &loaded.profile,
+        )
+        .unwrap();
+        let edits = vec![
+            TxEdit::SelectionToken {
+                token: caret,
+                text: "IN\n".into(),
+            },
+            TxEdit::SelectionToken {
+                token: delete_token,
+                text: String::new(),
+            },
+        ];
+        let prepared = prepare_transactional_candidate(loaded, None, &edits, None).unwrap();
+        assert_eq!(prepared.updated_text, "one\nIN\ntwo\n");
+        let scope = prepared.prior_scope.unwrap();
+        assert_eq!(scope.start, 2);
+        assert_eq!(scope.end, 3);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "one\ntwo\nthree\n");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rejects_empty_unique_old_and_bogus_empty_non_caret_token() {
+        let root = temp_dir("e43-bogus-empty");
+        let file = root.join("a.txt");
+        fs::write(&file, "one\ntwo\n").unwrap();
+        let loaded = crate::profile::load_file(&file, None).unwrap();
+
+        let empty_old = vec![TxEdit::UniqueReplace {
+            old: String::new(),
+            new: "x\n".into(),
+            occurrence: None,
+        }];
+        let error = match prepare_transactional_candidate(
+            crate::profile::load_file(&file, None).unwrap(),
+            None,
+            &empty_old,
+            None,
+        ) {
+            Ok(_) => panic!("expected invalid_edit for empty old"),
+            Err(error) => error,
+        };
+        assert_eq!(error.code, "invalid_edit");
+
+        let mint_err = selection_token::mint_selection_token(
+            &loaded.path,
+            None,
+            1,
+            2,
+            "",
+            &loaded.profile,
+        )
+        .unwrap_err();
+        assert_eq!(mint_err.code, "selection_token_stale");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "one\ntwo\n");
+        let _ = fs::remove_dir_all(&root);
     }
 }

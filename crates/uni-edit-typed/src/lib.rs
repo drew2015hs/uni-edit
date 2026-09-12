@@ -224,6 +224,89 @@ fn dispatch_tool(name: &str, args: &Map<String, Value>) -> UeResult<(Value, u8)>
 fn tool_read(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
     let file = optional_absolute_path("file", string_arg(args, "file"))?;
     let config_path = optional_absolute_path("config", string_arg(args, "config"))?;
+    let insert_before = int_arg(args, "insert_before");
+    if insert_before.is_some() {
+        if string_arg(args, "find").is_some()
+            || string_arg(args, "continuation").is_some()
+            || string_arg(args, "lines").is_some()
+        {
+            return Err(UniEditError::new(
+                "invalid_arguments",
+                "insert_before is mutually exclusive with lines, find, and continuation",
+            ));
+        }
+        let file = file.ok_or_else(|| {
+            UniEditError::new(
+                "invalid_arguments",
+                "insert_before requires an absolute file path",
+            )
+        })?;
+        let caret_line = insert_before.unwrap();
+        if caret_line < 1 {
+            return Err(UniEditError::new(
+                "invalid_arguments",
+                "insert_before must be a 1-based line number (or line_count+1 for EOF)",
+            ));
+        }
+        // Establish revision/policy via a minimal read of the first line when
+        // present; empty files still load through the same profile path.
+        let read_args = ReadArgs {
+            file: Some(display_resolved(&file)),
+            config: config_path.as_ref().map(|path| display_resolved(path)),
+            lines: Some("1-1".to_string()),
+            find: None,
+            continuation: None,
+            context: None,
+            occurrence: None,
+            max_bytes: int_arg(args, "max_bytes"),
+            max_tokens: int_arg(args, "max_tokens"),
+            agent: true,
+            json: false,
+        };
+        let output = match read::read_output(read_args) {
+            Ok(output) => output,
+            Err(error) if error.code == "invalid_arguments" || error.code == "target_not_found" => {
+                // Empty or line-less files: fall back to a full agent read for profile.
+                let fallback = ReadArgs {
+                    file: Some(display_resolved(&file)),
+                    config: config_path.as_ref().map(|path| display_resolved(path)),
+                    lines: None,
+                    find: None,
+                    continuation: None,
+                    context: None,
+                    occurrence: None,
+                    max_bytes: int_arg(args, "max_bytes"),
+                    max_tokens: int_arg(args, "max_tokens"),
+                    agent: true,
+                    json: false,
+                };
+                read::read_output(fallback)?
+            }
+            Err(error) => return Err(error),
+        };
+        let mut payload =
+            read::agent_read_result(&output.outcome.payload, &output.outcome.profile);
+        let token = selection_token::mint_selection_token(
+            &file,
+            config_path.as_ref(),
+            caret_line,
+            caret_line,
+            "",
+            &output.outcome.profile,
+        )?;
+        // Fail closed on out-of-range carets before returning a token.
+        let loaded = uni_edit_rs::profile::load_file(&file, config_path.as_ref())?;
+        selection_token::validate_selection_token_against_loaded(
+            &loaded,
+            config_path.as_ref(),
+            &token,
+        )?;
+        payload.insert("selection_token".to_string(), json!(token));
+        payload.insert("insert_before".to_string(), json!(caret_line));
+        let value = with_resolved_path(Value::Object(payload), &file);
+        return Ok((value, 0));
+    }
+
     let read_args = ReadArgs {
         file: file.as_ref().map(|path| display_resolved(path)),
         config: config_path.as_ref().map(|path| display_resolved(path)),
@@ -253,7 +336,8 @@ fn tool_read(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
 /// returned: the requested line span, the matched span of a find, the
 /// returned complete lines of a truncated read, or the full file. Returns
 /// None when no complete selection can be pinned (continuation reads carry
-/// no path argument, so the caller re-reads by path anyway).
+/// no path argument, so the caller re-reads by path anyway). Never invents a
+/// zero-width caret; those are minted only via explicit `insert_before`.
 fn mint_read_token(
     file: Option<&Path>,
     config_path: Option<&PathBuf>,
@@ -310,10 +394,13 @@ fn mint_read_token(
                     .filter_map(|entry| entry.get("text").and_then(Value::as_str))
                     .collect();
             }
+            if text.is_empty() {
+                return Ok(None);
+            }
             (span_start, span_end, text)
         } else if let Some(text) = payload.get("text").and_then(Value::as_str) {
             let count = read::text_line_spans(text).len() as i64;
-            if count == 0 {
+            if count == 0 || text.is_empty() {
                 return Ok(None);
             }
             (1, count, text.to_string())
@@ -609,7 +696,7 @@ fn tool_definitions() -> Value {
     let tools = [
         (
             "uni_edit_read",
-            "Bounded read of a managed file by lines or exact find, returning the revision, risks, visible text, and continuation metadata.",
+            "Bounded read of a managed file by lines or exact find, returning the revision, risks, visible text, and continuation metadata. Use insert_before to mint an explicit zero-width caret selection token (mutually exclusive with lines/find/continuation).",
             json!({
                 "type": "object",
                 "properties": {
@@ -621,6 +708,7 @@ fn tool_definitions() -> Value {
                     "max_bytes": {"type": "integer"},
                     "max_tokens": {"type": "integer"},
                     "continuation": {"type": "string"},
+                    "insert_before": {"type": "integer", "description": "E4.3: mint a zero-width caret token before this 1-based line (line_count+1 for EOF). Mutually exclusive with lines, find, and continuation."},
                     "config": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."}
                 }
             }),
@@ -677,13 +765,13 @@ fn tool_definitions() -> Value {
         ),
         (
             "uni_edit_apply",
-            "Legacy opaque apply-spec string, or E4 transactional single-file apply with absolute file + non-overlapping edits (selection_token/text, successor_proof/text, patch, or old/new). Patch edits require top-level expect_hash.",
+            "Legacy opaque apply-spec string, or E4 transactional single-file apply with absolute file + non-overlapping edits (selection_token/text including caret insert and empty-text delete, successor_proof/text, patch, or old/new). Patch edits require top-level expect_hash.",
             json!({
                 "type": "object",
                 "properties": {
                     "spec": {"type": "string"},
                     "file": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."},
-                    "edits": {"type": "array", "description": "E4 snapshot edits: selection_token+text, successor_proof+text, patch, and/or old+new[,occurrence]."},
+                    "edits": {"type": "array", "description": "E4 snapshot edits: selection_token+text (caret insert or empty-text delete), successor_proof+text, patch, and/or old+new[,occurrence]."},
                     "expect_hash": {"type": "string", "description": "Required when any edit is a patch fragment; must equal the establishing read revision."},
                     "dry_run": {"type": "boolean"},
                     "max_diff_lines": {"type": "integer"},
@@ -693,13 +781,13 @@ fn tool_definitions() -> Value {
         ),
         (
             "uni_edit_preview",
-            "Dry-run legacy apply-spec or E4 transactional single-file edits and render the candidate without writing. Patch edits require top-level expect_hash.",
+            "Dry-run legacy apply-spec or E4 transactional single-file edits (including caret insert and empty-text delete) and render the candidate without writing. Patch edits require top-level expect_hash.",
             json!({
                 "type": "object",
                 "properties": {
                     "spec": {"type": "string"},
                     "file": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."},
-                    "edits": {"type": "array", "description": "E4 snapshot edits: selection_token+text, successor_proof+text, patch, and/or old+new[,occurrence]."},
+                    "edits": {"type": "array", "description": "E4 snapshot edits: selection_token+text (caret insert or empty-text delete), successor_proof+text, patch, and/or old+new[,occurrence]."},
                     "expect_hash": {"type": "string", "description": "Required when any edit is a patch fragment; must equal the establishing read revision."},
                     "max_diff_lines": {"type": "integer"},
                     "config": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."}

@@ -193,8 +193,15 @@ edits that compile strict unified-diff hunks onto the immutable snapshot
 (alone or mixed with E4.0/E4.1 shapes); top-level typed `expect_hash` binds
 patch revision; stale hash, invalid patch grammar, and overlapping spans fail
 closed before any write; preview shares the compiler without minting successor
-fields. Zero-width insert/delete sugar is specified as E4.3; remaining later
-E4 variants stay deferred.
+fields.
+
+Landed on 2026-09-12 as E4.3: `uest1` mint/validate allow empty selection text
+only for line-anchored zero-width carets; typed read mints carets only via
+explicit `insert_before`; transactional apply accepts caret insert and
+empty-`text` delete on exact selections/successor scopes; unique empty-`old`
+and bogus empty non-caret tokens fail closed; preview shares the compiler
+without minting successor fields. Full-file observation reuse remains the
+final E4 slice.
 
 ## Alternatives
 

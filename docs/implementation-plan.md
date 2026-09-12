@@ -297,14 +297,13 @@ live status remains in the active register.
   - Deferred still: zero-width insert/delete sugar promoted as E4.3; CLI
     apply-spec v1/v2 wire changes, cross-file atomicity, full-file observation
     reuse.
-- [ ] E4.3 zero-width insert/delete sugar (A74, ADR-0060)
-  - Acceptance: observed zero-width caret selection tokens insert with
+- [x] E4.3 zero-width insert/delete sugar (A74, ADR-0060)
+  - Complete 2026-09-12: observed zero-width caret selection tokens insert with
     non-empty `text`; exact selections (or successor scopes) delete with empty
     `text`; `uest1` mint/validate allow empty selection text only for line-
-    anchored carets (ADR-0057 amendment); typed read mints carets only for an
-    explicit empty insertion point; unique empty-`old` stays rejected; overlap
-    and bogus empty non-caret fail closed; preview shares the compiler without
-    minting successor fields.
+    anchored carets; typed read mints carets only via explicit `insert_before`;
+    unique empty-`old` stays rejected; overlap and bogus empty non-caret fail
+    closed; preview shares the compiler without minting successor fields.
   - Deferred still: CLI apply-spec v1/v2 wire changes, cross-file atomicity,
     full-file observation reuse.
 
