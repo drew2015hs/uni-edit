@@ -65,11 +65,11 @@ every edit variant:
    opaque `spec` string; agent projection surfaces successor fields.
 
 Deferred beyond E4.0 (still in-scope for later E4 slices, not for this first
-land): changing CLI apply-spec v1/v2 wire semantics, cross-file atomicity
-expansion, and full-file observation reuse. Consuming `successor_proof`
-inside apply edits is specified as the E4.1 slice below. Strict hunk / patch
-fragments inside apply landed as the E4.2 slice below. Zero-width
-insert/delete sugar is specified as the E4.3 slice below.
+land): changing CLI apply-spec v1/v2 wire semantics and cross-file atomicity
+expansion. Consuming `successor_proof` inside apply edits is specified as the
+E4.1 slice below. Strict hunk / patch fragments inside apply landed as the
+E4.2 slice below. Zero-width insert/delete sugar landed as the E4.3 slice
+below. Full-file observation reuse is specified as the E4.4 slice below.
 
 ### E4.1 slice
 
@@ -133,6 +133,24 @@ zero-width carets and exact-selection deletes are first-class sugar:
    `successor_proof` with a unioned `prior_scope` when emission remains
    in-budget.
 
+### E4.4 slice
+
+Allow full-file observation reuse for selection tokens and successor proofs
+when the establishing read (or produced change) truly covers the whole file,
+without inventing authority from truncated observations:
+
+1. A typed read may mint a full-file `uest1` selection token only when the
+   returned observation is complete file content (not a truncated window).
+2. Verified writes may emit a full-file `prior_scope` / `uesp1` successor
+   proof when the union of authoring and produced scopes covers every line of
+   the post-write file, still within the 512-byte envelope.
+3. Oversized full-file proofs fail closed with `successor_proof_too_large`
+   rather than truncating scope or silently omitting the proof fields.
+4. Valid full-file proofs and tokens are consumable by typed replace and
+   transactional apply like any other scope; no new edit shape is introduced.
+5. Preview still does not mint successor proofs. CLI apply-spec v1/v2 wire
+   semantics and cross-file atomicity remain outside E4.
+
 ## Consequences
 
 - Three non-overlapping edits in one observed file become one typed read and
@@ -170,6 +188,10 @@ zero-width carets and exact-selection deletes are first-class sugar:
   selections (or successor scopes) delete with empty `text`; bogus empty
   non-caret tokens and empty unique-`old` remain fail-closed; preview/commit
   candidate bytes match when revision and policy are unchanged.
+- Full-file selection tokens and successor proofs are allowed only for true
+  whole-file observations or produced scopes; truncated reads never invent
+  full-file authority; oversized proofs fail with `successor_proof_too_large`
+  rather than truncating or silently omitting emission.
 
 ## Outcome
 
@@ -200,8 +222,9 @@ only for line-anchored zero-width carets; typed read mints carets only via
 explicit `insert_before`; transactional apply accepts caret insert and
 empty-`text` delete on exact selections/successor scopes; unique empty-`old`
 and bogus empty non-caret tokens fail closed; preview shares the compiler
-without minting successor fields. Full-file observation reuse remains the
-final E4 slice.
+without minting successor fields. Full-file observation reuse is specified as
+E4.4; CLI apply-spec v1/v2 wire changes and cross-file atomicity remain
+outside E4.
 
 ## Alternatives
 
