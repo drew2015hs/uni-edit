@@ -184,7 +184,7 @@ Statuses are `open`, `in_progress`, `done`, or `accepted`. Priorities are P0 (tr
 | A69 | P1 | done | E0–E2 landed with residual honesty gaps: stale `rust-core/` baseline note, thin selection-token fail-closed/encoding coverage, handshake-only typed smoke, incomplete ownership forbid of typed/MCP under `reference/`, and roadmap wording that still required deferred `uest1` fields. | E2.1 hardening on 2026-09-12: ADR-0057/0054 and roadmap document the deferred discrete bindings; typed/core tests thicken emission, encoding/EOF, oversized, and pure policy-drift cases; `ownership_checks` forbids typed/MCP under `reference/`; `certify_typed` exercises absolute read→replace and relative reject; docs and AGENTS.md align with the typed product surface. Package rename and plugin-shipped `mcpServers` remain deferred. |
 | A70 | P1 | done | After a verified write, agents must mechanically re-read before the next edit even when they already hold the exact post-write text uni-edit just published; a bare revision hash is weaker than a scoped successor proof and a pre-write `uest1` token goes stale on the new revision. | E3 landed 2026-09-12: `uesp1` successor proofs emit on verified replace with additive `changed_range`; typed replace consumes `successor_proof`+`text` for in-scope write-then-write without a middle read; fail-closed invalid/stale/too_large/replay/out-of-scope; compact config-root-relative path + base64url digests keep proofs ≤512 bytes on Windows. Full-file reuse and patch/apply consumption remain deferred. |
 | A71 | P1 | done | Several related edits in one already-observed file still force a chain of replaces or an opaque legacy apply JSON string; apply cannot consume selection tokens, compiles edits sequentially on mutating text, and lacks overlap/mixed-revision preflight for the natural one-read multi-edit commit path. | E4.0 landed 2026-09-12: typed `uni_edit_apply` accepts `file`+`edits` beside legacy `spec`; non-overlapping `{selection_token,text}` and optional `{old,new}` compile against one immutable snapshot into one `PreparedCandidate`/publish/verify; overlap/duplicate/mixed-revision fail closed; agent apply projects `changed_range`+`successor_proof` with unioned prior scope. Successor-proof apply consumption, strict hunks, and zero-width insert/delete sugar remain later E4 slices. |
-| A72 | P1 | accepted | E4.0 transactional apply emits successor proofs but cannot consume `successor_proof` inside typed apply edits, so write-then-multi-edit still falls back to replace chains or a middle read when continuing from a prior verified scope. | ADR-0060/E4.1: promote successor-proof apply consumption as the next E4 slice (snapshot-compiled `{successor_proof,text}` whole-scope ops with ADR-0059 scope checks); strict hunks and zero-width sugar remain later E4 slices. |
+| A72 | P1 | done | E4.0 transactional apply emits successor proofs but cannot consume `successor_proof` inside typed apply edits, so write-then-multi-edit still falls back to replace chains or a middle read when continuing from a prior verified scope. | E4.1 landed 2026-09-12: typed transactional apply accepts exclusive `{successor_proof,text}` whole-scope edits (alone or mixed with E4.0 shapes) against one immutable snapshot; ADR-0059 path/policy/revision/scope checks fail closed before write; preview shares the compiler without minting successor fields; agent apply still emits `changed_range`+`successor_proof`. Strict hunks and zero-width sugar remain later E4 slices. |
 
 ## Stage 1 - trustworthy write boundary
 
@@ -420,10 +420,10 @@ With S3.0 and S3.1 complete, the active ordering is:
   E2.1 (A69) hardened those foundations on 2026-09-12; E3 (A70, ADR-0059)
   landed on 2026-09-12 with `uesp1` successor proofs for in-scope
   write-then-write. E4.0 (A71, ADR-0060) landed on 2026-09-12 with
-  snapshot-compiled transactional single-file typed apply; E4.1 (A72) is
-  promoted under ADR-0060 for successor-proof apply consumption; remaining
-  later E4 slices and E5-E7 remain proposal-only until each is individually
-  promoted through an accepted ADR, this register, and the execution mirror.
+  snapshot-compiled transactional single-file typed apply; E4.1 (A72) landed
+  under ADR-0060 for successor-proof apply consumption; remaining later E4
+  slices and E5-E7 remain proposal-only until each is individually promoted
+  through an accepted ADR, this register, and the execution mirror.
 
 Python remains directly runnable as the differential oracle, but the installed
 product has no Python fallback. Each S4 item closed through a dedicated commit

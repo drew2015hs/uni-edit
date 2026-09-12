@@ -272,16 +272,17 @@ live status remains in the active register.
     candidate/publish/verify; overlap/duplicate/mixed-revision fail
     closed; preview shares the compiler; agent apply emits
     `changed_range`+`successor_proof` with unioned prior scope.
-  - Deferred beyond E4.0: successor-proof apply consumption is promoted as
-    E4.1 (A72); strict hunks, zero-width insert/delete sugar, and later
-    full-E4 variants remain later slices.
-- [ ] E4.1 successor-proof apply consumption (A72, ADR-0060)
-  - Acceptance: typed transactional apply accepts non-overlapping
-    `{successor_proof, text}` edits (alone or mixed with E4.0
+  - Deferred beyond E4.0: successor-proof apply consumption landed as E4.1
+    (A72); strict hunks, zero-width insert/delete sugar, and later full-E4
+    variants remain later slices.
+- [x] E4.1 successor-proof apply consumption (A72, ADR-0060)
+  - Complete 2026-09-12: typed transactional apply accepts non-overlapping
+    `{successor_proof, text}` whole-scope edits (alone or mixed with E4.0
     selection-token / exact-unique ops) against one immutable snapshot;
     ADR-0059 scope/path/policy/revision checks fail closed before write;
-    one candidate/publish/verify; agent apply still emits
-    `changed_range`+`successor_proof` with unioned prior scope.
+    one candidate/publish/verify; preview shares the compiler without minting
+    successor fields; agent apply still emits `changed_range`+`successor_proof`
+    with unioned prior scope.
   - Deferred still: strict hunks, zero-width insert/delete sugar, CLI
     apply-spec v1/v2 wire changes, cross-file atomicity, full-file
     observation reuse.

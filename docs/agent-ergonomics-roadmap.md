@@ -8,9 +8,9 @@ ergonomics stages.
 
 E0 and E0-R are promoted as accepted prerequisite stages under ADR-0054
 (E0, A64) and ADR-0055 (E0-R, A65). E1–E4 (plus E1.1 / E2.1) are landed under
-ADR-0056/0057/0059/0060; E4.0 is the first accepted slice of ADR-0060 (A71),
-and E4.1 (A72) is promoted under the same ADR for successor-proof apply
-consumption. Their canonical status lives in
+ADR-0056/0057/0059/0060; E4.0 and E4.1 are accepted slices of ADR-0060 (A71,
+A72), with E4.1 landing successor-proof apply consumption. Their canonical
+status lives in
 [the active audit register](findings/2026-07-23-deep-audit-and-roadmap.md), and
 execution is mirrored in [the implementation plan](implementation-plan.md).
 Remaining later E4 slices and E5-E7 remain a prioritized proposal, not a

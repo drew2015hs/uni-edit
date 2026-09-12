@@ -674,13 +674,13 @@ fn tool_definitions() -> Value {
         ),
         (
             "uni_edit_apply",
-            "Legacy opaque apply-spec string, or E4.0 transactional single-file apply with absolute file + non-overlapping edits (selection_token/text or old/new).",
+            "Legacy opaque apply-spec string, or E4 transactional single-file apply with absolute file + non-overlapping edits (selection_token/text, successor_proof/text, or old/new).",
             json!({
                 "type": "object",
                 "properties": {
                     "spec": {"type": "string"},
                     "file": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."},
-                    "edits": {"type": "array", "description": "E4.0 snapshot edits: selection_token+text and/or old+new[,occurrence]."},
+                    "edits": {"type": "array", "description": "E4 snapshot edits: selection_token+text, successor_proof+text, and/or old+new[,occurrence]."},
                     "dry_run": {"type": "boolean"},
                     "max_diff_lines": {"type": "integer"},
                     "config": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."}
@@ -689,13 +689,13 @@ fn tool_definitions() -> Value {
         ),
         (
             "uni_edit_preview",
-            "Dry-run legacy apply-spec or E4.0 transactional single-file edits and render the candidate without writing.",
+            "Dry-run legacy apply-spec or E4 transactional single-file edits and render the candidate without writing.",
             json!({
                 "type": "object",
                 "properties": {
                     "spec": {"type": "string"},
                     "file": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."},
-                    "edits": {"type": "array", "description": "E4.0 snapshot edits: selection_token+text and/or old+new[,occurrence]."},
+                    "edits": {"type": "array", "description": "E4 snapshot edits: selection_token+text, successor_proof+text, and/or old+new[,occurrence]."},
                     "max_diff_lines": {"type": "integer"},
                     "config": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."}
                 }

@@ -64,7 +64,8 @@ fail with an actionable out-of-scope error and do not write. External
 modification, policy or config drift, path replacement, replay after a further
 write, malformed proofs, and oversized proofs fail closed.
 
-patch / apply / create consumption and full-file reuse remain deferred.
+patch / create consumption and full-file reuse remain deferred. Typed apply
+consumption of successor proofs is specified and landed as ADR-0060 E4.1.
 E4 transactional multi-edit is specified in ADR-0060.
 
 ## Consequences
@@ -97,7 +98,8 @@ additive `changed_range` and `successor_proof`, and typed replace consumes
 `successor_proof` plus new text for in-scope write-then-write without a middle
 read. The fail-closed matrix (tampered/truncated, cross-path, external mutate,
 replay, policy drift, oversized) is covered by core unit and typed conformance
-tests. Full-file reuse and patch/apply/create consumption remain deferred.
+tests. Full-file reuse and patch/create consumption remain deferred; typed
+apply consumption landed as ADR-0060 E4.1.
 
 ## Alternatives considered
 

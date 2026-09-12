@@ -1,8 +1,9 @@
-//! Transactional single-file typed apply compiler (E4.0 / ADR-0060).
+//! Transactional single-file typed apply compiler (E4.0 / E4.1 / ADR-0060).
 //!
-//! Compiles non-overlapping selection-token and unique replaces against one
-//! immutable snapshot, then builds a single PreparedCandidate for preview or
-//! publish. Legacy sequential apply-spec semantics stay untouched.
+//! Compiles non-overlapping selection-token, unique replaces, and whole-scope
+//! successor-proof edits against one immutable snapshot, then builds a single
+//! PreparedCandidate for preview or publish. Legacy sequential apply-spec
+//! semantics stay untouched.
 
 use crate::candidate::{self, PreparedCandidate};
 use crate::profile::LoadedFile;
@@ -14,7 +15,7 @@ use crate::{UeResult, UniEditError};
 use serde_json::{Map, Value};
 use std::path::PathBuf;
 
-/// One edit accepted by the E4.0 snapshot compiler.
+/// One edit accepted by the E4.0 / E4.1 snapshot compiler.
 #[derive(Clone, Debug)]
 pub enum TxEdit {
     SelectionToken { token: String, text: String },
@@ -23,6 +24,7 @@ pub enum TxEdit {
         new: String,
         occurrence: Option<i64>,
     },
+    SuccessorProof { proof: String, text: String },
 }
 
 #[derive(Clone, Debug)]
@@ -69,7 +71,7 @@ fn empty_edits() -> UniEditError {
     )
 }
 
-/// Parse the typed E4.0 `edits` array. Rejects unknown shapes fail-closed.
+/// Parse the typed E4.0 / E4.1 `edits` array. Rejects unknown shapes fail-closed.
 pub fn parse_tx_edits(edits: &[Value]) -> UeResult<Vec<TxEdit>> {
     if edits.is_empty() {
         return Err(empty_edits());
@@ -81,19 +83,31 @@ pub fn parse_tx_edits(edits: &[Value]) -> UeResult<Vec<TxEdit>> {
             invalid_edit(format!("edit #{index} must be a JSON object"))
         })?;
         let has_token = object.contains_key("selection_token");
+        let has_proof = object.contains_key("successor_proof");
         let has_old = object.contains_key("old");
         let has_new = object.contains_key("new");
+        let shape_count = usize::from(has_token) + usize::from(has_proof) + usize::from(has_old || has_new);
+        if shape_count > 1 {
+            return Err(invalid_edit(format!(
+                "edit #{index} must not mix selection_token, successor_proof, and old/new"
+            )));
+        }
         if has_token {
-            if has_old || has_new {
-                return Err(invalid_edit(format!(
-                    "edit #{index} must not mix selection_token with old/new"
-                )));
-            }
             let token = require_edit_string(object, "selection_token", index)?;
             let text = require_edit_string(object, "text", index)?;
             reject_unknown_keys(object, &["selection_token", "text"], index)?;
             parsed.push(TxEdit::SelectionToken {
                 token: token.to_string(),
+                text: text.to_string(),
+            });
+            continue;
+        }
+        if has_proof {
+            let proof = require_edit_string(object, "successor_proof", index)?;
+            let text = require_edit_string(object, "text", index)?;
+            reject_unknown_keys(object, &["successor_proof", "text"], index)?;
+            parsed.push(TxEdit::SuccessorProof {
+                proof: proof.to_string(),
                 text: text.to_string(),
             });
             continue;
@@ -111,7 +125,7 @@ pub fn parse_tx_edits(edits: &[Value]) -> UeResult<Vec<TxEdit>> {
             continue;
         }
         return Err(invalid_edit(format!(
-            "edit #{index} requires selection_token+text or old+new"
+            "edit #{index} requires selection_token+text, successor_proof+text, or old+new"
         )));
     }
     Ok(parsed)
@@ -248,13 +262,42 @@ fn compile_transactional_edits(
                     edit_index: index,
                 });
             }
+            TxEdit::SuccessorProof { proof, text } => {
+                let validated = successor_proof::validate_successor_proof_against_loaded(
+                    loaded,
+                    config_path,
+                    proof,
+                )?;
+                // Proof revision is b64url(sha256); normalize tracking to hex like tokens.
+                match &expected_revision {
+                    None => expected_revision = Some(loaded.profile.sha256.clone()),
+                    Some(revision) if revision == &loaded.profile.sha256 => {}
+                    Some(_) => {
+                        return Err(mixed_revision(format!(
+                            "edit #{index} successor proof revision differs from earlier edits"
+                        )));
+                    }
+                }
+                let normalized_new =
+                    structured_edit::normalize_newlines(text, &target_newline)?;
+                match_count += 1;
+                spans.push(CompiledSpan {
+                    byte_start: validated.byte_start,
+                    byte_end: validated.byte_end,
+                    old_text: validated.scoped_text,
+                    new_text: normalized_new,
+                    occurrence: validated.occurrence as usize,
+                    prior_scope: Some(validated.prior_scope),
+                    edit_index: index,
+                });
+            }
         }
     }
 
     if let Some(revision) = expected_revision.as_ref() {
         if revision != &loaded.profile.sha256 {
             return Err(mixed_revision(
-                "selection token revision does not match the loaded snapshot",
+                "bound edit revision does not match the loaded snapshot",
             ));
         }
     }
@@ -544,5 +587,113 @@ mod tests {
         let scope = prepared.prior_scope.unwrap();
         assert_eq!(scope.start, 1);
         assert_eq!(scope.end, 3);
+    }
+
+    #[test]
+    fn compiles_successor_proof_whole_scope_edit() {
+        let root = temp_dir("proof-ok");
+        let file = root.join("a.txt");
+        fs::write(&file, "one\ntwo\nthree\n").unwrap();
+        let loaded = crate::profile::load_file(&file, None).unwrap();
+        let proof = successor_proof::mint_successor_proof(
+            &loaded.path,
+            None,
+            successor_proof::LineRange::new(2, 2).unwrap(),
+            "two\n",
+            &loaded.profile,
+        )
+        .unwrap();
+        let edits = vec![TxEdit::SuccessorProof {
+            proof,
+            text: "TWO\n".into(),
+        }];
+        let prepared = prepare_transactional_candidate(loaded, None, &edits).unwrap();
+        assert_eq!(prepared.updated_text, "one\nTWO\nthree\n");
+        let scope = prepared.prior_scope.unwrap();
+        assert_eq!(scope.start, 2);
+        assert_eq!(scope.end, 2);
+    }
+
+    #[test]
+    fn rejects_mixed_proof_and_token_in_one_edit_object() {
+        let error = match parse_tx_edits(&[serde_json::json!({
+            "successor_proof": "uesp1.x.y",
+            "selection_token": "uest1.x.y",
+            "text": "nope\n"
+        })]) {
+            Ok(_) => panic!("expected invalid_edit"),
+            Err(error) => error,
+        };
+        assert_eq!(error.code, "invalid_edit");
+        assert!(error.message.contains("must not mix"));
+    }
+
+    #[test]
+    fn rejects_stale_successor_proof_before_write() {
+        let root = temp_dir("proof-stale");
+        let file = root.join("a.txt");
+        fs::write(&file, "one\ntwo\n").unwrap();
+        let loaded = crate::profile::load_file(&file, None).unwrap();
+        let proof = successor_proof::mint_successor_proof(
+            &loaded.path,
+            None,
+            successor_proof::LineRange::new(1, 1).unwrap(),
+            "one\n",
+            &loaded.profile,
+        )
+        .unwrap();
+        fs::write(&file, "changed\ntwo\n").unwrap();
+        let loaded = crate::profile::load_file(&file, None).unwrap();
+        let edits = vec![TxEdit::SuccessorProof {
+            proof,
+            text: "ONE\n".into(),
+        }];
+        let error = match prepare_transactional_candidate(loaded, None, &edits) {
+            Ok(_) => panic!("expected successor_proof_replay"),
+            Err(error) => error,
+        };
+        assert_eq!(error.code, "successor_proof_replay");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "changed\ntwo\n");
+    }
+
+    #[test]
+    fn rejects_overlapping_proof_and_token_before_write() {
+        let root = temp_dir("proof-overlap");
+        let file = root.join("a.txt");
+        fs::write(&file, "one\ntwo\nthree\n").unwrap();
+        let loaded = crate::profile::load_file(&file, None).unwrap();
+        let proof = successor_proof::mint_successor_proof(
+            &loaded.path,
+            None,
+            successor_proof::LineRange::new(1, 2).unwrap(),
+            "one\ntwo\n",
+            &loaded.profile,
+        )
+        .unwrap();
+        let token = selection_token::mint_selection_token(
+            &loaded.path,
+            None,
+            2,
+            3,
+            "two\nthree\n",
+            &loaded.profile,
+        )
+        .unwrap();
+        let edits = vec![
+            TxEdit::SuccessorProof {
+                proof,
+                text: "A\nB\n".into(),
+            },
+            TxEdit::SelectionToken {
+                token,
+                text: "B\nC\n".into(),
+            },
+        ];
+        let error = match prepare_transactional_candidate(loaded, None, &edits) {
+            Ok(_) => panic!("expected overlapping_edit"),
+            Err(error) => error,
+        };
+        assert_eq!(error.code, "overlapping_edit");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "one\ntwo\nthree\n");
     }
 }

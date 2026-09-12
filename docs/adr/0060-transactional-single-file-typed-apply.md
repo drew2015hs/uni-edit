@@ -128,8 +128,14 @@ Typed `uni_edit_apply` / `uni_edit_preview` accept `file`+`edits` mutually
 exclusive with legacy `spec`; overlap, duplicate range, and mixed revision fail
 closed before any write; agent apply projects additive `changed_range` and
 `successor_proof` with a unioned prior-scope envelope. Legacy v1/v2 sequential
-apply remains intact. Successor-proof apply consumption, strict hunks, and
-zero-width insert/delete sugar remain deferred later E4 slices.
+apply remains intact.
+
+Landed on 2026-09-12 as E4.1: the same compiler accepts exclusive
+`{successor_proof, text}` whole-scope edits (alone or mixed with E4.0 shapes),
+reusing ADR-0059 validation without publishing from the compiler; stale,
+replay, overlap, and mixed shapes fail closed before any write; preview
+compiles proof edits without minting successor fields. Strict hunks, zero-width
+insert/delete sugar, and remaining later E4 variants stay deferred.
 
 ## Alternatives
 

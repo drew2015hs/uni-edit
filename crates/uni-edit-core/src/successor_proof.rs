@@ -385,7 +385,7 @@ pub fn decode_successor_proof(proof: &str) -> UeResult<SuccessorProof> {
     Ok(proof)
 }
 
-fn validate_proof_against_loaded(
+fn validate_proof_bindings(
     loaded: &LoadedFile,
     config_path: Option<&PathBuf>,
     parsed: &SuccessorProof,
@@ -425,6 +425,49 @@ fn validate_proof_against_loaded(
         ));
     }
     Ok(scope)
+}
+
+/// A successor proof validated against one loaded snapshot without publishing.
+#[derive(Debug)]
+pub struct ValidatedSuccessor {
+    pub proof: SuccessorProof,
+    pub byte_start: usize,
+    pub byte_end: usize,
+    pub scoped_text: String,
+    pub occurrence: i64,
+    pub prior_scope: LineRange,
+}
+
+/// Validate a successor proof against the freshly loaded file without publishing.
+pub fn validate_successor_proof_against_loaded(
+    loaded: &LoadedFile,
+    config_path: Option<&PathBuf>,
+    proof_text: &str,
+) -> UeResult<ValidatedSuccessor> {
+    let parsed = decode_successor_proof(proof_text)?;
+    let scope = validate_proof_bindings(loaded, config_path, &parsed)?;
+    let scoped_text = slice_line_range(&loaded.text, scope)?.to_string();
+    let spans = read::text_line_spans(&loaded.text);
+    let byte_start = spans[(scope.start - 1) as usize].0;
+    let byte_end = spans[(scope.end - 1) as usize].1;
+    let mut occurrence: i64 = 1;
+    let mut from = 0usize;
+    while let Some(position) = loaded.text[from..].find(&scoped_text) {
+        let absolute = from + position;
+        if absolute >= byte_start {
+            break;
+        }
+        occurrence += 1;
+        from = absolute + scoped_text.len();
+    }
+    Ok(ValidatedSuccessor {
+        proof: parsed,
+        byte_start,
+        byte_end,
+        scoped_text,
+        occurrence,
+        prior_scope: scope,
+    })
 }
 
 /// Ensure `old` lies entirely inside `scope` and return its 1-based occurrence
@@ -504,25 +547,13 @@ pub fn replace_with_successor_proof(
     proof_text: &str,
     new_text: &str,
 ) -> UeResult<Value> {
-    let parsed = decode_successor_proof(proof_text)?;
-    let scope = validate_proof_against_loaded(&loaded, config_path, &parsed)?;
-    let scoped_text = slice_line_range(&loaded.text, scope)?.to_string();
-    let mut occurrence: i64 = 1;
-    let mut from = 0usize;
-    let selection_start = read::text_line_spans(&loaded.text)[(scope.start - 1) as usize].0;
-    while let Some(position) = loaded.text[from..].find(&scoped_text) {
-        let absolute = from + position;
-        if absolute >= selection_start {
-            break;
-        }
-        occurrence += 1;
-        from = absolute + scoped_text.len();
-    }
+    let validated =
+        validate_successor_proof_against_loaded(&loaded, config_path, proof_text)?;
     let mut edit = Map::new();
     edit.insert("type".to_string(), json!("replace"));
-    edit.insert("old".to_string(), json!(scoped_text));
+    edit.insert("old".to_string(), json!(validated.scoped_text));
     edit.insert("new".to_string(), json!(new_text));
-    edit.insert("occurrence".to_string(), json!(occurrence));
+    edit.insert("occurrence".to_string(), json!(validated.occurrence));
     let transformed = crate::structured_edit::prepare_structured_apply_text(&loaded, &[edit])?;
     let mut prepared = crate::candidate::prepare_text_candidate(
         loaded,
@@ -531,8 +562,8 @@ pub fn replace_with_successor_proof(
         transformed.match_count,
         transformed.last_active_old,
     )?;
-    prepared.active_occurrence = occurrence as usize;
-    prepared.prior_scope = Some(scope);
+    prepared.active_occurrence = validated.occurrence as usize;
+    prepared.prior_scope = Some(validated.prior_scope);
     Ok(Value::Object(crate::publication::publish_prepared(
         &prepared,
     )?))
