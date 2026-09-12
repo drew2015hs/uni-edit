@@ -341,7 +341,10 @@ live status remains in the active register.
   - Complete 2026-09-13: core `uect1` candidate tokens (max 1024 bytes, ≤8)
     mint from find and patch-resolver ambiguity; typed replace exclusive
     `{candidate_token,text}` consume; oversized mint omit+`candidates_truncated`;
-    `locations` retained; occurrence and zero-fuzz patch unchanged; A78 stays
-    accepted through E7.0; E7.1 narrowing/TxEdit deferred.
+    `locations` retained; occurrence and zero-fuzz patch unchanged.
+- [x] E7.1 candidate-token narrowing and TxEdit (A78, ADR-0063)
+  - Complete 2026-09-13: exact find-side narrowing filters candidates without
+    auto-picking; `TxEdit::CandidateToken` consumed by transactional
+    apply/preview; destination E7 complete and A78 done; residual A30/S3.2 only.
 
 Each checked item requires focused tests, relevant full regression, an ADR or ADR amendment, documentation/status updates, and a dedicated commit.

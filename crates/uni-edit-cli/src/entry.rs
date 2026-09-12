@@ -118,6 +118,26 @@ pub fn parse_read_args(rest: &[String]) -> UeResult<ReadArgs> {
             "--occurrence" => {
                 args.occurrence = Some(int_value(rest, &mut index, attached, "--occurrence")?)
             }
+            "--within-lines" => {
+                let spec = flag_value(rest, &mut index, attached)?;
+                args.narrowing.within_lines =
+                    Some(uni_edit_rs::narrowing::parse_within_lines_spec(&spec)?);
+            }
+            "--after-anchor" => {
+                args.narrowing.after_anchor = Some(flag_value(rest, &mut index, attached)?);
+            }
+            "--before-anchor" => {
+                args.narrowing.before_anchor = Some(flag_value(rest, &mut index, attached)?);
+            }
+            "--enclosing" => {
+                args.narrowing.enclosing = Some(flag_value(rest, &mut index, attached)?);
+            }
+            "--context-before" => {
+                args.narrowing.context_before = Some(flag_value(rest, &mut index, attached)?);
+            }
+            "--context-after" => {
+                args.narrowing.context_after = Some(flag_value(rest, &mut index, attached)?);
+            }
             "--max-bytes" => {
                 args.max_bytes = Some(int_value(rest, &mut index, attached, "--max-bytes")?)
             }

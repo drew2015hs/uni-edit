@@ -230,6 +230,31 @@ fn dispatch_tool(name: &str, args: &Map<String, Value>) -> UeResult<(Value, u8)>
     }
 }
 
+
+fn find_narrowing_from_args(args: &Map<String, Value>) -> UeResult<uni_edit_rs::narrowing::FindNarrowing> {
+    let mut narrowing = uni_edit_rs::narrowing::FindNarrowing::default();
+    if let Some(spec) = string_arg(args, "within_lines") {
+        narrowing.within_lines = Some(uni_edit_rs::narrowing::parse_within_lines_spec(spec)?);
+    }
+    if let Some(value) = string_arg(args, "after_anchor") {
+        narrowing.after_anchor = Some(value.to_string());
+    }
+    if let Some(value) = string_arg(args, "before_anchor") {
+        narrowing.before_anchor = Some(value.to_string());
+    }
+    if let Some(value) = string_arg(args, "enclosing") {
+        narrowing.enclosing = Some(value.to_string());
+    }
+    if let Some(value) = string_arg(args, "context_before") {
+        narrowing.context_before = Some(value.to_string());
+    }
+    if let Some(value) = string_arg(args, "context_after") {
+        narrowing.context_after = Some(value.to_string());
+    }
+    uni_edit_rs::narrowing::validate_find_narrowing(&narrowing)?;
+    Ok(narrowing)
+}
+
 fn tool_read(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
     let file = optional_absolute_path("file", string_arg(args, "file"))?;
     let config_path = optional_absolute_path("config", string_arg(args, "config"))?;
@@ -238,10 +263,11 @@ fn tool_read(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
         if string_arg(args, "find").is_some()
             || string_arg(args, "continuation").is_some()
             || string_arg(args, "lines").is_some()
+            || find_narrowing_from_args(args)?.has_any()
         {
             return Err(UniEditError::new(
                 "invalid_arguments",
-                "insert_before is mutually exclusive with lines, find, and continuation",
+                "insert_before is mutually exclusive with lines, find, continuation, and narrowing",
             ));
         }
         let file = file.ok_or_else(|| {
@@ -269,6 +295,7 @@ fn tool_read(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
             occurrence: None,
             max_bytes: int_arg(args, "max_bytes"),
             max_tokens: int_arg(args, "max_tokens"),
+            narrowing: Default::default(),
             agent: true,
             json: false,
         };
@@ -286,6 +313,7 @@ fn tool_read(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
                     occurrence: None,
                     max_bytes: int_arg(args, "max_bytes"),
                     max_tokens: int_arg(args, "max_tokens"),
+                    narrowing: Default::default(),
                     agent: true,
                     json: false,
                 };
@@ -326,6 +354,7 @@ fn tool_read(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
         occurrence: int_arg(args, "occurrence"),
         max_bytes: int_arg(args, "max_bytes"),
         max_tokens: int_arg(args, "max_tokens"),
+        narrowing: find_narrowing_from_args(args)?,
         agent: true,
         json: false,
     };
@@ -816,7 +845,7 @@ fn tool_definitions() -> Value {
     let tools = [
         (
             "uni_edit_read",
-            "Bounded read of a managed file by lines or exact find, returning the revision, risks, visible text, and continuation metadata. Use insert_before to mint an explicit zero-width caret selection token (mutually exclusive with lines/find/continuation).",
+            "Bounded read of a managed file by lines or exact find, returning the revision, risks, visible text, and continuation metadata. Exact find-side narrowing (within_lines/after_anchor/before_anchor/enclosing/context_before/context_after) filters candidates without auto-picking (E7.1). Use insert_before to mint an explicit zero-width caret selection token (mutually exclusive with lines/find/continuation/narrowing).",
             json!({
                 "type": "object",
                 "properties": {
@@ -825,10 +854,16 @@ fn tool_definitions() -> Value {
                     "find": {"type": "string"},
                     "occurrence": {"type": "integer"},
                     "context": {"type": "integer"},
+                    "within_lines": {"type": "string", "description": "E7.1 exact find narrowing: START-END or N line range."},
+                    "after_anchor": {"type": "string", "description": "E7.1 exact find narrowing: keep matches after this literal."},
+                    "before_anchor": {"type": "string", "description": "E7.1 exact find narrowing: keep matches before this literal."},
+                    "enclosing": {"type": "string", "description": "E7.1 exact find narrowing: keep matches contained in this literal."},
+                    "context_before": {"type": "string", "description": "E7.1 exact find narrowing: bytes immediately before the match."},
+                    "context_after": {"type": "string", "description": "E7.1 exact find narrowing: bytes immediately after the match."},
                     "max_bytes": {"type": "integer"},
                     "max_tokens": {"type": "integer"},
                     "continuation": {"type": "string"},
-                    "insert_before": {"type": "integer", "description": "E4.3: mint a zero-width caret token before this 1-based line (line_count+1 for EOF). Mutually exclusive with lines, find, and continuation."},
+                    "insert_before": {"type": "integer", "description": "E4.3: mint a zero-width caret token before this 1-based line (line_count+1 for EOF). Mutually exclusive with lines, find, continuation, and narrowing."},
                     "config": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."}
                 }
             }),
@@ -903,13 +938,13 @@ fn tool_definitions() -> Value {
         ),
         (
             "uni_edit_apply",
-            "Legacy opaque apply-spec string, or E4 transactional single-file apply with absolute file + non-overlapping edits (selection_token/text including caret insert and empty-text delete, successor_proof/text, patch, or old/new). Patch edits require top-level expect_hash.",
+            "Legacy opaque apply-spec string, or E4–E7.1 transactional single-file apply with absolute file + non-overlapping edits (selection_token/text, candidate_token/text, successor_proof/text, patch, or old/new). Patch edits require top-level expect_hash. Preview never mints successor proofs.",
             json!({
                 "type": "object",
                 "properties": {
                     "spec": {"type": "string"},
                     "file": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."},
-                    "edits": {"type": "array", "description": "E4 snapshot edits: selection_token+text (caret insert or empty-text delete), successor_proof+text, patch, and/or old+new[,occurrence]."},
+                    "edits": {"type": "array", "description": "E4–E7.1 snapshot edits: selection_token+text, candidate_token+text, successor_proof+text, patch, and/or old+new[,occurrence]."},
                     "expect_hash": {"type": "string", "description": "Required when any edit is a patch fragment; must equal the establishing read revision."},
                     "dry_run": {"type": "boolean"},
                     "max_diff_lines": {"type": "integer"},
@@ -919,13 +954,13 @@ fn tool_definitions() -> Value {
         ),
         (
             "uni_edit_preview",
-            "Dry-run legacy apply-spec or E4 transactional single-file edits (including caret insert and empty-text delete) and render the candidate without writing. Patch edits require top-level expect_hash.",
+            "Dry-run legacy apply-spec or E4–E7.1 transactional single-file edits and render the candidate without writing. Never mints successor proofs. Patch edits require top-level expect_hash.",
             json!({
                 "type": "object",
                 "properties": {
                     "spec": {"type": "string"},
                     "file": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."},
-                    "edits": {"type": "array", "description": "E4 snapshot edits: selection_token+text (caret insert or empty-text delete), successor_proof+text, patch, and/or old+new[,occurrence]."},
+                    "edits": {"type": "array", "description": "E4–E7.1 snapshot edits: selection_token+text, candidate_token+text, successor_proof+text, patch, and/or old+new[,occurrence]."},
                     "expect_hash": {"type": "string", "description": "Required when any edit is a patch fragment; must equal the establishing read revision."},
                     "max_diff_lines": {"type": "integer"},
                     "config": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."}

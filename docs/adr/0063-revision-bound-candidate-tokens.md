@@ -46,11 +46,10 @@ If minting a token would exceed 1024 bytes, fail closed for that candidate:
 omit the token field and report truncation/guidance (`candidates_truncated` /
 note) rather than minting truncated authority.
 
-### E7.1 slice (deferred)
+### E7.1 slice (landed)
 
-Exact narrowing selectors plus transactional apply consumption of
-`CandidateToken`. A78 stays accepted through E7.0 and closes when destination
-E7 completes.
+Exact find-side narrowing selectors plus transactional apply consumption of
+`CandidateToken`. A78 closes when destination E7 completes with this slice.
 
 ## Consequences
 
@@ -58,7 +57,7 @@ E7 completes.
 - Tokens expire on path, policy, revision, or byte-profile drift; they never
   authorize guessing among candidates.
 - Zero-fuzz `patch` and existing occurrence replace remain unchanged.
-- E7.1 can add narrowing and apply sugar on a stable `uect1` foundation.
+- E7.1 added exact narrowing and `TxEdit::CandidateToken` on the stable `uect1` foundation.
 
 ## Acceptance criteria
 
@@ -74,8 +73,12 @@ E7 completes.
 
 E7.0 landed 2026-09-13 under A78 / ADR-0063: `uect1` mint/emit from find and
 resolver `ambiguous_match`, exclusive typed replace `{candidate_token,text}`,
-fail-closed oversized mint, compatibility `locations` retained. Destination
-narrowing and `TxEdit::CandidateToken` remain E7.1; A78 stays accepted until then.
+fail-closed oversized mint, compatibility `locations` retained. E7.1 landed
+2026-09-13 under the same ADR: exact find-side narrowing
+(`within_lines`/`after_anchor`/`before_anchor`/`enclosing`/`context_before`/
+`context_after`) filters candidates without auto-picking, and
+`TxEdit::CandidateToken` is consumed by transactional apply/preview. Destination
+E7 complete; A78 done. Residual backlog remains A30 / S3.2 only; no E8.
 
 ## Alternatives considered
 

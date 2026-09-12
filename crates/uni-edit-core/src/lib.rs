@@ -21,6 +21,7 @@ pub mod profile;
 pub mod publication;
 pub mod quick_replace;
 pub mod read;
+pub mod narrowing;
 pub mod candidate_token;
 pub mod selection_token;
 pub mod successor_proof;
@@ -75,6 +76,8 @@ pub struct ReadArgs {
     pub occurrence: Option<i64>,
     pub max_bytes: Option<i64>,
     pub max_tokens: Option<i64>,
+    /// Exact find-side narrowing (E7.1). Ignored when `find` is absent.
+    pub narrowing: crate::narrowing::FindNarrowing,
     pub agent: bool,
     pub json: bool,
 }

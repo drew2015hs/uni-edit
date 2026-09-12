@@ -7,6 +7,7 @@
 //! sequential apply-spec semantics stay untouched.
 
 use crate::candidate::{self, PreparedCandidate};
+use crate::candidate_token;
 use crate::profile::LoadedFile;
 use crate::selection_token;
 use crate::structured_edit;
@@ -17,10 +18,11 @@ use crate::{UeResult, UniEditError};
 use serde_json::{Map, Value};
 use std::path::PathBuf;
 
-/// One edit accepted by the E4.0–E4.3 snapshot compiler.
+/// One edit accepted by the E4.0–E7.1 snapshot compiler.
 #[derive(Clone, Debug)]
 pub enum TxEdit {
     SelectionToken { token: String, text: String },
+    CandidateToken { token: String, text: String },
     UniqueReplace {
         old: String,
         new: String,
@@ -74,7 +76,7 @@ fn empty_edits() -> UniEditError {
     )
 }
 
-/// Parse the typed E4.0–E4.3 `edits` array. Rejects unknown shapes fail-closed.
+/// Parse the typed E4.0–E7.1 `edits` array. Rejects unknown shapes fail-closed.
 pub fn parse_tx_edits(edits: &[Value]) -> UeResult<Vec<TxEdit>> {
     if edits.is_empty() {
         return Err(empty_edits());
@@ -86,17 +88,19 @@ pub fn parse_tx_edits(edits: &[Value]) -> UeResult<Vec<TxEdit>> {
             invalid_edit(format!("edit #{index} must be a JSON object"))
         })?;
         let has_token = object.contains_key("selection_token");
+        let has_candidate = object.contains_key("candidate_token");
         let has_proof = object.contains_key("successor_proof");
         let has_patch = object.contains_key("patch");
         let has_old = object.contains_key("old");
         let has_new = object.contains_key("new");
         let shape_count = usize::from(has_token)
+            + usize::from(has_candidate)
             + usize::from(has_proof)
             + usize::from(has_patch)
             + usize::from(has_old || has_new);
         if shape_count > 1 {
             return Err(invalid_edit(format!(
-                "edit #{index} must not mix selection_token, successor_proof, patch, and old/new"
+                "edit #{index} must not mix selection_token, candidate_token, successor_proof, patch, and old/new"
             )));
         }
         if has_token {
@@ -104,6 +108,16 @@ pub fn parse_tx_edits(edits: &[Value]) -> UeResult<Vec<TxEdit>> {
             let text = require_edit_string(object, "text", index)?;
             reject_unknown_keys(object, &["selection_token", "text"], index)?;
             parsed.push(TxEdit::SelectionToken {
+                token: token.to_string(),
+                text: text.to_string(),
+            });
+            continue;
+        }
+        if has_candidate {
+            let token = require_edit_string(object, "candidate_token", index)?;
+            let text = require_edit_string(object, "text", index)?;
+            reject_unknown_keys(object, &["candidate_token", "text"], index)?;
+            parsed.push(TxEdit::CandidateToken {
                 token: token.to_string(),
                 text: text.to_string(),
             });
@@ -140,7 +154,7 @@ pub fn parse_tx_edits(edits: &[Value]) -> UeResult<Vec<TxEdit>> {
             continue;
         }
         return Err(invalid_edit(format!(
-            "edit #{index} requires selection_token+text, successor_proof+text, patch, or old+new"
+            "edit #{index} requires selection_token+text, candidate_token+text, successor_proof+text, patch, or old+new"
         )));
     }
     Ok(parsed)
@@ -249,6 +263,39 @@ fn compile_transactional_edits(
                     byte_start: validated.byte_start,
                     byte_end: validated.byte_end,
                     old_text: validated.selection_text,
+                    new_text: normalized_new,
+                    occurrence: validated.occurrence as usize,
+                    prior_scope: Some(validated.prior_scope),
+                    edit_index: index,
+                });
+            }
+            TxEdit::CandidateToken { token, text } => {
+                let validated = candidate_token::validate_candidate_token_against_loaded(
+                    loaded,
+                    config_path,
+                    token,
+                )?;
+                match &expected_revision {
+                    None => expected_revision = Some(validated.token.revision.clone()),
+                    Some(revision) if revision == &validated.token.revision => {}
+                    Some(_) => {
+                        return Err(mixed_revision(format!(
+                            "edit #{index} candidate token revision differs from earlier edits"
+                        )));
+                    }
+                }
+                if validated.token.revision != loaded.profile.sha256 {
+                    return Err(mixed_revision(format!(
+                        "edit #{index} candidate token revision does not match the loaded snapshot"
+                    )));
+                }
+                let normalized_new =
+                    structured_edit::normalize_newlines(text, &target_newline)?;
+                match_count += 1;
+                spans.push(CompiledSpan {
+                    byte_start: validated.byte_start,
+                    byte_end: validated.byte_end,
+                    old_text: validated.candidate_text,
                     new_text: normalized_new,
                     occurrence: validated.occurrence as usize,
                     prior_scope: Some(validated.prior_scope),
@@ -513,7 +560,7 @@ fn materialize_updated_text(snapshot_text: &str, plan: &TransactionalPlan) -> Ue
     Ok(text)
 }
 
-/// Compile E4.0–E4.3 edits against one loaded snapshot into a verified candidate.
+/// Compile E4.0–E7.1 edits against one loaded snapshot into a verified candidate.
 pub fn prepare_transactional_candidate(
     loaded: LoadedFile,
     config_path: Option<&PathBuf>,
@@ -535,7 +582,7 @@ pub fn prepare_transactional_candidate(
     Ok(prepared)
 }
 
-/// Preview the E4.0–E4.3 candidate without writing.
+/// Preview the E4.0–E7.1 candidate without writing. Never mints successor proofs.
 pub fn preview_transactional(
     loaded: LoadedFile,
     config_path: Option<&PathBuf>,
@@ -982,5 +1029,122 @@ mod tests {
         assert_eq!(mint_err.code, "selection_token_stale");
         assert_eq!(fs::read_to_string(&file).unwrap(), "one\ntwo\n");
         let _ = fs::remove_dir_all(&root);
+    }
+    #[test]
+    fn e71_compiles_candidate_token_edit() {
+        let root = temp_dir("e71-candidate-ok");
+        let file = root.join("a.txt");
+        fs::write(&file, "one target two target three\n").unwrap();
+        let loaded = crate::profile::load_file(&file, None).unwrap();
+        let first = loaded.text.find("target").unwrap();
+        let (line, column) = candidate_token::line_column_at(&loaded.text, first);
+        let token = candidate_token::mint_candidate_token(
+            &loaded.path,
+            None,
+            first,
+            first + "target".len(),
+            line,
+            column,
+            "target",
+            &loaded.profile,
+        )
+        .unwrap();
+        let edits = vec![TxEdit::CandidateToken {
+            token,
+            text: "TARGET".into(),
+        }];
+        let prepared = prepare_transactional_candidate(loaded, None, &edits, None).unwrap();
+        assert_eq!(prepared.updated_text, "one TARGET two target three\n");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn e71_rejects_stale_candidate_token_edit() {
+        let root = temp_dir("e71-candidate-stale");
+        let file = root.join("a.txt");
+        fs::write(&file, "alpha target\nbeta target\n").unwrap();
+        let loaded = crate::profile::load_file(&file, None).unwrap();
+        let first = loaded.text.find("target").unwrap();
+        let (line, column) = candidate_token::line_column_at(&loaded.text, first);
+        let token = candidate_token::mint_candidate_token(
+            &loaded.path,
+            None,
+            first,
+            first + "target".len(),
+            line,
+            column,
+            "target",
+            &loaded.profile,
+        )
+        .unwrap();
+        fs::write(&file, "alpha changed\nbeta target\n").unwrap();
+        let reloaded = crate::profile::load_file(&file, None).unwrap();
+        let edits = vec![TxEdit::CandidateToken {
+            token,
+            text: "TARGET".into(),
+        }];
+        let error = match prepare_transactional_candidate(reloaded, None, &edits, None) {
+            Ok(_) => panic!("expected candidate_token_stale"),
+            Err(error) => error,
+        };
+        assert_eq!(error.code, "candidate_token_stale");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "alpha changed\nbeta target\n");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn e71_rejects_overlapping_candidate_token_edits() {
+        let root = temp_dir("e71-candidate-overlap");
+        let file = root.join("a.txt");
+        fs::write(&file, "xxTARGETyy\n").unwrap();
+        let loaded = crate::profile::load_file(&file, None).unwrap();
+        let start = loaded.text.find("TARGET").unwrap();
+        let (line, column) = candidate_token::line_column_at(&loaded.text, start);
+        let t1 = candidate_token::mint_candidate_token(
+            &loaded.path,
+            None,
+            start,
+            start + "TARGET".len(),
+            line,
+            column,
+            "TARGET",
+            &loaded.profile,
+        )
+        .unwrap();
+        let t2 = t1.clone();
+        let edits = vec![
+            TxEdit::CandidateToken {
+                token: t1,
+                text: "AAAAAA".into(),
+            },
+            TxEdit::CandidateToken {
+                token: t2,
+                text: "BBBBBB".into(),
+            },
+        ];
+        let error = match prepare_transactional_candidate(loaded, None, &edits, None) {
+            Ok(_) => panic!("expected overlapping_edit or duplicate_edit_range"),
+            Err(error) => error,
+        };
+        assert!(
+            error.code == "overlapping_edit" || error.code == "duplicate_edit_range",
+            "{}",
+            error.code
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn e71_rejects_mixed_candidate_and_selection_in_one_edit_object() {
+        let error = match parse_tx_edits(&[serde_json::json!({
+            "candidate_token": "uect1.x.y",
+            "selection_token": "uest1.x.y",
+            "text": "nope\n"
+        })]) {
+            Ok(_) => panic!("expected invalid_edit"),
+            Err(error) => error,
+        };
+        assert_eq!(error.code, "invalid_edit");
+        assert!(error.message.contains("must not mix"));
     }
 }

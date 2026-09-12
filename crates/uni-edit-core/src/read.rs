@@ -128,6 +128,7 @@ pub fn read_output(args: ReadArgs) -> UeResult<ReadOutput> {
             max_bytes,
             max_tokens,
             args.agent,
+            &args.narrowing,
         )?
     } else {
         let continuation_config = config_path
@@ -1022,11 +1023,13 @@ fn read_literal_context(
     max_bytes: Option<i64>,
     max_tokens: Option<i64>,
     metered: bool,
+    narrowing: &crate::narrowing::FindNarrowing,
 ) -> UeResult<ReadOutcome> {
     validate_read_limits(max_bytes, max_tokens)?;
+    crate::narrowing::validate_find_narrowing(narrowing)?;
     let text = &loaded.text;
-    let match_count = count_literal_matches(text, literal);
-    if match_count == 0 {
+    let raw_count = count_literal_matches(text, literal);
+    if raw_count == 0 {
         return Err(UniEditError::with_details(
             "target_not_found",
             "literal was not found in the decoded file",
@@ -1037,8 +1040,43 @@ fn read_literal_context(
         ));
     }
 
-    let preview_positions =
-        literal_match_positions(text, literal, match_count.min(MAX_FIND_MATCH_LOCATIONS));
+    // Discover matches, then apply exact find-side narrowing before
+    // unique / ambiguous / not-found decisions (never auto-pick).
+    let discover_limit = if narrowing.has_any() {
+        raw_count
+    } else {
+        raw_count.min(MAX_FIND_MATCH_LOCATIONS)
+    };
+    let raw_positions = literal_match_positions(text, literal, discover_limit);
+    let filtered_positions =
+        crate::narrowing::filter_match_positions(text, literal, &raw_positions, narrowing)?;
+    let match_count = if narrowing.has_any() {
+        filtered_positions.len()
+    } else {
+        raw_count
+    };
+    if match_count == 0 {
+        return Err(UniEditError::with_details(
+            "target_not_found",
+            "literal matched raw candidates but none survived exact narrowing",
+            vec![
+                ("revision".to_string(), json!(loaded.profile.sha256)),
+                ("matches".to_string(), json!(0)),
+                ("raw_matches".to_string(), json!(raw_count)),
+            ],
+        ));
+    }
+
+    let preview_source = if narrowing.has_any() {
+        &filtered_positions[..]
+    } else {
+        &raw_positions[..]
+    };
+    let preview_positions: Vec<usize> = preview_source
+        .iter()
+        .copied()
+        .take(MAX_FIND_MATCH_LOCATIONS)
+        .collect();
     let locations = compact_match_locations(text, &preview_positions);
     let candidates = compact_match_candidates(
         &loaded,
@@ -1084,10 +1122,14 @@ fn read_literal_context(
         ));
     }
 
-    let all_positions = literal_match_positions(text, literal, selected_occurrence as usize);
-    let selected_position = *all_positions
-        .last()
-        .expect("validated literal occurrence disappeared");
+    let selected_position = if narrowing.has_any() {
+        filtered_positions[selected_occurrence as usize - 1]
+    } else {
+        let all_positions = literal_match_positions(text, literal, selected_occurrence as usize);
+        *all_positions
+            .last()
+            .expect("validated literal occurrence disappeared")
+    };
     let layout = literal_context_spans(
         text,
         selected_position,

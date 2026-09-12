@@ -283,6 +283,7 @@ def check_active_register(root: Path) -> list[str]:
         "E6.0",
         "E6.1",
         "E7.0",
+        "E7.1",
     ):
         if re.search(rf"^- \[x] {re.escape(step)}\b", plan_text, re.MULTILINE) is None:
             errors.append(f"{IMPLEMENTATION_PLAN}: {step} must be checked")

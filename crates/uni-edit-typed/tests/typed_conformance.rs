@@ -1787,6 +1787,195 @@ fn e70_resolver_ambiguous_emits_candidate_tokens() {
 }
 
 
+#[test]
+fn e71_find_narrowing_unique_success() {
+    let workspace = Workspace::new("e71-narrow-unique");
+    std::fs::write(
+        workspace.path.join("a.txt"),
+        "header\nalpha target\nmid\nbeta target\nomega\n",
+    )
+    .unwrap();
+
+    let (payload, is_error) = workspace.call(
+        "uni_edit_read",
+        json!({
+            "file": wp(&workspace, "a.txt"),
+            "find": "target",
+            "after_anchor": "mid",
+            "before_anchor": "omega"
+        }),
+    );
+    assert!(!is_error, "{payload}");
+    assert_eq!(payload["selected"]["occurrence"], json!(1));
+    assert!(payload["revision"].as_str().unwrap().len() == 64);
+}
+
+#[test]
+fn e71_find_narrowing_still_ambiguous_emits_candidates() {
+    let workspace = Workspace::new("e71-narrow-ambig");
+    std::fs::write(
+        workspace.path.join("a.txt"),
+        "a target\nb target\nc target\n",
+    )
+    .unwrap();
+
+    let (payload, is_error) = workspace.call(
+        "uni_edit_read",
+        json!({
+            "file": wp(&workspace, "a.txt"),
+            "find": "target",
+            "within_lines": "1-2"
+        }),
+    );
+    assert!(is_error, "{payload}");
+    assert_eq!(payload["error"], json!("ambiguous_match"));
+    assert_eq!(payload["matches"], json!(2));
+    let candidates = payload["candidates"].as_array().expect("candidates");
+    assert_eq!(candidates.len(), 2, "{payload}");
+    for candidate in candidates {
+        let token = candidate["candidate_token"].as_str().expect("candidate_token");
+        assert!(token.starts_with("uect1."), "{token}");
+    }
+}
+
+#[test]
+fn e71_find_narrowing_none_remaining_target_not_found() {
+    let workspace = Workspace::new("e71-narrow-none");
+    std::fs::write(workspace.path.join("a.txt"), "a target\nb target\n").unwrap();
+    let (payload, is_error) = workspace.call(
+        "uni_edit_read",
+        json!({
+            "file": wp(&workspace, "a.txt"),
+            "find": "target",
+            "within_lines": "5-6"
+        }),
+    );
+    assert!(is_error, "{payload}");
+    assert_eq!(payload["error"], json!("target_not_found"));
+    assert_eq!(payload["matches"], json!(0));
+}
+
+#[test]
+fn e71_apply_candidate_token_multi_edit() {
+    let workspace = Workspace::new("e71-apply-multi");
+    std::fs::write(
+        workspace.path.join("a.txt"),
+        "one target two target three target\n",
+    )
+    .unwrap();
+    let (ambig, is_error) = workspace.call(
+        "uni_edit_read",
+        json!({"file": wp(&workspace, "a.txt"), "find": "target"}),
+    );
+    assert!(is_error, "{ambig}");
+    let t0 = ambig["candidates"][0]["candidate_token"].as_str().unwrap().to_string();
+    let t2 = ambig["candidates"][2]["candidate_token"].as_str().unwrap().to_string();
+    let revision = ambig["revision"].as_str().unwrap().to_string();
+
+    let (payload, is_error) = workspace.call(
+        "uni_edit_apply",
+        json!({
+            "file": wp(&workspace, "a.txt"),
+            "expect_hash": revision,
+            "edits": [
+                {"candidate_token": t0, "text": "FIRST"},
+                {"candidate_token": t2, "text": "THIRD"}
+            ]
+        }),
+    );
+    assert!(!is_error, "{payload}");
+    assert_eq!(payload["ok"], json!(true));
+    assert_eq!(
+        std::fs::read_to_string(workspace.path.join("a.txt")).unwrap(),
+        "one FIRST two target three THIRD\n"
+    );
+}
+
+#[test]
+fn e71_preview_candidate_token_does_not_write_or_mint_successor() {
+    let workspace = Workspace::new("e71-preview");
+    std::fs::write(workspace.path.join("a.txt"), "x target y target z\n").unwrap();
+    let before = std::fs::read(workspace.path.join("a.txt")).unwrap();
+    let (ambig, is_error) = workspace.call(
+        "uni_edit_read",
+        json!({"file": wp(&workspace, "a.txt"), "find": "target"}),
+    );
+    assert!(is_error, "{ambig}");
+    let token = ambig["candidates"][1]["candidate_token"].as_str().unwrap().to_string();
+    let (payload, is_error) = workspace.call(
+        "uni_edit_preview",
+        json!({
+            "file": wp(&workspace, "a.txt"),
+            "edits": [{"candidate_token": token, "text": "TARGET"}]
+        }),
+    );
+    assert!(!is_error, "{payload}");
+    assert!(payload.get("successor_proof").is_none(), "{payload}");
+    assert_eq!(std::fs::read(workspace.path.join("a.txt")).unwrap(), before);
+}
+
+#[test]
+fn e71_apply_stale_candidate_token_fails_without_write() {
+    let workspace = Workspace::new("e71-apply-stale");
+    std::fs::write(workspace.path.join("a.txt"), "a target\nb target\n").unwrap();
+    let (ambig, is_error) = workspace.call(
+        "uni_edit_read",
+        json!({"file": wp(&workspace, "a.txt"), "find": "target"}),
+    );
+    assert!(is_error, "{ambig}");
+    let token = ambig["candidates"][0]["candidate_token"].as_str().unwrap().to_string();
+    std::fs::write(workspace.path.join("a.txt"), "a changed\nb target\n").unwrap();
+    let after = std::fs::read(workspace.path.join("a.txt")).unwrap();
+    let (payload, is_error) = workspace.call(
+        "uni_edit_apply",
+        json!({
+            "file": wp(&workspace, "a.txt"),
+            "edits": [{"candidate_token": token, "text": "TARGET"}]
+        }),
+    );
+    assert!(is_error, "{payload}");
+    assert_eq!(payload["error"], json!("candidate_token_stale"));
+    assert_eq!(std::fs::read(workspace.path.join("a.txt")).unwrap(), after);
+}
+
+#[test]
+fn e71_apply_overlapping_candidate_tokens_fail_closed() {
+    let workspace = Workspace::new("e71-apply-overlap");
+    std::fs::write(workspace.path.join("a.txt"), "xxTARGETyy\n").unwrap();
+    let (read_payload, is_error) = workspace.call(
+        "uni_edit_read",
+        json!({"file": wp(&workspace, "a.txt"), "find": "TARGET"}),
+    );
+    assert!(!is_error, "{read_payload}");
+    // Force two candidates by minting from ambiguous file instead
+    std::fs::write(workspace.path.join("a.txt"), "TARGET TARGET\n").unwrap();
+    let (ambig, is_error) = workspace.call(
+        "uni_edit_read",
+        json!({"file": wp(&workspace, "a.txt"), "find": "TARGET"}),
+    );
+    assert!(is_error, "{ambig}");
+    let t0 = ambig["candidates"][0]["candidate_token"].as_str().unwrap().to_string();
+    let before = std::fs::read(workspace.path.join("a.txt")).unwrap();
+    let (payload, is_error) = workspace.call(
+        "uni_edit_apply",
+        json!({
+            "file": wp(&workspace, "a.txt"),
+            "edits": [
+                {"candidate_token": t0.clone(), "text": "AAAAAA"},
+                {"candidate_token": t0, "text": "BBBBBB"}
+            ]
+        }),
+    );
+    assert!(is_error, "{payload}");
+    assert!(
+        payload["error"] == json!("overlapping_edit")
+            || payload["error"] == json!("duplicate_edit_range"),
+        "{payload}"
+    );
+    assert_eq!(std::fs::read(workspace.path.join("a.txt")).unwrap(), before);
+}
+
+
 fn base64url_encode(data: &[u8]) -> String {
     use base64::Engine;
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(data)
