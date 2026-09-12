@@ -324,5 +324,6 @@ live status remains in the active register.
     fail closed; `explain` reports flag and availability; non-opt-in returns
     `quick_replace_not_allowed` toward the normal read-proof workflow.
   - Deferred still: E6 bounded resolver and E7 candidate tokens.
+- [ ] E6.0 bounded patch resolver resolve-only (A77, ADR-0062)
 
 Each checked item requires focused tests, relevant full regression, an ADR or ADR amendment, documentation/status updates, and a dedicated commit.

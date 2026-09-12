@@ -10,12 +10,14 @@ E0 and E0-R are promoted as accepted prerequisite stages under ADR-0054
 (E0, A64) and ADR-0055 (E0-R, A65). E1–E4 (plus E1.1 / E2.1) are landed under
 ADR-0056/0057/0059/0060; E4.0–E4.4 are landed slices of ADR-0060 (A71–A75),
 completing destination transactional single-file typed apply. E5 (A76) landed
-under ADR-0061 for policy-gated deterministic quick replace.
+under ADR-0061 for policy-gated deterministic quick replace. E6 (A77) is
+promoted under ADR-0062 for the bounded patch resolver (E6.0 resolve-only,
+then E6.1 resolve+commit).
 Their canonical status lives in
 [the active audit register](findings/2026-07-23-deep-audit-and-roadmap.md), and
 execution is mirrored in [the implementation plan](implementation-plan.md).
-CLI apply-spec v1/v2 and cross-file atomicity remain outside E4; E6-E7 remain
-a prioritized proposal until promoted. Before implementation begins, the
+CLI apply-spec v1/v2 and cross-file atomicity remain outside E4; E7 remains a
+prioritized proposal until promoted. Before implementation begins, the
 relevant stage must be promoted through an ADR, the active register, the
 execution mirror, and the documentation checker.
 ## Product outcome
@@ -714,8 +716,9 @@ ownership remains ambiguous. E2 token primitives may be developed in a separate
 Rust product branch while E1 host wiring is reviewed, but E2 must not ship
 without typed schemas and compatibility tests. E3 precedes E4 so multi-edit
 requests can reuse formally scoped proof. E5 required stable transport and
-policy diagnostics and is now landed. E6 and E7 share candidate-token
-foundations but remain separate commits and review units.
+policy diagnostics and is now landed. E6 is promoted under ADR-0062; E6 and
+E7 share candidate-token foundations but remain separate commits and review
+units.
 
 Every stage requires:
 

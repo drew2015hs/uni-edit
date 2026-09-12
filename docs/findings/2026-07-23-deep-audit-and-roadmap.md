@@ -189,6 +189,7 @@ Statuses are `open`, `in_progress`, `done`, or `accepted`. Priorities are P0 (tr
 | A74 | P1 | done | Agents still cannot express an observed caret insert or exact-selection delete through typed transactional apply without falling back to patch hunks or inventing unbound offsets; ADR-0057 rejected empty selection text. | E4.3 landed 2026-09-12: `uest1` mint/validate allow empty selection text only for line-anchored carets; typed read mints carets only via explicit `insert_before`; transactional apply accepts caret insert and empty-`text` delete; unique empty-`old` and bogus empty non-caret fail closed; preview shares the compiler without minting successor fields. Full-file observation reuse is promoted as E4.4. |
 | A75 | P1 | done | After narrow E3/E4.1 scopes, agents still cannot reuse a true full-file observation as a selection token or successor proof without a fresh read, and oversized full-file proofs risk silent omission instead of fail-closed `successor_proof_too_large`. | E4.4 landed 2026-09-12 under ADR-0060: typed reads mint full-file `uest1` only for true whole-file observations (truncated text-path reads never invent full-file authority); verified writes may emit full-file `prior_scope`/`uesp1` within the 512-byte budget and fail closed with `successor_proof_too_large` rather than truncate/silent omit; consumable by replace and transactional apply; preview still does not mint proofs. Destination E4.0–E4.4 complete; CLI v1/v2 and cross-file atomicity remain outside E4. |
 | A76 | P1 | done | Exact unique edits that are fully specified before reading still require an agent-supplied `expect_hash` or selection/successor proof; `--no-require-hash` is unmanaged-only and does not express policy opt-in for low-risk UTF-8/ASCII paths. | E5 landed 2026-09-13 under ADR-0061: policy key `quick_replace` (default false); typed `uni_edit_replace` may omit `expect_hash` only when the resolved rule opts in and the profile is low-risk; unique exact match still loads/snapshots/publishes/verifies; `explain` reports availability; non-opt-in and risky profiles fail with `quick_replace_not_allowed`. E6/E7 remain separate promotions. |
+| A77 | P1 | accepted | Slightly stale unified-diff proposals whose intended hunk only shifted because unrelated lines were inserted nearby still fail zero-fuzz `patch`; softening `apply_unified_patch` would break the strict committer. | E6 promoted 2026-09-13 under ADR-0062: typed `uni_edit_resolve_patch` searches within E0 windows for exact removed/context text and emits a current strict `resolved_diff`, capped structural candidates, or fail-closed results; `patch` stays zero-fuzz; E6.0 is resolve-only without `uect1`; E6.1 adds same-snapshot resolve→commit. |
 
 ## Stage 1 - trustworthy write boundary
 
@@ -430,9 +431,10 @@ With S3.0 and S3.1 complete, the active ordering is:
   under ADR-0060 for zero-width insert/delete sugar; E4.4 (A75) landed under
   ADR-0060 for full-file observation reuse, completing destination E4.0–E4.4;
   CLI apply-spec v1/v2 and cross-file atomicity remain outside E4; E5 (A76)
-  landed under ADR-0061 for policy-gated quick replace; E6-E7 remain
-  proposal-only until each is individually promoted through an accepted ADR,
-  this register, and the execution mirror.
+  landed under ADR-0061 for policy-gated quick replace; E6 (A77) promoted
+  under ADR-0062 for the bounded patch resolver (E6.0 resolve-only, E6.1
+  resolve+commit); E7 remains proposal-only until individually promoted
+  through an accepted ADR, this register, and the execution mirror.
 
 Python remains directly runnable as the differential oracle, but the installed
 product has no Python fallback. Each S4 item closed through a dedicated commit
