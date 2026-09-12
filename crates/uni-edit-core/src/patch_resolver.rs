@@ -1,14 +1,20 @@
-//! Bounded patch resolver (E6.0 / ADR-0062): resolve-only, no write path.
+//! Bounded patch resolver (E6.0–E6.1 / ADR-0062).
 //!
 //! Searches within E0 windows for exact old-side (context/remove) text and
 //! emits a current strict `resolved_diff`, capped structural candidates, or a
-//! fail-closed error. Never softens `apply_unified_patch`.
+//! fail-closed error. Optional same-snapshot resolve→preview/commit reuses the
+//! existing strict patch committer / publication barrier. Never softens
+//! `apply_unified_patch`.
 
 use crate::candidate;
 use crate::profile::LoadedFile;
+use crate::publication;
+use crate::semantic_diff;
+use crate::structured_edit;
 use crate::unified_diff::{
     self, Hunk, PatchLine, PatchLineKind, UnifiedPatch, NO_NEWLINE_MARKER,
 };
+use crate::verify;
 use crate::{UeResult, UniEditError};
 use serde_json::{Map, Value, json};
 
@@ -31,12 +37,51 @@ struct HunkResolution {
     window_bytes: usize,
 }
 
+/// Options for resolve-only (default) or same-snapshot resolve→preview/commit.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ResolvePatchOptions {
+    /// After a unique resolve, apply `resolved_diff` via the strict patch path.
+    pub commit: bool,
+    /// With commit intent, preview the candidate without writing.
+    pub dry_run: bool,
+    /// Preview/write semantic-diff line budget (defaults like other patch tools).
+    pub max_diff_lines: Option<i64>,
+}
+
+struct ResolvedProposal {
+    resolved_diff: String,
+    evidence: Vec<Value>,
+    hunk_count: usize,
+    old_label: Option<String>,
+    new_label: Option<String>,
+}
+
 /// Resolve a unified-diff proposal against the loaded snapshot without writing.
 pub fn resolve_patch(
     loaded: &LoadedFile,
     diff: &str,
     expect_hash: Option<&str>,
 ) -> UeResult<Map<String, Value>> {
+    resolve_patch_with(loaded, diff, expect_hash, ResolvePatchOptions::default())
+}
+
+/// Resolve, optionally preview, or commit on the same immutable snapshot.
+pub fn resolve_patch_with(
+    loaded: &LoadedFile,
+    diff: &str,
+    expect_hash: Option<&str>,
+    options: ResolvePatchOptions,
+) -> UeResult<Map<String, Value>> {
+    if let Some(max) = options.max_diff_lines {
+        if max < 1 {
+            return Err(UniEditError::new(
+                "invalid_arguments",
+                "max_diff_lines must be positive",
+            ));
+        }
+    }
+
+    // Binding applies to the loaded revision before mutate (optional for resolve-only).
     if let Some(expected) = expect_hash {
         candidate::check_expected_hash_for(
             loaded,
@@ -46,6 +91,48 @@ pub fn resolve_patch(
         )?;
     }
 
+    let resolved = resolve_proposal(loaded, diff)?;
+    let mut result = Map::new();
+    result.insert("ok".to_string(), json!(true));
+    result.insert("revision".to_string(), json!(loaded.profile.sha256));
+    result.insert(
+        "resolved_diff".to_string(),
+        json!(resolved.resolved_diff.clone()),
+    );
+    result.insert("evidence".to_string(), json!(resolved.evidence.clone()));
+    result.insert("hunk_count".to_string(), json!(resolved.hunk_count));
+
+    // Resolve-only when neither flag is set. dry_run previews; commit writes
+    // unless dry_run is also set (preview wins).
+    let commit_intent = options.commit || options.dry_run;
+    if !commit_intent {
+        return Ok(result);
+    }
+
+    let max_diff_lines = options
+        .max_diff_lines
+        .unwrap_or(semantic_diff::DEFAULT_MAX_DIFF_LINES);
+    let mut write_or_preview = commit_resolved_on_snapshot(
+        loaded.clone(),
+        &resolved,
+        options.dry_run,
+        max_diff_lines,
+    )?;
+    // Preserve resolve evidence alongside write/preview fields.
+    write_or_preview.insert(
+        "resolved_diff".to_string(),
+        json!(resolved.resolved_diff),
+    );
+    write_or_preview.insert("evidence".to_string(), json!(resolved.evidence));
+    // Keep before-write revision discoverable when publish overwrites `revision`.
+    write_or_preview.insert(
+        "resolve_revision".to_string(),
+        json!(loaded.profile.sha256),
+    );
+    Ok(write_or_preview)
+}
+
+fn resolve_proposal(loaded: &LoadedFile, diff: &str) -> UeResult<ResolvedProposal> {
     let patch = unified_diff::parse_unified_diff(diff)?;
     if patch.hunks.is_empty() {
         return Err(UniEditError::new(
@@ -96,15 +183,72 @@ pub fn resolve_patch(
         new_label: patch.new_label.clone(),
         hunks: resolved_hunks,
     };
-    let resolved_diff = format_unified_diff(&resolved);
+    Ok(ResolvedProposal {
+        resolved_diff: format_unified_diff(&resolved),
+        evidence,
+        hunk_count: patch.hunks.len(),
+        old_label: patch.old_label,
+        new_label: patch.new_label,
+    })
+}
 
-    let mut result = Map::new();
-    result.insert("ok".to_string(), json!(true));
-    result.insert("revision".to_string(), json!(loaded.profile.sha256));
-    result.insert("resolved_diff".to_string(), json!(resolved_diff));
-    result.insert("evidence".to_string(), json!(evidence));
-    result.insert("hunk_count".to_string(), json!(patch.hunks.len()));
-    Ok(result)
+/// Apply a uniquely resolved diff on the same snapshot used for resolution.
+fn commit_resolved_on_snapshot(
+    loaded: LoadedFile,
+    resolved: &ResolvedProposal,
+    dry_run: bool,
+    max_diff_lines: i64,
+) -> UeResult<Map<String, Value>> {
+    candidate::ensure_write_safe(&loaded)?;
+    let patch = unified_diff::parse_unified_diff(&resolved.resolved_diff)?;
+    let (newline_mode, target_newline) =
+        verify::parse_newline_policy(&loaded.rule.newline, &loaded.profile.dominant_newline)?;
+    let application =
+        unified_diff::apply_unified_patch(&loaded.text, &patch, &target_newline)?;
+    if application.text == loaded.text {
+        return Err(UniEditError::new(
+            "patch_no_change",
+            "patch produces no content change",
+        ));
+    }
+    let updated_text = if newline_mode == "migrate" {
+        structured_edit::normalize_newlines(&application.text, &target_newline)?
+    } else {
+        application.text.clone()
+    };
+    let prepared = candidate::prepare_text_candidate(
+        loaded,
+        updated_text,
+        1,
+        application.hunk_count,
+        String::new(),
+    )?;
+
+    let mut payload = if dry_run {
+        prepared.preview_payload(max_diff_lines)?
+    } else {
+        publication::publish_prepared(&prepared)?
+    };
+    payload.shift_remove("match_count");
+    payload.shift_remove("matched_text");
+    payload.insert("hunk_count".to_string(), json!(application.hunk_count));
+    payload.insert("added_lines".to_string(), json!(application.added_lines));
+    payload.insert(
+        "removed_lines".to_string(),
+        json!(application.removed_lines),
+    );
+    payload.insert(
+        "context_lines".to_string(),
+        json!(application.context_lines),
+    );
+    payload.insert(
+        "patch_headers".to_string(),
+        json!({
+            "old": resolved.old_label,
+            "new": resolved.new_label,
+        }),
+    );
+    Ok(payload)
 }
 
 fn resolve_hunk(
@@ -529,6 +673,142 @@ mod tests {
         let current = parse_unified_diff(resolved["resolved_diff"].as_str().unwrap()).unwrap();
         let applied = apply_unified_patch(&loaded.text, &current, "lf").unwrap();
         assert_eq!(applied.text, "alpha\nINSERTED\nBETA\n");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn e61_unique_shift_commit_writes_once() {
+        let root = temp_workspace(
+            "e61-commit",
+            "[defaults]\nencoding = \"utf-8\"\nnewline = \"require-lf\"\nmanaged = true\n",
+        );
+        let path = root.join("a.txt");
+        let loaded = load(&root, "a.txt", "alpha\nINSERTED\nbeta\ngamma\n");
+        let diff = "@@ -2 +2 @@\n-beta\n+BETA\n";
+        let result = resolve_patch_with(
+            &loaded,
+            diff,
+            Some(&loaded.profile.sha256),
+            ResolvePatchOptions {
+                commit: true,
+                dry_run: false,
+                max_diff_lines: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(result["changed"], json!(true));
+        assert_eq!(result["verified"]["ok"], json!(true));
+        assert!(result["resolved_diff"].as_str().unwrap().contains("@@ -3 +3 @@"));
+        assert!(result.get("evidence").is_some());
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "alpha\nINSERTED\nBETA\ngamma\n"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn e61_ambiguous_commit_never_writes() {
+        let root = temp_workspace(
+            "e61-ambig",
+            "[defaults]\nencoding = \"utf-8\"\nnewline = \"require-lf\"\nmanaged = true\n",
+        );
+        let body = "x\ntarget\ny\ntarget\nz\n";
+        let loaded = load(&root, "a.txt", body);
+        let error = resolve_patch_with(
+            &loaded,
+            "@@ -2 +2 @@\n-target\n+TARGET\n",
+            None,
+            ResolvePatchOptions {
+                commit: true,
+                dry_run: false,
+                max_diff_lines: None,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "ambiguous_match");
+        assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), body);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn e61_dry_run_does_not_write() {
+        let root = temp_workspace(
+            "e61-dry",
+            "[defaults]\nencoding = \"utf-8\"\nnewline = \"require-lf\"\nmanaged = true\n",
+        );
+        let body = "alpha\nINSERTED\nbeta\n";
+        let loaded = load(&root, "a.txt", body);
+        let result = resolve_patch_with(
+            &loaded,
+            "@@ -2 +2 @@\n-beta\n+BETA\n",
+            Some(&loaded.profile.sha256),
+            ResolvePatchOptions {
+                commit: true,
+                dry_run: true,
+                max_diff_lines: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(result["preview"], json!(true));
+        assert!(result["resolved_diff"].as_str().unwrap().contains("@@ -3 +3 @@"));
+        assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), body);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn e61_stale_hash_fails_before_write() {
+        let root = temp_workspace(
+            "e61-stale",
+            "[defaults]\nencoding = \"utf-8\"\nnewline = \"require-lf\"\nmanaged = true\n",
+        );
+        let body = "alpha\nINSERTED\nbeta\n";
+        let loaded = load(&root, "a.txt", body);
+        let error = resolve_patch_with(
+            &loaded,
+            "@@ -2 +2 @@\n-beta\n+BETA\n",
+            Some("deadbeef"),
+            ResolvePatchOptions {
+                commit: true,
+                dry_run: false,
+                max_diff_lines: None,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "hash_mismatch");
+        assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), body);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn e61_adversarial_two_identical_blocks_never_auto_picks() {
+        let root = temp_workspace(
+            "e61-two",
+            "[defaults]\nencoding = \"utf-8\"\nnewline = \"require-lf\"\nmanaged = true\n",
+        );
+        // Two identical exact blocks inside the window; whitespace-near miss must not count.
+        let body = "pre\nblock\nkeep\nblock\npost\nblock x\n";
+        let loaded = load(&root, "a.txt", body);
+        let error = resolve_patch_with(
+            &loaded,
+            "@@ -2 +2 @@\n-block\n+BLOCK\n",
+            None,
+            ResolvePatchOptions {
+                commit: true,
+                dry_run: false,
+                max_diff_lines: None,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "ambiguous_match");
+        let locations = error
+            .details
+            .iter()
+            .find(|(k, _)| k == "locations")
+            .map(|(_, v)| v.clone())
+            .unwrap();
+        assert_eq!(locations.as_array().unwrap().len(), 2);
+        assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), body);
         let _ = fs::remove_dir_all(&root);
     }
 }

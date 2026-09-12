@@ -1468,6 +1468,138 @@ fn e6_stale_patch_still_fails_while_resolved_would_apply() {
     );
 }
 
+#[test]
+fn e61_resolve_commit_unique_writes() {
+    let workspace = Workspace::new("e61-commit");
+    std::fs::write(
+        workspace.path.join("a.txt"),
+        "alpha\nINSERTED\nbeta\ngamma\n",
+    )
+    .unwrap();
+    let revision = workspace
+        .call(
+            "uni_edit_read",
+            json!({"file": wp(&workspace, "a.txt"), "lines": "1-4"}),
+        )
+        .0["revision"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let (payload, is_error) = workspace.call(
+        "uni_edit_resolve_patch",
+        json!({
+            "file": wp(&workspace, "a.txt"),
+            "diff": "@@ -2 +2 @@\n-beta\n+BETA\n",
+            "expect_hash": revision,
+            "commit": true
+        }),
+    );
+    assert!(!is_error, "{payload}");
+    assert_eq!(payload["ok"], json!(true));
+    assert!(payload["resolved_diff"].as_str().unwrap().contains("@@ -3 +3 @@"));
+    assert!(payload.get("evidence").is_some());
+    assert_eq!(
+        std::fs::read_to_string(workspace.path.join("a.txt")).unwrap(),
+        "alpha\nINSERTED\nBETA\ngamma\n"
+    );
+}
+
+#[test]
+fn e61_resolve_dry_run_does_not_write() {
+    let workspace = Workspace::new("e61-dry");
+    std::fs::write(workspace.path.join("a.txt"), "alpha\nINSERTED\nbeta\n").unwrap();
+    let before = std::fs::read(workspace.path.join("a.txt")).unwrap();
+    let revision = workspace
+        .call(
+            "uni_edit_read",
+            json!({"file": wp(&workspace, "a.txt"), "lines": "1-3"}),
+        )
+        .0["revision"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let (payload, is_error) = workspace.call(
+        "uni_edit_resolve_patch",
+        json!({
+            "file": wp(&workspace, "a.txt"),
+            "diff": "@@ -2 +2 @@\n-beta\n+BETA\n",
+            "expect_hash": revision,
+            "commit": true,
+            "dry_run": true
+        }),
+    );
+    assert!(!is_error, "{payload}");
+    assert_eq!(payload["preview"], json!(true));
+    assert!(payload["resolved_diff"].as_str().unwrap().contains("@@ -3 +3 @@"));
+    assert_eq!(std::fs::read(workspace.path.join("a.txt")).unwrap(), before);
+}
+
+#[test]
+fn e61_resolve_commit_ambiguous_never_writes() {
+    let workspace = Workspace::new("e61-ambig");
+    std::fs::write(workspace.path.join("a.txt"), "x\ntarget\ny\ntarget\nz\n").unwrap();
+    let before = std::fs::read(workspace.path.join("a.txt")).unwrap();
+
+    let (payload, is_error) = workspace.call(
+        "uni_edit_resolve_patch",
+        json!({
+            "file": wp(&workspace, "a.txt"),
+            "diff": "@@ -2 +2 @@\n-target\n+TARGET\n",
+            "commit": true
+        }),
+    );
+    assert!(is_error, "{payload}");
+    assert_eq!(payload["error"], json!("ambiguous_match"));
+    assert!(payload["locations"].as_array().unwrap().len() >= 2);
+    assert_eq!(std::fs::read(workspace.path.join("a.txt")).unwrap(), before);
+}
+
+#[test]
+fn e61_zero_fuzz_rejects_stale_while_resolve_commit_succeeds() {
+    let workspace = Workspace::new("e61-zerofuzz-commit");
+    std::fs::write(workspace.path.join("a.txt"), "alpha\nINSERTED\nbeta\n").unwrap();
+    let before = std::fs::read(workspace.path.join("a.txt")).unwrap();
+    let revision = workspace
+        .call(
+            "uni_edit_read",
+            json!({"file": wp(&workspace, "a.txt"), "lines": "1-3"}),
+        )
+        .0["revision"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let stale = "@@ -2 +2 @@\n-beta\n+BETA\n";
+
+    let (patch_payload, patch_error) = workspace.call(
+        "uni_edit_patch",
+        json!({
+            "file": wp(&workspace, "a.txt"),
+            "diff": stale,
+            "expect_hash": revision
+        }),
+    );
+    assert!(patch_error, "{patch_payload}");
+    assert_eq!(patch_payload["error"], json!("patch_context_mismatch"));
+    assert_eq!(std::fs::read(workspace.path.join("a.txt")).unwrap(), before);
+
+    let (payload, is_error) = workspace.call(
+        "uni_edit_resolve_patch",
+        json!({
+            "file": wp(&workspace, "a.txt"),
+            "diff": stale,
+            "expect_hash": revision,
+            "commit": true
+        }),
+    );
+    assert!(!is_error, "{payload}");
+    assert_eq!(
+        std::fs::read_to_string(workspace.path.join("a.txt")).unwrap(),
+        "alpha\nINSERTED\nBETA\n"
+    );
+}
+
 fn base64url_encode(data: &[u8]) -> String {
     use base64::Engine;
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(data)

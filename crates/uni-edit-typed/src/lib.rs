@@ -567,9 +567,47 @@ fn tool_resolve_patch(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
     let config_path = optional_absolute_path("config", string_arg(args, "config"))?;
     let diff = require_string(args, "diff")?;
     let expect_hash = string_arg(args, "expect_hash");
+    let options = patch_resolver::ResolvePatchOptions {
+        commit: args
+            .get("commit")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        dry_run: args
+            .get("dry_run")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        max_diff_lines: int_arg(args, "max_diff_lines"),
+    };
     let loaded = profile::load_file(&file, config_path.as_ref())?;
-    let payload = patch_resolver::resolve_patch(&loaded, diff, expect_hash)?;
-    Ok((with_resolved_path(Value::Object(payload), &file), 0))
+    let payload =
+        patch_resolver::resolve_patch_with(&loaded, diff, expect_hash, options)?;
+    let commit_write = options.commit && !options.dry_run;
+    let exit = if commit_write {
+        replace_cli::write_result_exit_code(&payload)
+    } else {
+        0
+    };
+    let projected = if commit_write {
+        let mut projected = replace_cli::agent_write_result(&payload);
+        for key in [
+            "resolved_diff",
+            "evidence",
+            "resolve_revision",
+            "hunk_count",
+            "added_lines",
+            "removed_lines",
+            "context_lines",
+            "patch_headers",
+        ] {
+            if let Some(value) = payload.get(key) {
+                projected.insert(key.to_string(), value.clone());
+            }
+        }
+        projected
+    } else {
+        payload
+    };
+    Ok((with_resolved_path(Value::Object(projected), &file), exit))
 }
 
 fn tool_apply(args: &Map<String, Value>, preview_command: bool) -> UeResult<(Value, u8)> {
@@ -809,13 +847,16 @@ fn tool_definitions() -> Value {
         ),
         (
             "uni_edit_resolve_patch",
-            "E6.0 resolve-only: search within E0 windows for exact old-side context/remove text and return a current strict resolved_diff plus evidence, or capped structural candidates / fail-closed errors. Never writes; never softens zero-fuzz patch.",
+            "E6 bounded patch resolver: search within E0 windows for exact old-side context/remove text and return a current strict resolved_diff plus evidence, or capped structural candidates / fail-closed errors. Optional commit applies the resolved_diff on the same immutable snapshot via the strict patch publication path; dry_run previews without writing. Never softens zero-fuzz patch; never mints uect1.",
             json!({
                 "type": "object",
                 "properties": {
                     "file": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."},
                     "diff": {"type": "string"},
                     "expect_hash": {"type": "string"},
+                    "commit": {"type": "boolean", "description": "After unique resolve, apply resolved_diff on the same snapshot (default false)."},
+                    "dry_run": {"type": "boolean", "description": "With commit intent, preview candidate without writing (default false)."},
+                    "max_diff_lines": {"type": "integer"},
                     "config": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."}
                 },
                 "required": ["file", "diff"]

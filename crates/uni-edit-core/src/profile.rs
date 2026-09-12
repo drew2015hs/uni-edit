@@ -95,6 +95,7 @@ impl FileProfile {
     }
 }
 
+#[derive(Clone)]
 pub struct LoadedFile {
     pub path: PathBuf,
     pub raw: Vec<u8>,

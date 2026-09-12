@@ -74,8 +74,14 @@ E6.0 landed 2026-09-12 as resolve-only under A77 / ADR-0062: core
 `patch_resolver` plus typed `uni_edit_resolve_patch` return a current strict
 `resolved_diff` with evidence, capped structural multi-match locations, or
 fail-closed errors, without writing and without minting `uect1`.
-`apply_unified_patch` / `uni_edit_patch` remain zero-fuzz. E6.1 (same-snapshot
-resolve→commit) and marking A77 done remain pending.
+`apply_unified_patch` / `uni_edit_patch` remain zero-fuzz.
+
+E6.1 landed 2026-09-13 under the same ADR/issue: optional `commit` / `dry_run`
+on `uni_edit_resolve_patch` reuse the same immutable `LoadedFile` snapshot for
+resolve and strict patch preview/publication; ambiguity, zero-match, oversized
+window, and stale-hash cases still never write; adversarial multi-match tests
+cover identical blocks in-window. Destination E6.0–E6.1 is complete and A77 is
+done. Candidate tokens (`uect1`) remain E7.
 
 ## Alternatives considered
 
