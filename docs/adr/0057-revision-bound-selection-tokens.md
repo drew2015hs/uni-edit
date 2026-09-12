@@ -61,8 +61,9 @@ writing.
 The normal typed edit becomes two calls (read with token, replace with
 token) with no copied text, coordinates, or trailing-newline state, meeting
 the E2 budget of two calls. Optimistic concurrency is unchanged: the
-revision check remains mandatory. E3 successor proofs remain future work;
-a selection token does not authorize edits outside its bound lines.
+revision check remains mandatory. E3 successor proofs are specified in
+ADR-0059; a selection token still does not authorize edits outside its
+bound lines or after the bound revision changes.
 
 ## Acceptance criteria
 
