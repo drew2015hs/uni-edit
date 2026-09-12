@@ -12,16 +12,16 @@ ADR-0056/0057/0059/0060; E4.0–E4.4 are landed slices of ADR-0060 (A71–A75),
 completing destination transactional single-file typed apply. E5 (A76) landed
 under ADR-0061 for policy-gated deterministic quick replace. E6.0–E6.1 (A77)
 landed under ADR-0062 as resolve-only plus same-snapshot resolve→preview/commit
-bounded patch resolution, completing destination E6. E7 (A78) is promoted
-under ADR-0063 for revision-bound candidate tokens (E7.0 mint/emit/replace
-consume; E7.1 narrowing and TxEdit pending).
+bounded patch resolution, completing destination E6. E7.0 (A78) landed under
+ADR-0063 for revision-bound candidate tokens (mint/emit/replace-consume);
+E7.1 narrowing and TxEdit remain pending.
 Their canonical status lives in
 [the active audit register](findings/2026-07-23-deep-audit-and-roadmap.md), and
 execution is mirrored in [the implementation plan](implementation-plan.md).
-CLI apply-spec v1/v2 and cross-file atomicity remain outside E4; E7.0 remains
-pending land on the promoted ADR. Before implementation begins, the
-relevant stage must be promoted through an ADR, the active register, the
-execution mirror, and the documentation checker.
+CLI apply-spec v1/v2 and cross-file atomicity remain outside E4; E7.1 remains
+the pending destination slice on the promoted ADR. Before implementation
+begins, the relevant stage must be promoted through an ADR, the active
+register, the execution mirror, and the documentation checker.
 ## Product outcome
 
 An agent should be able to use uni-edit as naturally as a typed editor tool
@@ -719,9 +719,8 @@ Rust product branch while E1 host wiring is reviewed, but E2 must not ship
 without typed schemas and compatibility tests. E3 precedes E4 so multi-edit
 requests can reuse formally scoped proof. E5 required stable transport and
 policy diagnostics and is now landed. E6.0–E6.1 landed under ADR-0062,
-completing destination E6. E7 is promoted under ADR-0063; E7.0 mint/emit/
-replace-consume and E7.1 narrowing/TxEdit remain separate commits and review
-units.
+completing destination E6. E7.0 landed under ADR-0063 for mint/emit/replace-
+consume; E7.1 narrowing/TxEdit remains a separate commit and review unit.
 
 Every stage requires:
 

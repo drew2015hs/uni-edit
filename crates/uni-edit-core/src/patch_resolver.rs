@@ -146,7 +146,7 @@ fn resolve_proposal(loaded: &LoadedFile, diff: &str) -> UeResult<ResolvedProposa
     let mut resolved_hunks = Vec::new();
 
     for (hunk_index, hunk) in patch.hunks.iter().enumerate() {
-        let resolution = resolve_hunk(&source, hunk, hunk_index, &loaded.profile.sha256)?;
+        let resolution = resolve_hunk(loaded, &source, hunk, hunk_index)?;
         evidence.push(json!({
             "hunk_index": hunk_index as i64 + 1,
             "proposed": {
@@ -252,11 +252,12 @@ fn commit_resolved_on_snapshot(
 }
 
 fn resolve_hunk(
+    loaded: &LoadedFile,
     source: &[SourceLine],
     hunk: &Hunk,
     hunk_index: usize,
-    revision: &str,
 ) -> UeResult<HunkResolution> {
+    let revision = loaded.profile.sha256.as_str();
     let old_side = old_side_lines(hunk);
     let proposed_index = range_index(hunk.old_start, hunk.old_count);
     let (start_lo, start_hi, window_start, window_end, window_bytes) =
@@ -314,22 +315,67 @@ fn resolve_hunk(
     if matches.len() > 1 {
         let preview = matches.len().min(MAX_CANDIDATES);
         let mut locations = Vec::new();
+        let mut candidates = Vec::new();
+        let mut candidates_truncated = matches.len() > preview;
         for (offset, &index) in matches.iter().take(preview).enumerate() {
+            let line = index as i64 + 1;
             locations.push(json!({
                 "occurrence": offset as i64 + 1,
-                "line": index as i64 + 1,
+                "line": line,
                 "column": 1,
                 "hunk_index": hunk_index as i64 + 1,
             }));
+            let mut entry = json!({
+                "occurrence": offset as i64 + 1,
+                "line": line,
+                "column": 1,
+                "hunk_index": hunk_index as i64 + 1,
+            });
+            if !old_side.is_empty() {
+                if let Some((byte_start, byte_end, span_text)) =
+                    old_side_byte_span(source, index, &old_side)
+                {
+                    match crate::candidate_token::try_mint_candidate_token(
+                        &loaded.path,
+                        None,
+                        byte_start,
+                        byte_end,
+                        line,
+                        1,
+                        &span_text,
+                        &loaded.profile,
+                    ) {
+                        Some(token) => {
+                            entry
+                                .as_object_mut()
+                                .expect("candidate object")
+                                .insert("candidate_token".to_string(), json!(token));
+                        }
+                        None => {
+                            candidates_truncated = true;
+                        }
+                    }
+                } else {
+                    candidates_truncated = true;
+                }
+            } else {
+                // Empty old-side (pure insert) has no non-empty span for uect1.
+                candidates_truncated = true;
+            }
+            candidates.push(entry);
         }
         let mut details = vec![
             ("revision".to_string(), json!(revision)),
             ("matches".to_string(), json!(matches.len())),
             ("hunk_index".to_string(), json!(hunk_index as i64 + 1)),
             ("locations".to_string(), json!(locations)),
+            ("candidates".to_string(), json!(candidates)),
         ];
         if matches.len() > preview {
             details.push(("locations_truncated".to_string(), json!(true)));
+        }
+        if candidates_truncated {
+            details.push(("candidates_truncated".to_string(), json!(true)));
         }
         return Err(UniEditError::with_details(
             "ambiguous_match",
@@ -446,6 +492,32 @@ fn old_side_matches(source: &[SourceLine], start: usize, old_side: &[&PatchLine]
         }
     }
     true
+}
+
+/// Inclusive decoded-text byte span covering matched old-side lines (text + newlines).
+fn old_side_byte_span(
+    source: &[SourceLine],
+    start: usize,
+    old_side: &[&PatchLine],
+) -> Option<(usize, usize, String)> {
+    if old_side.is_empty() || start.saturating_add(old_side.len()) > source.len() {
+        return None;
+    }
+    let mut byte_start = 0usize;
+    for line in &source[..start] {
+        byte_start += line.text.len() + line.newline.len();
+    }
+    let mut span = String::new();
+    for offset in 0..old_side.len() {
+        let line = &source[start + offset];
+        span.push_str(&line.text);
+        span.push_str(&line.newline);
+    }
+    if span.is_empty() {
+        return None;
+    }
+    let byte_end = byte_start + span.len();
+    Some((byte_start, byte_end, span))
 }
 
 fn range_index(start: usize, count: usize) -> usize {

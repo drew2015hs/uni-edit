@@ -21,6 +21,7 @@ pub mod profile;
 pub mod publication;
 pub mod quick_replace;
 pub mod read;
+pub mod candidate_token;
 pub mod selection_token;
 pub mod successor_proof;
 pub mod semantic_diff;

@@ -121,6 +121,7 @@ pub fn read_output(args: ReadArgs) -> UeResult<ReadOutput> {
         let context_lines = args.context.unwrap_or(DEFAULT_FIND_CONTEXT_LINES);
         read_literal_context(
             loaded,
+            config_path.as_ref(),
             literal,
             context_lines as usize,
             args.occurrence,
@@ -867,6 +868,59 @@ fn compact_match_locations(text: &str, positions: &[usize]) -> Vec<Value> {
     locations
 }
 
+struct CandidateListing {
+    entries: Vec<Value>,
+    truncated: bool,
+}
+
+fn compact_match_candidates(
+    loaded: &LoadedFile,
+    config_path: Option<&PathBuf>,
+    literal: &str,
+    positions: &[usize],
+    locations: &[Value],
+) -> CandidateListing {
+    let mut entries = Vec::new();
+    let mut truncated = false;
+    for (position, location) in positions.iter().zip(locations.iter()) {
+        let byte_start = *position;
+        let byte_end = byte_start + literal.len();
+        let line = location.get("line").and_then(Value::as_i64).unwrap_or(1);
+        let column = location.get("column").and_then(Value::as_i64).unwrap_or(1);
+        let occurrence = location
+            .get("occurrence")
+            .and_then(Value::as_i64)
+            .unwrap_or(1);
+        let mut entry = json!({
+            "occurrence": occurrence,
+            "line": line,
+            "column": column,
+        });
+        match crate::candidate_token::try_mint_candidate_token(
+            &loaded.path,
+            config_path,
+            byte_start,
+            byte_end,
+            line,
+            column,
+            literal,
+            &loaded.profile,
+        ) {
+            Some(token) => {
+                entry
+                    .as_object_mut()
+                    .expect("candidate object")
+                    .insert("candidate_token".to_string(), json!(token));
+            }
+            None => {
+                truncated = true;
+            }
+        }
+        entries.push(entry);
+    }
+    CandidateListing { entries, truncated }
+}
+
 struct LiteralSpans {
     spans: Vec<(usize, usize)>,
     requested_start_line: i64,
@@ -961,6 +1015,7 @@ fn utf8_span_counts(text: &str, start: usize, end: usize) -> (usize, usize) {
 #[allow(clippy::too_many_arguments)]
 fn read_literal_context(
     loaded: LoadedFile,
+    config_path: Option<&PathBuf>,
     literal: &str,
     context_lines: usize,
     occurrence: Option<i64>,
@@ -985,17 +1040,30 @@ fn read_literal_context(
     let preview_positions =
         literal_match_positions(text, literal, match_count.min(MAX_FIND_MATCH_LOCATIONS));
     let locations = compact_match_locations(text, &preview_positions);
+    let candidates = compact_match_candidates(
+        &loaded,
+        config_path,
+        literal,
+        &preview_positions,
+        &locations,
+    );
     let location_details = |mut details: Vec<(String, Value)>| -> Vec<(String, Value)> {
         details.push(("locations".to_string(), json!(locations)));
+        details.push(("candidates".to_string(), json!(candidates.entries)));
         if match_count > locations.len() {
             details.push(("locations_truncated".to_string(), json!(true)));
+        }
+        if candidates.truncated || match_count > locations.len() {
+            details.push(("candidates_truncated".to_string(), json!(true)));
         }
         details
     };
     if occurrence.is_none() && match_count != 1 {
         return Err(UniEditError::with_details(
             "ambiguous_match",
-            format!("literal matched {match_count} times; specify --occurrence"),
+            format!(
+                "literal matched {match_count} times; specify --occurrence or a candidate_token"
+            ),
             location_details(vec![
                 ("revision".to_string(), json!(loaded.profile.sha256)),
                 ("matches".to_string(), json!(match_count)),

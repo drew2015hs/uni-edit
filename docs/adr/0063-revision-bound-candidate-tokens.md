@@ -72,8 +72,10 @@ E7 completes.
 
 ## Outcome
 
-Specified; E7.0 follows promote→land under A78 / ADR-0063. Destination
-narrowing and `TxEdit::CandidateToken` remain E7.1.
+E7.0 landed 2026-09-13 under A78 / ADR-0063: `uect1` mint/emit from find and
+resolver `ambiguous_match`, exclusive typed replace `{candidate_token,text}`,
+fail-closed oversized mint, compatibility `locations` retained. Destination
+narrowing and `TxEdit::CandidateToken` remain E7.1; A78 stays accepted until then.
 
 ## Alternatives considered
 

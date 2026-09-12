@@ -21,6 +21,7 @@ use uni_edit_cli::doctor_cli;
 use uni_edit_cli::entry::error_next_action;
 use uni_edit_cli::patch_cli::{self, PatchArgs};
 use uni_edit_cli::replace_cli;
+use uni_edit_rs::candidate_token;
 use uni_edit_rs::selection_token;
 use uni_edit_rs::successor_proof;
 use uni_edit_rs::patch_resolver;
@@ -460,6 +461,43 @@ fn tool_create(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
 fn tool_replace(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
     let file = require_absolute_path("file", require_string(args, "file")?)?;
     let config_path = optional_absolute_path("config", string_arg(args, "config"))?;
+    if let Some(token) = string_arg(args, "candidate_token") {
+        // Exclusive mode: file + candidate_token + text only.
+        for key in [
+            "selection_token",
+            "successor_proof",
+            "expect_hash",
+            "old",
+            "new",
+            "occurrence",
+        ] {
+            if args.contains_key(key) {
+                return Err(UniEditError::new(
+                    "invalid_arguments",
+                    format!(
+                        "candidate_token replace is exclusive and cannot be combined with {key}"
+                    ),
+                ));
+            }
+        }
+        let new_text = require_string(args, "text")?;
+        let loaded = profile::load_file(&file, config_path.as_ref())?;
+        let payload = candidate_token::replace_with_candidate_token(
+            loaded,
+            config_path.as_ref(),
+            token,
+            new_text,
+        )?;
+        let projected = Value::Object(replace_cli::agent_write_result(
+            payload.as_object().expect("publication payload object"),
+        ));
+        return Ok((
+            with_resolved_path(projected, &file),
+            replace_cli::write_result_exit_code(
+                payload.as_object().expect("publication payload object"),
+            ),
+        ));
+    }
     if let Some(token) = string_arg(args, "selection_token") {
         let new_text = require_string(args, "text")?;
         let loaded = profile::load_file(&file, config_path.as_ref())?;
@@ -812,7 +850,7 @@ fn tool_definitions() -> Value {
         ),
         (
             "uni_edit_replace",
-            "Strict exact unique literal replacement bound to the revision from the establishing read. When expect_hash is omitted, E5 policy-gated quick replace may run for opted-in low-risk UTF-8/ASCII paths with a unique exact old→new match.",
+            "Strict exact unique literal replacement bound to the revision from the establishing read. Accepts exclusive candidate_token+text for one ambiguous match (E7.0). When expect_hash is omitted, E5 policy-gated quick replace may run for opted-in low-risk UTF-8/ASCII paths with a unique exact old→new match.",
             json!({
                 "type": "object",
                 "properties": {
@@ -821,6 +859,7 @@ fn tool_definitions() -> Value {
                     "new": {"type": "string"},
                     "expect_hash": {"type": "string"},
                     "selection_token": {"type": "string"},
+                    "candidate_token": {"type": "string"},
                     "successor_proof": {"type": "string"},
                     "text": {"type": "string"},
                     "occurrence": {"type": "integer"},
@@ -847,7 +886,7 @@ fn tool_definitions() -> Value {
         ),
         (
             "uni_edit_resolve_patch",
-            "E6 bounded patch resolver: search within E0 windows for exact old-side context/remove text and return a current strict resolved_diff plus evidence, or capped structural candidates / fail-closed errors. Optional commit applies the resolved_diff on the same immutable snapshot via the strict patch publication path; dry_run previews without writing. Never softens zero-fuzz patch; never mints uect1.",
+            "E6 bounded patch resolver: search within E0 windows for exact old-side context/remove text and return a current strict resolved_diff plus evidence, or capped structural candidates / fail-closed errors. Optional commit applies the resolved_diff on the same immutable snapshot via the strict patch publication path; dry_run previews without writing. Never softens zero-fuzz patch. Ambiguous matches may include uect1 candidate tokens (E7.0).",
             json!({
                 "type": "object",
                 "properties": {

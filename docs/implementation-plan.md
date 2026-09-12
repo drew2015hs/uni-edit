@@ -337,6 +337,11 @@ live status remains in the active register.
     via the existing strict patch / publication barrier; ambiguity and fail-
     closed resolve paths never write; adversarial two-match coverage added;
     destination E6.0–E6.1 complete and A77 done; E7 `uect1` still deferred.
-- [ ] E7.0 revision-bound candidate tokens (A78, ADR-0063)
+- [x] E7.0 revision-bound candidate tokens (A78, ADR-0063)
+  - Complete 2026-09-13: core `uect1` candidate tokens (max 1024 bytes, ≤8)
+    mint from find and patch-resolver ambiguity; typed replace exclusive
+    `{candidate_token,text}` consume; oversized mint omit+`candidates_truncated`;
+    `locations` retained; occurrence and zero-fuzz patch unchanged; A78 stays
+    accepted through E7.0; E7.1 narrowing/TxEdit deferred.
 
 Each checked item requires focused tests, relevant full regression, an ADR or ADR amendment, documentation/status updates, and a dedicated commit.
