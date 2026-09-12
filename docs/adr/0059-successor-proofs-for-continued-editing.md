@@ -64,8 +64,8 @@ fail with an actionable out-of-scope error and do not write. External
 modification, policy or config drift, path replacement, replay after a further
 write, malformed proofs, and oversized proofs fail closed.
 
-patch / apply / create consumption, full-file reuse, and E4 transactional
-multi-edit are deferred.
+patch / apply / create consumption and full-file reuse remain deferred.
+E4 transactional multi-edit is specified in ADR-0060.
 
 ## Consequences
 
@@ -73,7 +73,8 @@ multi-edit are deferred.
   mechanical re-read, meeting the E3 `write-then-write` intent for replace.
 - `uest1` remains frozen; successor proofs are a separate envelope.
 - Absolute-path MCP rules (ADR-0058) still apply to every typed call.
-- E4 can later reuse formally scoped proofs for multi-edit commits.
+- E4 is specified in ADR-0060 and can reuse formally scoped proofs for
+  multi-edit commits.
 
 ## Acceptance criteria
 

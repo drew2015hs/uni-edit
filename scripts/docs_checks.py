@@ -64,6 +64,7 @@ def markdown_files(root: Path) -> list[Path]:
         ".ruff_cache",
         ".venv",
         ".worktrees",
+        ".zcode",
         "__pycache__",
         "build",
         "dist",
@@ -209,7 +210,7 @@ def check_active_register(root: Path) -> list[str]:
     register_text = (root / ACTIVE_REGISTER).read_text(encoding="utf-8")
     rows = list(ISSUE_ROW.finditer(register_text))
     statuses = {match.group("issue"): match.group("status") for match in rows}
-    expected_issues = {f"A{number:02d}" for number in range(1, 71)}
+    expected_issues = {f"A{number:02d}" for number in range(1, 72)}
     if set(statuses) != expected_issues:
         missing = sorted(expected_issues - set(statuses))
         extra = sorted(set(statuses) - expected_issues)
@@ -280,6 +281,7 @@ def check_active_register(root: Path) -> list[str]:
     unchecked = re.findall(r"^- \[ ] (?P<item>.+)$", plan_text, re.MULTILINE)
     expected_unchecked = {
         "S3.2 additional encodings with consumer fixtures (A30)",
+        "E4 transactional single-file typed apply (A71, ADR-0060)",
     }
     if set(unchecked) != expected_unchecked:
         errors.append(

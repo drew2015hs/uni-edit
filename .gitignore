@@ -12,3 +12,4 @@ tests/_hook_tmp/
 tests/_e2e_tmp/
 .worktrees/
 crates/target/
+.zcode/

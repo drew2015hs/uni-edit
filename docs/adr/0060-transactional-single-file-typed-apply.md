@@ -1,0 +1,108 @@
+# ADR-0060: Transactional single-file typed apply
+
+## Status
+
+Accepted (2026-09-12)
+
+## Context
+
+E1–E3 landed a typed MCP transport, revision-bound selection tokens (`uest1`),
+and successor proofs (`uesp1`) for single-replace write-then-write. Agents can
+read once and replace an observed span, then continue inside the produced scope
+without a mechanical middle read. What remains awkward is several related
+edits in one already-observed file: the natural path is still a chain of
+replaces, or an opaque legacy apply JSON string that cannot consume selection
+tokens or successor proofs.
+
+Legacy apply already supports one-file multi-edit and one-candidate
+publication, but it applies edits **sequentially** on mutating text
+(ADR-0011). Later staged edits can depend on earlier transforms, line shifts
+are not compiled away, and there is no overlap or mixed-revision preflight for
+token-bearing ops. Roadmap stage E4 requires one typed read followed by one
+multi-edit commit against an immutable snapshot, with preview parity and a
+single publish/verify barrier. Cross-file batch atomicity (ADR-0032 version 2)
+stays separate.
+
+## Decision
+
+### Destination (full E4)
+
+Add a typed single-file transactional apply path that may combine:
+
+- selection-token replacements;
+- exact unique replacements bound to the current read proof;
+- strict hunk operations;
+- insertion or deletion represented by observed zero-width or exact selections;
+- successor-proof-scoped edits from earlier verified results.
+
+The core must preflight every edit against **one immutable snapshot**, reject
+invalid or overlapping ranges, define deterministic edit ordering, compile all
+operations to snapshot byte ranges before candidate construction, publish once,
+and verify once. Preview and commit must share the same compiler so candidate
+bytes match when revision and policy are unchanged. Absolute MCP paths
+(ADR-0058) remain mandatory. Legacy apply-spec v1/v2 sequential semantics are
+not silently redefined.
+
+Fail-closed outcomes include overlap, duplicate range, stale token, mixed
+revision, and invalid ordering, all before any write. Successful agent/typed
+results emit additive `changed_range` and `successor_proof` with
+`prior_scope` as the union of authoring selection scopes (and produced spans),
+reusing the E3 envelope.
+
+### First slice (E4.0)
+
+Land a narrow first slice that hits the exit-gate story without waiting for
+every edit variant:
+
+1. One loaded snapshot (`file` + shared revision/policy).
+2. N **non-overlapping** edits of:
+   - `{ selection_token, text }`
+   - optionally `{ old, new [, occurrence] }` bound to the same snapshot
+     revision / read proof
+3. Snapshot-range compilation, overlap/mixed-revision preflight, one
+   `PreparedCandidate`, one publish, one verify.
+4. Typed apply/preview accept this structured request beside the legacy
+   opaque `spec` string; agent projection surfaces successor fields.
+
+Deferred beyond E4.0 (still in-scope for later E4 slices, not for this first
+land): consuming `successor_proof` inside apply edits, strict hunk / patch
+fragments inside apply, zero-width insert/delete sugar, changing CLI
+apply-spec v1/v2 wire semantics, cross-file atomicity expansion, and
+full-file observation reuse.
+
+## Consequences
+
+- Three non-overlapping edits in one observed file become one typed read and
+  one typed commit on the E4.0 path.
+- Sequential legacy apply remains available for existing corpus and CLI
+  callers; E4 does not weaken ADR-0011 for that wire format.
+- E3 successor proofs become usable after a multi-edit commit via unioned
+  prior/produced scope emission; apply-side consumption of those proofs waits
+  for a later slice.
+- E5–E7 remain proposal-only until separately promoted.
+
+## Acceptance criteria
+
+- Three non-overlapping selection-token edits require one typed read and one
+  typed commit on the E4.0 path.
+- Overlap, duplicate range, stale token, mixed revision, and invalid ordering
+  fail before publication.
+- One-file apply preserves exact byte profiles across the codec/newline
+  matrix already covered by the product gates.
+- Preview and commit candidate bytes are identical when revision and policy
+  remain unchanged.
+- Publication and verification occur once per successful request.
+- Legacy v1/v2 apply corpus and CLI behavior stay byte-compatible.
+- Successor emission after multi-edit uses a coherent unioned `prior_scope`.
+
+## Alternatives
+
+- **Overload legacy apply-spec v1 with token fields.** Rejected: unknown-field
+  rejection and sequential semantics would either break corpus callers or
+  silently mix snapshot and mutating models.
+- **Land full E4 edit variants in one commit.** Rejected for this promotion's
+  first implementation slice: too much surface area before the snapshot
+  compiler and overlap preflight are proven.
+- **Expand version 2 cross-file batch instead.** Rejected: roadmap and
+  ADR-0032 keep cross-file atomicity separate from single-file transactional
+  typed apply.
