@@ -337,5 +337,6 @@ live status remains in the active register.
     via the existing strict patch / publication barrier; ambiguity and fail-
     closed resolve paths never write; adversarial two-match coverage added;
     destination E6.0–E6.1 complete and A77 done; E7 `uect1` still deferred.
+- [ ] E7.0 revision-bound candidate tokens (A78, ADR-0063)
 
 Each checked item requires focused tests, relevant full regression, an ADR or ADR amendment, documentation/status updates, and a dedicated commit.

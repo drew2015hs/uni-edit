@@ -190,6 +190,7 @@ Statuses are `open`, `in_progress`, `done`, or `accepted`. Priorities are P0 (tr
 | A75 | P1 | done | After narrow E3/E4.1 scopes, agents still cannot reuse a true full-file observation as a selection token or successor proof without a fresh read, and oversized full-file proofs risk silent omission instead of fail-closed `successor_proof_too_large`. | E4.4 landed 2026-09-12 under ADR-0060: typed reads mint full-file `uest1` only for true whole-file observations (truncated text-path reads never invent full-file authority); verified writes may emit full-file `prior_scope`/`uesp1` within the 512-byte budget and fail closed with `successor_proof_too_large` rather than truncate/silent omit; consumable by replace and transactional apply; preview still does not mint proofs. Destination E4.0–E4.4 complete; CLI v1/v2 and cross-file atomicity remain outside E4. |
 | A76 | P1 | done | Exact unique edits that are fully specified before reading still require an agent-supplied `expect_hash` or selection/successor proof; `--no-require-hash` is unmanaged-only and does not express policy opt-in for low-risk UTF-8/ASCII paths. | E5 landed 2026-09-13 under ADR-0061: policy key `quick_replace` (default false); typed `uni_edit_replace` may omit `expect_hash` only when the resolved rule opts in and the profile is low-risk; unique exact match still loads/snapshots/publishes/verifies; `explain` reports availability; non-opt-in and risky profiles fail with `quick_replace_not_allowed`. E6/E7 remain separate promotions. |
 | A77 | P1 | done | Slightly stale unified-diff proposals whose intended hunk only shifted because unrelated lines were inserted nearby still fail zero-fuzz `patch`; softening `apply_unified_patch` would break the strict committer. | E6.0 landed 2026-09-12 under ADR-0062 as resolve-only; E6.1 landed 2026-09-13 with same-snapshot resolve→preview/commit (`commit`/`dry_run`) reusing the strict patch publication path on one immutable snapshot; ambiguity/zero/oversized/stale never write; `patch` stays zero-fuzz; no `uect1` yet (E7). Destination E6 complete. |
+| A78 | P1 | accepted | Ambiguous find and patch-resolver matches still force agents to copy occurrence numbers (and often revision/old text) into a follow-up replace; E6 returns only structural locations. | E7 promoted 2026-09-13 under ADR-0063: `uect1` revision-bound candidate tokens (max 1024 bytes, ≤8) mint from find+resolver ambiguity and are consumed by exclusive typed replace `{candidate_token,text}`; E7.0 is mint/emit/replace-consume without narrowing or TxEdit; A78 stays accepted until E7.1. |
 
 ## Stage 1 - trustworthy write boundary
 
@@ -433,9 +434,9 @@ With S3.0 and S3.1 complete, the active ordering is:
   CLI apply-spec v1/v2 and cross-file atomicity remain outside E4; E5 (A76)
   landed under ADR-0061 for policy-gated quick replace; E6.0–E6.1 (A77) landed
   under ADR-0062 as bounded patch resolve-only plus same-snapshot
-  resolve→preview/commit, completing destination E6; E7 remains proposal-only
-  until individually promoted through an accepted ADR, this register, and the
-  execution mirror.
+  resolve→preview/commit, completing destination E6; E7 (A78) promoted under
+  ADR-0063 for revision-bound candidate tokens (E7.0 mint/emit/replace
+  consume pending land; E7.1 narrowing/TxEdit deferred).
 
 Python remains directly runnable as the differential oracle, but the installed
 product has no Python fallback. Each S4 item closed through a dedicated commit
