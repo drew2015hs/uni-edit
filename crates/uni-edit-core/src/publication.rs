@@ -287,7 +287,11 @@ pub fn publish_prepared_with<I: PublicationIo>(
         Err(error) if changed => return Err(committed_error(error, candidate)),
         Err(error) => return Err(error),
     };
-    Ok(write_payload(candidate, &refreshed, verification))
+    match write_payload(candidate, &refreshed, verification) {
+        Ok(payload) => Ok(payload),
+        Err(error) if changed => Err(committed_error(error, candidate)),
+        Err(error) => Err(error),
+    }
 }
 
 pub fn stage_bytes_with<I: PublicationIo>(
@@ -361,7 +365,7 @@ fn write_payload(
     candidate: &PreparedCandidate,
     refreshed: &LoadedFile,
     verification: Map<String, Value>,
-) -> Map<String, Value> {
+) -> UeResult<Map<String, Value>> {
     let mut payload = Map::new();
     payload.insert("changed".to_string(), json!(candidate.changed()));
     payload.insert(
@@ -396,9 +400,14 @@ fn write_payload(
         .and_then(Value::as_bool)
         == Some(true)
     {
-        crate::successor_proof::attach_successor_fields(&mut payload, candidate, refreshed, None);
+        crate::successor_proof::attach_successor_fields(
+            &mut payload,
+            candidate,
+            refreshed,
+            None,
+        )?;
     }
-    payload
+    Ok(payload)
 }
 
 pub fn assert_configuration_unchanged(loaded: &LoadedFile) -> UeResult<()> {

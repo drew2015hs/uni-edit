@@ -64,10 +64,10 @@ fail with an actionable out-of-scope error and do not write. External
 modification, policy or config drift, path replacement, replay after a further
 write, malformed proofs, and oversized proofs fail closed.
 
-patch / create consumption remain deferred. Full-file observation reuse is
-specified under ADR-0060 E4.4. Typed apply consumption of successor proofs is
-specified and landed as ADR-0060 E4.1. E4 transactional multi-edit is
-specified in ADR-0060.
+patch / create consumption remain deferred. Full-file observation reuse landed
+as ADR-0060 E4.4. Typed apply consumption of successor proofs landed as
+ADR-0060 E4.1. E4 transactional multi-edit destination E4.0–E4.4 is landed in
+ADR-0060.
 
 ## Consequences
 
@@ -100,8 +100,7 @@ additive `changed_range` and `successor_proof`, and typed replace consumes
 read. The fail-closed matrix (tampered/truncated, cross-path, external mutate,
 replay, policy drift, oversized) is covered by core unit and typed conformance
 tests. Patch/create consumption remain deferred; full-file observation reuse
-is specified under ADR-0060 E4.4; typed apply consumption landed as ADR-0060
-E4.1.
+landed as ADR-0060 E4.4; typed apply consumption landed as ADR-0060 E4.1.
 
 ## Alternatives considered
 
@@ -114,7 +113,7 @@ selection authority with post-write continuation.
 ### Full-file reuse in the first land
 
 Deferred from E3. The roadmap required narrow produced/observed scope first;
-full-file observation reuse is now specified under ADR-0060 E4.4.
+full-file observation reuse later landed as ADR-0060 E4.4.
 
 ### Emit only on typed MCP
 

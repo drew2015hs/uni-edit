@@ -64,12 +64,13 @@ every edit variant:
 4. Typed apply/preview accept this structured request beside the legacy
    opaque `spec` string; agent projection surfaces successor fields.
 
-Deferred beyond E4.0 (still in-scope for later E4 slices, not for this first
-land): changing CLI apply-spec v1/v2 wire semantics and cross-file atomicity
-expansion. Consuming `successor_proof` inside apply edits is specified as the
-E4.1 slice below. Strict hunk / patch fragments inside apply landed as the
-E4.2 slice below. Zero-width insert/delete sugar landed as the E4.3 slice
-below. Full-file observation reuse is specified as the E4.4 slice below.
+Deferred beyond E4 (outside this ADR's destination): changing CLI apply-spec
+v1/v2 wire semantics and cross-file atomicity expansion (ADR-0032). Consuming
+`successor_proof` inside apply edits landed as the E4.1 slice below. Strict
+hunk / patch fragments inside apply landed as the E4.2 slice below. Zero-width
+insert/delete sugar landed as the E4.3 slice below. Full-file observation
+reuse landed as the E4.4 slice below. Destination edit variants E4.0–E4.4 are
+landed; CLI v1/v2 wire remains deliberately unchanged.
 
 ### E4.1 slice
 
@@ -222,9 +223,16 @@ only for line-anchored zero-width carets; typed read mints carets only via
 explicit `insert_before`; transactional apply accepts caret insert and
 empty-`text` delete on exact selections/successor scopes; unique empty-`old`
 and bogus empty non-caret tokens fail closed; preview shares the compiler
-without minting successor fields. Full-file observation reuse is specified as
-E4.4; CLI apply-spec v1/v2 wire changes and cross-file atomicity remain
-outside E4.
+without minting successor fields.
+
+Landed on 2026-09-12 as E4.4: typed reads mint full-file `uest1` only when the
+observation truly covers the whole file (truncated text-path reads never invent
+full-file authority); verified writes may emit full-file `prior_scope` /
+`uesp1` within the 512-byte budget and fail closed with
+`successor_proof_too_large` rather than truncating or silently omitting;
+consumable by replace and transactional apply. Destination E4.0–E4.4 is
+complete; CLI apply-spec v1/v2 wire remains deliberately unchanged; cross-file
+atomicity remains ADR-0032, not E4.
 
 ## Alternatives
 

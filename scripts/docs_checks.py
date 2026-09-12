@@ -278,6 +278,7 @@ def check_active_register(root: Path) -> list[str]:
         "E4.1",
         "E4.2",
         "E4.3",
+        "E4.4",
     ):
         if re.search(rf"^- \[x] {re.escape(step)}\b", plan_text, re.MULTILINE) is None:
             errors.append(f"{IMPLEMENTATION_PLAN}: {step} must be checked")
@@ -285,7 +286,6 @@ def check_active_register(root: Path) -> list[str]:
     unchecked = re.findall(r"^- \[ ] (?P<item>.+)$", plan_text, re.MULTILINE)
     expected_unchecked = {
         "S3.2 additional encodings with consumer fixtures (A30)",
-        "E4.4 full-file observation reuse (A75, ADR-0060)",
     }
     if set(unchecked) != expected_unchecked:
         errors.append(

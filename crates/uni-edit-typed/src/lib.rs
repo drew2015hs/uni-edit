@@ -338,6 +338,8 @@ fn tool_read(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
 /// None when no complete selection can be pinned (continuation reads carry
 /// no path argument, so the caller re-reads by path anyway). Never invents a
 /// zero-width caret; those are minted only via explicit `insert_before`.
+/// E4.4: truncated observations never mint full-file authority from the
+/// raw `text` path (only returned line windows remain mintable).
 fn mint_read_token(
     file: Option<&Path>,
     config_path: Option<&PathBuf>,
@@ -348,6 +350,7 @@ fn mint_read_token(
         None => return Ok(None),
     };
     let payload = &output.outcome.payload;
+    let truncated = payload.get("truncated").and_then(Value::as_bool) == Some(true);
     let (line_start, line_end, selection_text) =
         if let Some(lines) = payload.get("lines").and_then(Value::as_array) {
             if lines.is_empty() {
@@ -399,6 +402,10 @@ fn mint_read_token(
             }
             (span_start, span_end, text)
         } else if let Some(text) = payload.get("text").and_then(Value::as_str) {
+            // Full-file mint requires a complete observation (ADR-0060 E4.4).
+            if truncated {
+                return Ok(None);
+            }
             let count = read::text_line_spans(text).len() as i64;
             if count == 0 || text.is_empty() {
                 return Ok(None);

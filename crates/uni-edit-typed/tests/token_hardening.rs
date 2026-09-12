@@ -109,6 +109,63 @@ fn selection_token_emits_for_find_and_full_file() {
 }
 
 #[test]
+fn truncated_full_file_read_does_not_mint_full_file_token() {
+    // ADR-0060 E4.4: truncated observations never invent full-file authority.
+    let workspace = Workspace::new("trunc-full");
+    let mut body = String::new();
+    for i in 0..80 {
+        body.push_str(&format!("line-{i:03}-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n"));
+    }
+    std::fs::write(workspace.path.join("big.txt"), &body).unwrap();
+    let (payload, is_error) = workspace.call(
+        "uni_edit_read",
+        json!({"file": wp(&workspace, "big.txt"), "max_bytes": 900}),
+    );
+    assert!(!is_error, "{payload}");
+    assert_eq!(payload["truncated"], json!(true));
+    // Full-file agent reads without a line window expose truncated text only;
+    // E4.4 refuses to mint full-file authority from that path.
+    assert!(
+        payload.get("selection_token").is_none()
+            || payload.get("selection_token") == Some(&Value::Null),
+        "truncated full-file read must not mint a full-file selection_token: {payload}"
+    );
+}
+
+#[test]
+fn full_file_token_replace_emits_consumable_successor_proof() {
+    // ADR-0060 E4.4: complete full-file observation reuse emit + consume.
+    let workspace = Workspace::new("full-reuse");
+    std::fs::write(workspace.path.join("a.txt"), "one\ntwo\n").unwrap();
+    let (payload, is_error) =
+        workspace.call("uni_edit_read", json!({"file": wp(&workspace, "a.txt")}));
+    assert!(!is_error, "{payload}");
+    let token = payload["selection_token"]
+        .as_str()
+        .expect("complete full-file token")
+        .to_string();
+    let (first, is_error) = workspace.call(
+        "uni_edit_replace",
+        json!({"file": wp(&workspace, "a.txt"), "selection_token": token, "text": "ONE\nTWO\n"}),
+    );
+    assert!(!is_error, "{first}");
+    let proof = first["successor_proof"]
+        .as_str()
+        .expect("full-file write emits successor_proof")
+        .to_string();
+    let (second, is_error) = workspace.call(
+        "uni_edit_replace",
+        json!({"file": wp(&workspace, "a.txt"), "successor_proof": proof, "text": "done\n"}),
+    );
+    assert!(!is_error, "{second}");
+    assert_eq!(
+        std::fs::read_to_string(workspace.path.join("a.txt")).unwrap(),
+        "done\n"
+    );
+    assert!(second.get("successor_proof").and_then(Value::as_str).is_some());
+}
+
+#[test]
 fn selection_token_handles_bom_crlf_eof_and_gbk() {
     let workspace = Workspace::new("bom");
     let mut raw = vec![0xef, 0xbb, 0xbf];

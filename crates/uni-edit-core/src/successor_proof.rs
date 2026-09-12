@@ -575,12 +575,12 @@ pub fn attach_successor_fields(
     candidate: &crate::candidate::PreparedCandidate,
     refreshed: &LoadedFile,
     config_path: Option<&PathBuf>,
-) {
+) -> UeResult<()> {
     if !candidate.changed() {
-        return;
+        return Ok(());
     }
     if candidate.last_active_old.is_empty() {
-        return;
+        return Ok(());
     }
     let Ok((byte_start, byte_end)) = produced_byte_span_after_replace(
         &candidate.loaded.text,
@@ -588,41 +588,45 @@ pub fn attach_successor_fields(
         &candidate.last_active_old,
         candidate.active_occurrence,
     ) else {
-        return;
+        return Ok(());
     };
     let Ok(produced) = line_range_for_byte_span(&refreshed.text, byte_start, byte_end) else {
-        return;
+        return Ok(());
     };
     let scope = match candidate.prior_scope {
         Some(prior) => produced.union(prior),
         None => produced,
     };
     // Clamp union to the post-write line count (prior selection may have shrunk).
+    // Full-file prior_scope (1..line_count) is allowed under ADR-0060 E4.4.
     let line_count = read::text_line_spans(&refreshed.text).len() as i64;
     if line_count == 0 {
-        return;
+        return Ok(());
     }
     let scope = LineRange {
         start: scope.start.clamp(1, line_count),
         end: scope.end.clamp(1, line_count),
     };
     if scope.end < scope.start {
-        return;
+        return Ok(());
     }
     let Ok(scoped_text) = slice_line_range(&refreshed.text, scope) else {
-        return;
+        return Ok(());
     };
     let Ok(produced_text) = slice_line_range(&refreshed.text, produced) else {
-        return;
+        return Ok(());
     };
-    let Ok(proof) = mint_successor_proof(
+    // E4.4: oversized proofs fail closed instead of silently omitting fields.
+    let proof = match mint_successor_proof(
         &refreshed.path,
         config_path,
         scope,
         scoped_text,
         &refreshed.profile,
-    ) else {
-        return;
+    ) {
+        Ok(proof) => proof,
+        Err(error) if error.code == "successor_proof_too_large" => return Err(error),
+        Err(_) => return Ok(()),
     };
     let mut changed_range = Map::new();
     changed_range.insert("line_start".to_string(), json!(produced.start));
@@ -630,6 +634,7 @@ pub fn attach_successor_fields(
     changed_range.insert("text".to_string(), json!(produced_text));
     payload.insert("changed_range".to_string(), Value::Object(changed_range));
     payload.insert("successor_proof".to_string(), json!(proof));
+    Ok(())
 }
 
 #[cfg(test)]
@@ -754,6 +759,74 @@ mod tests {
         let reloaded = profile::load_file(&path, None).unwrap();
         let error = replace_with_successor_proof(reloaded, None, &proof, "again\n").unwrap_err();
         assert_eq!(error.code, "successor_proof_replay");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn full_file_scope_mint_and_attach_round_trip() {
+        // ADR-0060 E4.4: full-file prior_scope may be emitted when in budget.
+        let root = temp_dir("full-scope");
+        let path = root.join("a.txt");
+        fs::write(&path, "alpha\nbeta\n").unwrap();
+        let loaded = profile::load_file(&path, None).unwrap();
+        let scoped = loaded.text.clone();
+        let line_count = read::text_line_spans(&scoped).len() as i64;
+        let proof = mint_successor_proof(
+            &path,
+            None,
+            LineRange::new(1, line_count).unwrap(),
+            &scoped,
+            &loaded.profile,
+        )
+        .unwrap();
+        assert!(proof.len() <= MAX_SUCCESSOR_PROOF_BYTES);
+        let decoded = decode_successor_proof(&proof).unwrap();
+        assert_eq!(decoded.line_start, 1);
+        assert_eq!(decoded.line_end, line_count);
+
+        let mut prepared = crate::candidate::prepare_text_candidate(
+            loaded,
+            "ALPHA\nBETA\n".to_string(),
+            0,
+            1,
+            "alpha\nbeta\n".to_string(),
+        )
+        .unwrap();
+        prepared.prior_scope = Some(LineRange::new(1, line_count).unwrap());
+        let published = crate::publication::publish_prepared(&prepared).unwrap();
+        assert_eq!(published["changed"], json!(true));
+        assert!(published.get("successor_proof").and_then(Value::as_str).is_some());
+        let emitted = published["successor_proof"].as_str().unwrap();
+        let decoded = decode_successor_proof(emitted).unwrap();
+        let after = profile::load_file(&path, None).unwrap();
+        let after_lines = read::text_line_spans(&after.text).len() as i64;
+        assert_eq!(decoded.line_start, 1);
+        assert_eq!(decoded.line_end, after_lines);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn mint_fails_closed_when_path_makes_proof_too_large() {
+        // Oversized emission stays fail-closed (ADR-0060 E4.4).
+        // Inflate the bound path via nested dirs (Windows filename component limit).
+        let root = temp_dir("too-large");
+        let mut path = root.clone();
+        for i in 0..12 {
+            path = path.join(format!("seg{i:02}-{}", "n".repeat(24)));
+            fs::create_dir_all(&path).unwrap();
+        }
+        path = path.join("x.txt");
+        fs::write(&path, "x\n").unwrap();
+        let loaded = profile::load_file(&path, None).unwrap();
+        let error = mint_successor_proof(
+            &path,
+            None,
+            LineRange::new(1, 1).unwrap(),
+            "x\n",
+            &loaded.profile,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "successor_proof_too_large");
         let _ = fs::remove_dir_all(&root);
     }
 }

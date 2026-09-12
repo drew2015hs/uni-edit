@@ -306,13 +306,14 @@ live status remains in the active register.
     closed; preview shares the compiler without minting successor fields.
   - Deferred still: CLI apply-spec v1/v2 wire changes, cross-file atomicity,
     full-file observation reuse promoted as E4.4.
-- [ ] E4.4 full-file observation reuse (A75, ADR-0060)
-  - Accepted 2026-09-12: allow full-file `uest1` / `uesp1` scopes when the
-    establishing read or produced change truly covers the whole file; stay
-    inside the 512-byte successor-proof budget and fail
-    `successor_proof_too_large` rather than truncating or silently omitting;
-    truncated reads never invent full-file authority; consumable by replace
-    and transactional apply; preview still does not mint proofs.
+- [x] E4.4 full-file observation reuse (A75, ADR-0060)
+  - Complete 2026-09-12: typed reads mint full-file `uest1` only for true
+    whole-file observations (truncated text-path reads never invent full-file
+    authority); verified writes may emit full-file `prior_scope` / `uesp1`
+    within the 512-byte budget and fail closed with `successor_proof_too_large`
+    rather than truncating or silently omitting; consumable by replace and
+    transactional apply; preview still does not mint proofs. Destination
+    E4.0–E4.4 is complete under ADR-0060.
   - Deferred still: CLI apply-spec v1/v2 wire changes, cross-file atomicity
     (ADR-0032).
 
