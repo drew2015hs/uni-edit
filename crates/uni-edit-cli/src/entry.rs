@@ -586,6 +586,12 @@ pub fn error_next_action(code: &str, find_read: bool, continuation_read: bool) -
     }
     if matches!(
         code,
+        "overlapping_edit" | "duplicate_edit_range" | "mixed_revision"
+    ) {
+        return "Re-read the target once, choose non-overlapping spans on that same revision, then retry the transactional apply.".to_string();
+    }
+    if matches!(
+        code,
         "invalid_arguments" | "invalid_edit" | "invalid_spec" | "unsupported_edit"
     ) {
         return "Check the command or spec with uni-edit <command> --help, then retry.".to_string();

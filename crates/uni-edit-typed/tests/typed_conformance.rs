@@ -220,23 +220,28 @@ gamma line
         .as_str()
         .unwrap()
         .to_string();
-    assert_eq!(
-        strip_typed_advisory(payload.clone()),
-        cli_agent(
-            &workspace,
-            &[
-                "replace",
-                "cli-r.txt",
-                "--old",
-                "beta line",
-                "--new",
-                "BETA line",
-                "--expect-hash",
-                &cli_revision,
-                "--agent"
-            ]
-        )
+    let mut typed_replace = strip_typed_advisory(payload.clone());
+    let mut cli_replace = cli_agent(
+        &workspace,
+        &[
+            "replace",
+            "cli-r.txt",
+            "--old",
+            "beta line",
+            "--new",
+            "BETA line",
+            "--expect-hash",
+            &cli_revision,
+            "--agent",
+        ],
     );
+    // Successor proofs bind path/policy identity; scrub before parity compare.
+    for value in [&mut typed_replace, &mut cli_replace] {
+        if let Some(object) = value.as_object_mut() {
+            object.remove("successor_proof");
+        }
+    }
+    assert_eq!(typed_replace, cli_replace);
 
     std::fs::write(workspace.path.join("typed-p.txt"), "one\ntwo\nthree\n").unwrap();
     std::fs::write(workspace.path.join("cli-p.txt"), "one\ntwo\nthree\n").unwrap();
@@ -302,10 +307,15 @@ gamma line
         spec_for("cli-a.txt", &cli_revision),
     )
     .unwrap();
-    assert_eq!(
-        strip_typed_advisory(payload.clone()),
-        cli_agent(&workspace, &["apply", "cli-spec.json", "--agent"])
-    );
+    let mut typed_apply = strip_typed_advisory(payload.clone());
+    let mut cli_apply = cli_agent(&workspace, &["apply", "cli-spec.json", "--agent"]);
+    // Successor proofs bind path/policy identity; scrub before parity compare.
+    for value in [&mut typed_apply, &mut cli_apply] {
+        if let Some(object) = value.as_object_mut() {
+            object.remove("successor_proof");
+        }
+    }
+    assert_eq!(typed_apply, cli_apply);
 
     std::fs::write(
         workspace.path.join("typed-v.txt"),
@@ -712,6 +722,118 @@ fn successor_proofs_fail_closed_on_every_drift() {
     );
     assert!(is_error);
     assert_eq!(payload_value["error"], json!("successor_proof_too_large"));
+}
+
+#[test]
+fn transactional_apply_three_selection_tokens_one_commit() {
+    let workspace = Workspace::new("e40-ok");
+    std::fs::write(
+        workspace.path.join("a.txt"),
+        "alpha\nbeta\ngamma\n",
+    )
+    .unwrap();
+    let (t1, _) = read_token(&workspace, "a.txt", "1-1");
+    let (t2, _) = read_token(&workspace, "a.txt", "2-2");
+    let (t3, _) = read_token(&workspace, "a.txt", "3-3");
+    let (preview, is_error) = workspace.call(
+        "uni_edit_preview",
+        json!({
+            "file": wp(&workspace, "a.txt"),
+            "edits": [
+                {"selection_token": t1, "text": "ALPHA\n"},
+                {"selection_token": t2, "text": "BETA\n"},
+                {"selection_token": t3, "text": "GAMMA\n"}
+            ]
+        }),
+    );
+    assert!(!is_error, "{preview}");
+    assert_eq!(preview["preview"], json!(true));
+    assert_eq!(preview["changed"], json!(true));
+    let candidate_revision = preview["candidate_revision"].as_str().unwrap().to_string();
+
+    let (t1, _) = read_token(&workspace, "a.txt", "1-1");
+    let (t2, _) = read_token(&workspace, "a.txt", "2-2");
+    let (t3, _) = read_token(&workspace, "a.txt", "3-3");
+    let (payload, is_error) = workspace.call(
+        "uni_edit_apply",
+        json!({
+            "file": wp(&workspace, "a.txt"),
+            "edits": [
+                {"selection_token": t1, "text": "ALPHA\n"},
+                {"selection_token": t2, "text": "BETA\n"},
+                {"selection_token": t3, "text": "GAMMA\n"}
+            ]
+        }),
+    );
+    assert!(!is_error, "{payload}");
+    assert_eq!(payload["ok"], json!(true));
+    assert_eq!(payload["revision"], json!(candidate_revision));
+    assert!(
+        payload
+            .get("successor_proof")
+            .and_then(Value::as_str)
+            .is_some(),
+        "{payload}"
+    );
+    assert_eq!(
+        std::fs::read(workspace.path.join("a.txt")).unwrap(),
+        b"ALPHA\nBETA\nGAMMA\n"
+    );
+
+    let proof = payload["successor_proof"].as_str().unwrap().to_string();
+    let (follow, is_error) = workspace.call(
+        "uni_edit_replace",
+        json!({
+            "file": wp(&workspace, "a.txt"),
+            "successor_proof": proof,
+            "text": "DONE\n"
+        }),
+    );
+    assert!(!is_error, "{follow}");
+    assert_eq!(
+        std::fs::read(workspace.path.join("a.txt")).unwrap(),
+        b"DONE\n"
+    );
+}
+
+#[test]
+fn transactional_apply_rejects_overlap_and_mixed_modes() {
+    let workspace = Workspace::new("e40-faults");
+    std::fs::write(workspace.path.join("a.txt"), "one\ntwo\nthree\n").unwrap();
+    let (t_overlap_a, _) = read_token(&workspace, "a.txt", "1-2");
+    let (t_overlap_b, _) = read_token(&workspace, "a.txt", "2-3");
+    let (payload, is_error) = workspace.call(
+        "uni_edit_apply",
+        json!({
+            "file": wp(&workspace, "a.txt"),
+            "edits": [
+                {"selection_token": t_overlap_a, "text": "A\nB\n"},
+                {"selection_token": t_overlap_b, "text": "B\nC\n"}
+            ]
+        }),
+    );
+    assert!(is_error, "{payload}");
+    assert_eq!(payload["error"], json!("overlapping_edit"));
+    assert_eq!(
+        std::fs::read_to_string(workspace.path.join("a.txt")).unwrap(),
+        "one\ntwo\nthree\n"
+    );
+
+    let (t1, revision) = read_token(&workspace, "a.txt", "1-1");
+    let (payload, is_error) = workspace.call(
+        "uni_edit_apply",
+        json!({
+            "spec": json!({
+                "file": wp(&workspace, "a.txt"),
+                "expect_hash": revision,
+                "edits": [{"type":"replace","old":"one\n","new":"ONE\n"}]
+            }).to_string(),
+            "file": wp(&workspace, "a.txt"),
+            "edits": [{"selection_token": t1, "text": "ONE\n"}]
+        }),
+    );
+    assert!(is_error, "{payload}");
+    assert_eq!(payload["error"], json!("invalid_arguments"));
 }
 
 fn base64url_encode(data: &[u8]) -> String {

@@ -443,6 +443,18 @@ fn tool_patch(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
 
 fn tool_apply(args: &Map<String, Value>, preview_command: bool) -> UeResult<(Value, u8)> {
     let config_path = optional_absolute_path("config", string_arg(args, "config"))?;
+    let has_spec = string_arg(args, "spec").is_some();
+    let has_file = string_arg(args, "file").is_some();
+    let has_edits = args.get("edits").is_some();
+    if has_spec && (has_file || has_edits) {
+        return Err(UniEditError::new(
+            "invalid_arguments",
+            "specify either spec or file+edits, not both",
+        ));
+    }
+    if has_file || has_edits {
+        return tool_apply_transactional(args, preview_command, config_path);
+    }
     let spec_text = require_string(args, "spec")?.to_string();
     reject_relative_spec_targets(&spec_text)?;
     let apply_args = ApplyArgs {
@@ -483,6 +495,69 @@ fn tool_apply(args: &Map<String, Value>, preview_command: bool) -> UeResult<(Val
     } else {
         Ok((payload, exit))
     }
+}
+
+fn tool_apply_transactional(
+    args: &Map<String, Value>,
+    preview_command: bool,
+    config_path: Option<PathBuf>,
+) -> UeResult<(Value, u8)> {
+    let file = require_absolute_path("file", require_string(args, "file")?)?;
+    let edits_value = args.get("edits").ok_or_else(|| {
+        UniEditError::new(
+            "invalid_arguments",
+            "the following arguments are required: edits",
+        )
+    })?;
+    let edits_array = edits_value.as_array().ok_or_else(|| {
+        UniEditError::new("invalid_arguments", "edits must be a JSON array")
+    })?;
+    let edits = uni_edit_rs::transactional_apply::parse_tx_edits(edits_array)?;
+    let loaded = profile::load_file(&file, config_path.as_ref())?;
+    let dry_run = preview_command
+        || args
+            .get("dry_run")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+    let max_diff_lines = int_arg(args, "max_diff_lines")
+        .unwrap_or(semantic_diff::DEFAULT_MAX_DIFF_LINES);
+    if dry_run {
+        let payload = uni_edit_rs::transactional_apply::preview_transactional(
+            loaded,
+            config_path.as_ref(),
+            &edits,
+            max_diff_lines,
+        )?;
+        let mut projected = Map::new();
+        projected.insert("ok".to_string(), json!(true));
+        projected.insert("preview".to_string(), json!(true));
+        for (key, dest) in [
+            ("changed", "changed"),
+            ("before_sha256", "revision"),
+            ("after_sha256", "candidate_revision"),
+            ("match_count", "matches"),
+            ("semantic_changed", "semantic_changed"),
+            ("profile_changes", "profile_changes"),
+            ("diff", "diff"),
+            ("diff_line_count", "diff_lines"),
+            ("truncated", "truncated"),
+        ] {
+            if let Some(value) = payload.get(key) {
+                projected.insert(dest.to_string(), value.clone());
+            }
+        }
+        return Ok((with_resolved_path(Value::Object(projected), &file), 0));
+    }
+    let payload = uni_edit_rs::transactional_apply::publish_transactional(
+        loaded,
+        config_path.as_ref(),
+        &edits,
+    )?;
+    let projected = Value::Object(replace_cli::agent_write_result(&payload));
+    Ok((
+        with_resolved_path(projected, &file),
+        replace_cli::write_result_exit_code(&payload),
+    ))
 }
 
 fn cli_tool(
@@ -599,29 +674,31 @@ fn tool_definitions() -> Value {
         ),
         (
             "uni_edit_apply",
-            "Structured edit spec (single or version 2 batch) applied in-band with all-target preflight. Every target path inside the spec must be absolute.",
+            "Legacy opaque apply-spec string, or E4.0 transactional single-file apply with absolute file + non-overlapping edits (selection_token/text or old/new).",
             json!({
                 "type": "object",
                 "properties": {
                     "spec": {"type": "string"},
+                    "file": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."},
+                    "edits": {"type": "array", "description": "E4.0 snapshot edits: selection_token+text and/or old+new[,occurrence]."},
                     "dry_run": {"type": "boolean"},
                     "max_diff_lines": {"type": "integer"},
                     "config": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."}
-                },
-                "required": ["spec"]
+                }
             }),
         ),
         (
             "uni_edit_preview",
-            "Dry-run the structured edit spec and render the candidate without writing. Every target path inside the spec must be absolute.",
+            "Dry-run legacy apply-spec or E4.0 transactional single-file edits and render the candidate without writing.",
             json!({
                 "type": "object",
                 "properties": {
                     "spec": {"type": "string"},
+                    "file": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."},
+                    "edits": {"type": "array", "description": "E4.0 snapshot edits: selection_token+text and/or old+new[,occurrence]."},
                     "max_diff_lines": {"type": "integer"},
                     "config": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."}
-                },
-                "required": ["spec"]
+                }
             }),
         ),
         (

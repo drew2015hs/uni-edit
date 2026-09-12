@@ -182,14 +182,23 @@ pub fn decode_selection_token(token: &str) -> UeResult<SelectionToken> {
     Ok(token)
 }
 
-/// Validate a decoded token against the freshly loaded file and publish a
-/// strict replacement of the bound selection with `new_text`.
-pub fn replace_with_selection_token(
-    loaded: LoadedFile,
+/// A selection token that has been validated against one loaded snapshot.
+#[derive(Debug)]
+pub struct ValidatedSelection {
+    pub token: SelectionToken,
+    pub byte_start: usize,
+    pub byte_end: usize,
+    pub selection_text: String,
+    pub occurrence: i64,
+    pub prior_scope: crate::successor_proof::LineRange,
+}
+
+/// Validate a decoded token against the freshly loaded file without publishing.
+pub fn validate_selection_token_against_loaded(
+    loaded: &LoadedFile,
     config_path: Option<&PathBuf>,
     token_text: &str,
-    new_text: &str,
-) -> UeResult<Value> {
+) -> UeResult<ValidatedSelection> {
     let parsed = decode_selection_token(token_text)?;
     if crate::config::display_path(&loaded.path) != parsed.path {
         return Err(stale_token("selection token is bound to a different path"));
@@ -220,7 +229,7 @@ pub fn replace_with_selection_token(
     }
     let selection_start = spans[(parsed.line_start - 1) as usize].0;
     let selection_end = spans[(parsed.line_end - 1) as usize].1;
-    let selection_text = &loaded.text[selection_start..selection_end];
+    let selection_text = loaded.text[selection_start..selection_end].to_string();
     if profile::sha256_hex(selection_text.as_bytes()) != parsed.digest {
         return Err(stale_token(
             "selection bytes no longer match the token digest",
@@ -228,7 +237,7 @@ pub fn replace_with_selection_token(
     }
     let mut occurrence: i64 = 1;
     let mut from = 0usize;
-    while let Some(position) = loaded.text[from..].find(selection_text) {
+    while let Some(position) = loaded.text[from..].find(&selection_text) {
         let absolute = from + position;
         if absolute >= selection_start {
             break;
@@ -236,13 +245,33 @@ pub fn replace_with_selection_token(
         occurrence += 1;
         from = absolute + selection_text.len();
     }
+    let prior_scope =
+        crate::successor_proof::LineRange::new(parsed.line_start, parsed.line_end)?;
+    Ok(ValidatedSelection {
+        token: parsed,
+        byte_start: selection_start,
+        byte_end: selection_end,
+        selection_text,
+        occurrence,
+        prior_scope,
+    })
+}
+
+/// Validate a decoded token against the freshly loaded file and publish a
+/// strict replacement of the bound selection with `new_text`.
+pub fn replace_with_selection_token(
+    loaded: LoadedFile,
+    config_path: Option<&PathBuf>,
+    token_text: &str,
+    new_text: &str,
+) -> UeResult<Value> {
+    let validated = validate_selection_token_against_loaded(&loaded, config_path, token_text)?;
     let mut edit = serde_json::Map::new();
     edit.insert("type".to_string(), json!("replace"));
-    edit.insert("old".to_string(), json!(selection_text));
+    edit.insert("old".to_string(), json!(validated.selection_text));
     edit.insert("new".to_string(), json!(new_text));
-    edit.insert("occurrence".to_string(), json!(occurrence));
+    edit.insert("occurrence".to_string(), json!(validated.occurrence));
     let transformed = crate::structured_edit::prepare_structured_apply_text(&loaded, &[edit])?;
-    let prior_scope = crate::successor_proof::LineRange::new(parsed.line_start, parsed.line_end)?;
     let mut prepared = crate::candidate::prepare_text_candidate(
         loaded,
         transformed.text,
@@ -250,8 +279,8 @@ pub fn replace_with_selection_token(
         transformed.match_count,
         transformed.last_active_old,
     )?;
-    prepared.active_occurrence = occurrence as usize;
-    prepared.prior_scope = Some(prior_scope);
+    prepared.active_occurrence = validated.occurrence as usize;
+    prepared.prior_scope = Some(validated.prior_scope);
     Ok(Value::Object(crate::publication::publish_prepared(
         &prepared,
     )?))

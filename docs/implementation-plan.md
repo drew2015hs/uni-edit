@@ -265,15 +265,14 @@ live status remains in the active register.
     policy/path drift fail closed; bare revision cannot substitute;
     proofs stay within 512 bytes; full-file reuse and patch/apply
     consumption remain deferred.
-- [ ] E4 transactional single-file typed apply (A71, ADR-0060)
-  - Acceptance: three non-overlapping edits in one observed file require
-    one typed read and one typed commit; overlap, duplicate range, stale
-    token, mixed revision, and invalid ordering fail before publication;
-    preview and commit candidate bytes match under unchanged
-    revision/policy; publication and verification occur once; legacy
-    v1/v2 apply stays intact. E4.0 lands selection-token multi-replace
-    (plus optional exact unique) on an immutable snapshot; successor-proof
-    apply consumption, strict hunks, and zero-width insert/delete sugar
-    remain later slices.
+- [x] E4 transactional single-file typed apply (A71, ADR-0060)
+  - Complete 2026-09-12 (E4.0): typed apply accepts `file`+`edits` beside
+    legacy `spec`; non-overlapping selection-token (plus optional exact
+    unique) edits compile against one immutable snapshot into one
+    candidate/publish/verify; overlap/duplicate/mixed-revision fail
+    closed; preview shares the compiler; agent apply emits
+    `changed_range`+`successor_proof` with unioned prior scope.
+  - Deferred still: successor-proof apply consumption, strict hunks,
+    zero-width insert/delete sugar, and later full-E4 variants.
 
 Each checked item requires focused tests, relevant full regression, an ADR or ADR amendment, documentation/status updates, and a dedicated commit.

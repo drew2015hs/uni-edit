@@ -229,6 +229,8 @@ fn agent_write_result(payload: &Map<String, Value>) -> Map<String, Value> {
     copy_field(&mut result, payload, "changed", "changed");
     copy_field(&mut result, payload, "after_sha256", "revision");
     copy_field(&mut result, payload, "match_count", "matches");
+    copy_field(&mut result, payload, "changed_range", "changed_range");
+    copy_field(&mut result, payload, "successor_proof", "successor_proof");
     if let Some(issues) = verified
         .and_then(|value| value.get("issues"))
         .and_then(Value::as_array)

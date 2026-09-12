@@ -95,6 +95,18 @@ full-file observation reuse.
 - Legacy v1/v2 apply corpus and CLI behavior stay byte-compatible.
 - Successor emission after multi-edit uses a coherent unioned `prior_scope`.
 
+## Outcome
+
+Landed on 2026-09-12 as E4.0: `transactional_apply` compiles non-overlapping
+`{selection_token, text}` and optional `{old, new}` edits against one immutable
+snapshot into a single `PreparedCandidate`, then publishes and verifies once.
+Typed `uni_edit_apply` / `uni_edit_preview` accept `file`+`edits` mutually
+exclusive with legacy `spec`; overlap, duplicate range, and mixed revision fail
+closed before any write; agent apply projects additive `changed_range` and
+`successor_proof` with a unioned prior-scope envelope. Legacy v1/v2 sequential
+apply remains intact. Successor-proof apply consumption, strict hunks, and
+zero-width insert/delete sugar remain deferred later E4 slices.
+
 ## Alternatives
 
 - **Overload legacy apply-spec v1 with token fields.** Rejected: unknown-field
