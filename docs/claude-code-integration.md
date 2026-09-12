@@ -728,14 +728,16 @@ claude plugin list   # 确认 uni-edit@uni-edit-dev enabled
 安装后在新会话中执行 `/reload-plugins` 以加载 hooks，并运行
 `uni-edit doctor --adapter claude --agent` 验证版本匹配的原生运行时。
 
-### MCP 候选（验证门槛已满足，仍需独立批准）
+### MCP 状态（产品已落地；plugin 挂载仍可选）
 
-Plugin 已在真实任务中跑通，ADR-0002 的条件已满足并由 ADR-0020
-取代为当前优先级决策。若未来批准 MCP 提案，候选范围包括：
+产品二进制 `uni-edit-mcp` 已按 ADR-0056 / ADR-0058 落地（见上文「方案 C」）。
+Host 自行配置 `mcpServers` 即可；本仓库 **不** 在 plugin 清单里强制挂载
+MCP。仍可选的后续工作：
 
-- 实现 `reference/python/src/uni_edit/mcp.py`（或独立 MCP 包）；
-- plugin 挂载 `mcpServers`；
+- 在 `.claude-plugin` / `.cursor-plugin` 中按需声明 `mcpServers`（独立批准）；
 - 更新 `skills/using-uni-edit/SKILL.md`：明确 MCP 与 Bash fallback。
+
+参考树不得再承载 MCP 实现；禁止新增 `reference/python/**/mcp.py`。
 
 ### 其他未批准候选
 

@@ -440,22 +440,45 @@ fn selection_tokens_fail_closed_on_every_drift() {
     assert!(is_error);
     assert_eq!(payload_value["error"], json!("selection_token_stale"));
 
-    // Policy drift: changing the effective rule invalidates the token.
+    // Policy drift: changing the effective rule invalidates the token on the
+    // same path (do not cross-contaminate with another workspace path).
     let workspace2 = Workspace::new("token-policy");
-    std::fs::write(workspace2.path.join("a.txt"), "first\nsecond\n").unwrap();
+    std::fs::write(workspace2.path.join("a.txt"), "first
+second
+").unwrap();
     let (token, _revision) = read_token(&workspace2, "a.txt", "1-1");
     std::fs::write(
         workspace2.path.join(".uni-edit.toml"),
-        "[defaults]\nencoding = \"utf-8\"\nnewline = \"crlf\"\nmanaged = true\n",
+        "[defaults]
+encoding = \"utf-8\"
+newline = \"crlf\"
+managed = true
+",
     )
     .unwrap();
     let (payload_value, is_error) = workspace2.call(
         "uni_edit_replace",
-        json!({"file": wp(&workspace, "a.txt"), "selection_token": token, "text": "changed\n"}),
+        json!({"file": wp(&workspace2, "a.txt"), "selection_token": token, "text": "changed
+"}),
     );
     assert!(is_error);
     assert_eq!(payload_value["error"], json!("selection_token_stale"));
+
+    // Oversized token fails closed without writing.
+    let oversized = format!(
+        "uest1.{}.{}",
+        "A".repeat(4096),
+        "B".repeat(44)
+    );
+    let (payload_value, is_error) = workspace.call(
+        "uni_edit_replace",
+        json!({"file": wp(&workspace, "a.txt"), "selection_token": oversized, "text": "x
+"}),
+    );
+    assert!(is_error);
+    assert_eq!(payload_value["error"], json!("selection_token_too_large"));
 }
+
 
 #[test]
 fn relative_paths_are_rejected_on_typed_surface() {

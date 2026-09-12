@@ -88,6 +88,10 @@ record. The representative workflows are:
 The recorded baseline and the frozen budgets for E1-E7 are mirrored in the
 active register when the harness lands. If E0-R relocates product paths, the
 harness moves mechanically with the relocation and its records stay valid.
+The `budgets` object in `corpus/typed_contract.json` is the frozen
+promotion target set used for stage audits; a separate `stage_targets`
+block is not required while those workflow budgets remain the authoritative
+call-count ceilings.
 
 ### Compatibility rule
 

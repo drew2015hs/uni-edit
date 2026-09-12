@@ -371,17 +371,20 @@ not a new E-stage.
 ## E2 - Revision-bound selection tokens
 
 Focused reads and exact find operations may return an opaque selection token in
-addition to the existing revision and visible text. A selection token binds at
-least:
+addition to the existing revision and visible text. The landed `uest1` token
+(ADR-0057) binds:
 
 - token format version;
-- canonical config root and canonical target path;
+- canonical target path;
 - exact byte revision;
-- selected byte range and exact selected-text digest;
-- effective encoding, BOM, newline, and trailing-newline evidence required to
-  reconstruct the candidate safely;
-- effective policy fingerprint;
-- operation family and bounded output/search limits.
+- inclusive 1-based line range and exact selected-text digest;
+- effective encoding, BOM, and newline evidence;
+- effective policy fingerprint (which includes the config root).
+
+Discrete `operation_family`, output/search limit, raw byte-range, and explicit
+`trailing_newline` fields are deferred; the selection digest already pins EOF
+and trailing-newline shape. A versioned successor may add those fields if
+evidence demands it.
 
 Add a typed selection replacement operation whose caller provides only the
 selection token and new UTF-8 text. The core revalidates the token, current path,
@@ -405,6 +408,10 @@ Exit gate:
 
 Commit boundary: token format and validation, read emission, one selection
 write operation, vectors, corpus cases, and focused fault tests.
+
+Hardening follow-on (A69 / E2.1): document the deferred discrete bindings,
+thicken the encoding/EOF/fail-closed conformance matrix, and keep `uest1`
+unchanged until a versioned successor is justified.
 
 ## E3 - Successor proofs for safe continued editing
 

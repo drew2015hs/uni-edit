@@ -199,30 +199,132 @@ def certify_typed(bin_dir: Path, environment: dict[str, str]) -> dict[str, objec
     suffix = ".exe" if os.name == "nt" else ""
     mcp = bin_dir / f"uni-edit-mcp{suffix}"
     if not mcp.is_file():
-        return {"typed_handshake": False}
-    request = (
-        json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
-        + chr(10)
-    ).encode()
-    completed = subprocess.run(
-        [str(mcp)],
-        input=request,
-        capture_output=True,
-        timeout=10,
-        env=environment,
-    )
-    if completed.returncode != 0:
-        raise CertificationError(
-            f"typed handshake failed: returncode={completed.returncode} "
-            f"stderr={completed.stderr!r}"
+        return {
+            "typed_handshake": False,
+            "typed_absolute_roundtrip": False,
+            "typed_relative_rejected": False,
+        }
+
+    def tool_call(request_id: int, name: str, arguments: dict[str, object]) -> dict[str, object]:
+        return {
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "method": "tools/call",
+            "params": {"name": name, "arguments": arguments},
+        }
+
+    with tempfile.TemporaryDirectory(prefix="uni-edit-typed-smoke-") as temp_dir:
+        workspace = Path(temp_dir)
+        write_config(workspace)
+        target = workspace / "smoke.txt"
+        target.write_bytes(b"before\n")
+        abs_target = str(target.resolve())
+
+        requests = [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+            tool_call(2, "uni_edit_read", {"file": abs_target, "lines": "1-1"}),
+            tool_call(3, "uni_edit_read", {"file": "smoke.txt", "lines": "1-1"}),
+        ]
+        # Replace is filled after we know the revision from the absolute read.
+        # Send handshake + absolute read + relative reject first, then a second
+        # process for replace so the revision stays fresh without parsing mid-stream.
+        first_batch = (
+            "".join(json.dumps(item) + chr(10) for item in requests)
+        ).encode()
+        completed = subprocess.run(
+            [str(mcp)],
+            input=first_batch,
+            capture_output=True,
+            timeout=20,
+            env=environment,
+            cwd=str(workspace.parent),
         )
-    try:
-        response = json.loads(completed.stdout.decode("utf-8").splitlines()[0])
-    except (ValueError, IndexError) as error:
-        raise CertificationError(f"typed handshake produced no JSON: {error}") from error
-    if response.get("result", {}).get("serverInfo", {}).get("name") != "uni-edit":
-        raise CertificationError("typed handshake returned unexpected server info")
-    return {"typed_handshake": True}
+        if completed.returncode != 0:
+            raise CertificationError(
+                f"typed smoke failed: returncode={completed.returncode} "
+                f"stderr={completed.stderr!r}"
+            )
+        try:
+            lines = [
+                json.loads(line)
+                for line in completed.stdout.decode("utf-8").splitlines()
+                if line.strip()
+            ]
+        except (ValueError, UnicodeDecodeError) as error:
+            raise CertificationError(f"typed smoke produced invalid JSON: {error}") from error
+        if len(lines) < 3:
+            raise CertificationError(
+                f"typed smoke returned too few responses: {completed.stdout!r}"
+            )
+        handshake, absolute_read, relative_read = lines[0], lines[1], lines[2]
+        if handshake.get("result", {}).get("serverInfo", {}).get("name") != "uni-edit":
+            raise CertificationError("typed handshake returned unexpected server info")
+
+        absolute_payload = absolute_read.get("result", {}).get("structuredContent")
+        if not isinstance(absolute_payload, dict) or absolute_read.get("result", {}).get("isError"):
+            raise CertificationError(f"typed absolute read failed: {absolute_read!r}")
+        revision = absolute_payload.get("revision")
+        if not isinstance(revision, str) or len(revision) != 64:
+            raise CertificationError("typed absolute read omitted a SHA-256 revision")
+
+        relative_payload = relative_read.get("result", {}).get("structuredContent")
+        if (
+            not isinstance(relative_payload, dict)
+            or relative_read.get("result", {}).get("isError") is not True
+            or relative_payload.get("error") != "relative_path_rejected"
+        ):
+            raise CertificationError(
+                f"typed relative path was not rejected: {relative_read!r}"
+            )
+
+        replace_batch = (
+            json.dumps(
+                tool_call(
+                    4,
+                    "uni_edit_replace",
+                    {
+                        "file": abs_target,
+                        "old": "before\n",
+                        "new": "after\n",
+                        "expect_hash": revision,
+                    },
+                )
+            )
+            + chr(10)
+        ).encode()
+        completed = subprocess.run(
+            [str(mcp)],
+            input=replace_batch,
+            capture_output=True,
+            timeout=20,
+            env=environment,
+            cwd=str(workspace.parent),
+        )
+        if completed.returncode != 0:
+            raise CertificationError(
+                f"typed replace smoke failed: returncode={completed.returncode} "
+                f"stderr={completed.stderr!r}"
+            )
+        try:
+            replace_response = json.loads(completed.stdout.decode("utf-8").splitlines()[0])
+        except (ValueError, IndexError, UnicodeDecodeError) as error:
+            raise CertificationError(f"typed replace smoke produced no JSON: {error}") from error
+        replace_payload = replace_response.get("result", {}).get("structuredContent")
+        if (
+            not isinstance(replace_payload, dict)
+            or replace_response.get("result", {}).get("isError")
+            or replace_payload.get("ok") is not True
+            or target.read_bytes() != b"after\n"
+        ):
+            raise CertificationError(
+                f"typed absolute replace did not publish verified bytes: {replace_response!r}"
+            )
+
+    return {
+        "typed_handshake": True,
+        "typed_absolute_roundtrip": True,
+        "typed_relative_rejected": True,
+    }
 
 
 def certify_performance(

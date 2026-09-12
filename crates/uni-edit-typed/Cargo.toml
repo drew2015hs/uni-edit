@@ -10,6 +10,7 @@ serde_json = { version = "1.0.151", features = ["preserve_order"] }
 
 [dev-dependencies]
 base64 = "0.23.0"
+encoding_rs = "0.8.35"
 
 [lib]
 name = "uni_edit_typed"

@@ -250,5 +250,13 @@ live status remains in the active register.
     checksum, additive typed read emission for complete selections, the
     typed token replacement compiling through the strict replace pipeline,
     and the stale/tampered/cross-path/replay/drift fail-closed matrix.
+- [x] E2.1 harden E0–E2 foundations before E3 (A69)
+  - Complete 2026-09-12: ADR/roadmap document deferred discrete `uest1`
+    bindings; typed/core tests thicken emission, encoding/EOF, oversized,
+    and pure policy-drift coverage; ownership checks forbid typed/MCP under
+    `reference/`; `certify_typed` exercises absolute read→replace and
+    relative reject; stale baseline path and MCP candidate docs are fixed.
+  - Deferred still: `uni-edit` → `uni-edit-reference` package rename,
+    plugin-shipped `mcpServers`, and any `uest2` field additions.
 
 Each checked item requires focused tests, relevant full regression, an ADR or ADR amendment, documentation/status updates, and a dedicated commit.

@@ -23,7 +23,8 @@ pub const SELECTION_TOKEN_VERSION: i64 = 1;
 pub const MAX_SELECTION_TOKEN_BYTES: usize = 4096;
 const MAX_SELECTION_PAYLOAD_BYTES: usize = 3072;
 
-/// A decoded selection token in canonical form.
+//// A decoded selection token in canonical form.
+#[derive(Debug)]
 pub struct SelectionToken {
     pub path: String,
     pub policy: String,
@@ -126,6 +127,9 @@ fn strict_string(payload: &Value, key: &str) -> UeResult<String> {
 /// Strictly decode a selection token: canonical prefix, canonical base64url,
 /// checksum over the payload bytes, exact field set, and validated values.
 pub fn decode_selection_token(token: &str) -> UeResult<SelectionToken> {
+    if token.len() > MAX_SELECTION_TOKEN_BYTES {
+        return Err(too_large());
+    }
     let parts: Vec<&str> = token.split('.').collect();
     if parts.len() != 3 || parts[0] != SELECTION_TOKEN_PREFIX {
         return Err(invalid_token());
@@ -248,4 +252,96 @@ pub fn replace_with_selection_token(
     Ok(Value::Object(crate::publication::publish_prepared(
         &prepared,
     )?))
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let serial = TEMP_COUNTER.fetch_add(1, Ordering::SeqCst);
+        let path = std::env::temp_dir().join(format!("uni-edit-uest1-{label}-{serial}"));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).unwrap();
+        fs::write(
+            path.join(".uni-edit.toml"),
+            "[defaults]\nencoding = \"utf-8\"\nnewline = \"preserve\"\nmanaged = true\n",
+        )
+        .unwrap();
+        path
+    }
+
+    #[test]
+    fn mint_decode_round_trip_preserves_bindings() {
+        let root = temp_dir("roundtrip");
+        let path = root.join("a.txt");
+        fs::write(&path, "keep\nselect me\ntail\n").unwrap();
+        let loaded = profile::load_file(&path, None).unwrap();
+        let selection = "select me\n";
+        let token = mint_selection_token(
+            &path,
+            None,
+            2,
+            2,
+            selection,
+            &loaded.profile,
+        )
+        .unwrap();
+        let decoded = decode_selection_token(&token).unwrap();
+        assert_eq!(decoded.line_start, 2);
+        assert_eq!(decoded.line_end, 2);
+        assert_eq!(decoded.revision, loaded.profile.sha256);
+        assert_eq!(decoded.digest, profile::sha256_hex(selection.as_bytes()));
+        assert_eq!(decoded.encoding, "utf-8");
+        assert_eq!(decoded.newline, "lf");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn empty_or_invalid_range_is_rejected() {
+        let root = temp_dir("empty");
+        let path = root.join("a.txt");
+        fs::write(&path, "one\n").unwrap();
+        let loaded = profile::load_file(&path, None).unwrap();
+        let error = mint_selection_token(&path, None, 2, 1, "x", &loaded.profile).unwrap_err();
+        assert_eq!(error.code, "selection_token_stale");
+        let error = mint_selection_token(&path, None, 1, 1, "", &loaded.profile).unwrap_err();
+        assert_eq!(error.code, "selection_token_stale");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn bad_checksum_and_oversized_tokens_fail_closed() {
+        let root = temp_dir("faults");
+        let path = root.join("a.txt");
+        fs::write(&path, "one\n").unwrap();
+        let loaded = profile::load_file(&path, None).unwrap();
+        let token = mint_selection_token(&path, None, 1, 1, "one\n", &loaded.profile).unwrap();
+        let parts: Vec<&str> = token.split('.').collect();
+        let mut checksum = URL_SAFE_NO_PAD.decode(parts[2]).unwrap();
+        checksum[0] ^= 0x01;
+        let tampered = format!(
+            "{}.{}.{}",
+            parts[0],
+            parts[1],
+            URL_SAFE_NO_PAD.encode(checksum)
+        );
+        let error = decode_selection_token(&tampered).unwrap_err();
+        assert_eq!(error.code, "invalid_selection_token");
+
+        let oversized = format!(
+            "{}.{}.{}",
+            SELECTION_TOKEN_PREFIX,
+            "A".repeat(MAX_SELECTION_TOKEN_BYTES),
+            "B".repeat(44)
+        );
+        let error = decode_selection_token(&oversized).unwrap_err();
+        assert_eq!(error.code, "selection_token_too_large");
+        let _ = fs::remove_dir_all(&root);
+    }
 }

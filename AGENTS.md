@@ -4,9 +4,10 @@ This repository exists to prevent AI tools from corrupting file bytes while edit
 
 ## Repository ownership
 
-Product Rust lives in `crates/uni-edit-core` (library) and
+Product Rust lives in `crates/uni-edit-core` (library),
 `crates/uni-edit-cli` (the `uni-edit-rs` binary behind the `./uni-edit`
-wrapper). The Python implementation is a maintainer reference only,
+wrapper), and `crates/uni-edit-typed` (the `uni-edit-mcp` typed MCP
+stdio server). The Python implementation is a maintainer reference only,
 under `reference/python/src/uni_edit`, runnable as `uni-edit-reference`;
 never add production behavior there and never invoke the reference from
 adapters, hooks, packaging, or CI. `scripts/ownership_checks.py`

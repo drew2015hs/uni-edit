@@ -46,7 +46,7 @@
     "create-and-batch": 3
   },
   "baseline": {
-    "note": "Recorded by rust-core/tests/ergonomics_baseline.rs in record mode; calls and output_bytes are host-independent, latency samples are from the recording host (Windows, debug build).",
+    "note": "Recorded by crates/uni-edit-cli/tests/ergonomics_baseline.rs in record mode; calls and output_bytes are host-independent, latency samples are from the recording host (Windows, debug build). The budgets object above is the frozen promotion target set used for stage audits (ADR-0054).",
     "workflows": [
       {"id": "known-range-replace", "calls": 2, "output_bytes": 344, "error_bytes": 0, "p50_call_ms": 15, "p95_call_ms": 22},
       {"id": "unknown-anchor-replace", "calls": 2, "output_bytes": 604, "error_bytes": 0, "p50_call_ms": 15, "p95_call_ms": 23},

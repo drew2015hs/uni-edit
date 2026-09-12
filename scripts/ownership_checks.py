@@ -40,6 +40,16 @@ FORBIDDEN_LEGACY_PATHS = (
     "src/uni_edit",
     "rust-core",
 )
+# Typed MCP is product-only; these must never reappear under the reference tree.
+FORBIDDEN_REFERENCE_TYPED_PATHS = (
+    "reference/python/src/uni_edit/mcp.py",
+    "reference/python/src/uni_edit/typed.py",
+    "reference/python/src/uni_edit/uni_edit_mcp.py",
+)
+FORBIDDEN_REFERENCE_TYPED_NAME_FRAGMENTS = (
+    "uni-edit-mcp",
+    "uni_edit_mcp",
+)
 EXCLUDED_DIR_PARTS = {"target", "node_modules", "__pycache__", ".egg-info"}
 
 
@@ -70,6 +80,33 @@ def ownership_failures() -> list[str]:
     for relative in FORBIDDEN_LEGACY_PATHS:
         if (ROOT / relative).exists():
             failures.append(f"legacy path must not exist: {relative}")
+    for relative in FORBIDDEN_REFERENCE_TYPED_PATHS:
+        if (ROOT / relative).exists():
+            failures.append(
+                f"typed/MCP surface must not live under reference/: {relative}"
+            )
+    reference_root = ROOT / "reference"
+    if reference_root.is_dir():
+        for path in reference_root.rglob("*"):
+            if not path.is_file():
+                continue
+            if EXCLUDED_DIR_PARTS.intersection(path.parts):
+                continue
+            relative = path.relative_to(ROOT).as_posix()
+            name = path.name.lower()
+            if any(fragment in name for fragment in FORBIDDEN_REFERENCE_TYPED_NAME_FRAGMENTS):
+                failures.append(
+                    f"typed/MCP surface must not live under reference/: {relative}"
+                )
+                continue
+            try:
+                text = path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                continue
+            if "uni-edit-mcp" in text or "uni_edit_mcp" in text:
+                failures.append(
+                    f"typed/MCP surface must not live under reference/: {relative}"
+                )
     for path in iter_scan_files():
         try:
             text = path.read_text(encoding="utf-8")

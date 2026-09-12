@@ -93,6 +93,16 @@ code units, GBK lead bytes) for every slice; line ranges under a pinned
 revision pin the same bytes with less hazard. A byte-range binding can be
 added as a versioned token format later if evidence demands it.
 
+### Discrete operation_family / limits / trailing_newline fields
+
+Deferred. E2 intentionally binds path, policy fingerprint (which includes
+the config root), revision, inclusive line range, selection digest,
+encoding, BOM, and newline. Digest coverage of the exact decoded selection
+already pins trailing-newline / EOF shape without a separate field. Discrete
+`operation_family`, output/search limit, raw byte-range, and explicit
+`trailing_newline` bindings remain for a versioned token successor (E3 or a
+later token format) if evidence shows the current envelope is insufficient.
+
 ### Emit tokens from the CLI too
 
 Deferred. The typed surface is the normal agent path; CLI emission is an

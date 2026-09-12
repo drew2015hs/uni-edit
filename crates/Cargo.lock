@@ -361,6 +361,7 @@ name = "uni-edit-typed"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "encoding_rs",
  "serde_json",
  "uni-edit-cli",
  "uni-edit-core",
