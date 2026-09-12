@@ -316,5 +316,13 @@ live status remains in the active register.
     E4.0–E4.4 is complete under ADR-0060.
   - Deferred still: CLI apply-spec v1/v2 wire changes, cross-file atomicity
     (ADR-0032).
+- [ ] E5 policy-gated deterministic quick replace (A76, ADR-0061)
+  - Accepted 2026-09-13: policy key `quick_replace` (default false) on defaults
+    and rules; typed `uni_edit_replace` may omit `expect_hash` only when the
+    resolved rule opts in and encoding is explicit low-risk UTF-8/ASCII; exact
+    unique non-empty `old`/`new`; zero/repeated matches and publication races
+    fail closed; `explain` reports flag and availability; non-opt-in returns
+    `quick_replace_not_allowed` toward the normal read-proof workflow.
+  - Deferred still: E6 bounded resolver and E7 candidate tokens.
 
 Each checked item requires focused tests, relevant full regression, an ADR or ADR amendment, documentation/status updates, and a dedicated commit.

@@ -9,15 +9,15 @@ ergonomics stages.
 E0 and E0-R are promoted as accepted prerequisite stages under ADR-0054
 (E0, A64) and ADR-0055 (E0-R, A65). E1–E4 (plus E1.1 / E2.1) are landed under
 ADR-0056/0057/0059/0060; E4.0–E4.4 are landed slices of ADR-0060 (A71–A75),
-completing destination transactional single-file typed apply.
+completing destination transactional single-file typed apply. E5 (A76) is
+promoted under ADR-0061 for policy-gated deterministic quick replace.
 Their canonical status lives in
 [the active audit register](findings/2026-07-23-deep-audit-and-roadmap.md), and
 execution is mirrored in [the implementation plan](implementation-plan.md).
-CLI apply-spec v1/v2 and cross-file atomicity remain outside E4; E5-E7 remain
-a prioritized proposal, not a second active backlog. Before implementation
-begins, the relevant stage must be promoted through an ADR, the active
-register, the execution mirror, and the documentation checker.
-
+CLI apply-spec v1/v2 and cross-file atomicity remain outside E4; E6-E7 remain
+a prioritized proposal until promoted. Before implementation begins, the
+relevant stage must be promoted through an ADR, the active register, the
+execution mirror, and the documentation checker.
 ## Product outcome
 
 An agent should be able to use uni-edit as naturally as a typed editor tool
