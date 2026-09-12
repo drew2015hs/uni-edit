@@ -65,10 +65,30 @@ every edit variant:
    opaque `spec` string; agent projection surfaces successor fields.
 
 Deferred beyond E4.0 (still in-scope for later E4 slices, not for this first
-land): consuming `successor_proof` inside apply edits, strict hunk / patch
-fragments inside apply, zero-width insert/delete sugar, changing CLI
-apply-spec v1/v2 wire semantics, cross-file atomicity expansion, and
-full-file observation reuse.
+land): strict hunk / patch fragments inside apply, zero-width insert/delete
+sugar, changing CLI apply-spec v1/v2 wire semantics, cross-file atomicity
+expansion, and full-file observation reuse. Consuming `successor_proof`
+inside apply edits is specified as the E4.1 slice below.
+
+### E4.1 slice
+
+Extend the typed transactional apply path so `edits` may include
+non-overlapping whole-scope successor replacements:
+
+1. `{ successor_proof, text }` replaces the entire ADR-0059-bound prior /
+   produced scope with `text` (same semantics as typed `uni_edit_replace`
+   successor consumption).
+2. Proof edits compile against the same immutable snapshot as E4.0
+   selection-token and exact-unique ops; they may mix with those shapes in
+   one request when every edit binds the same path, policy, and revision and
+   ranges do not overlap.
+3. Path, policy, revision, profile, digest, and scope checks reuse ADR-0059
+   fail-closed codes (`invalid_successor_proof`, `successor_proof_stale`,
+   `successor_proof_replay`, `successor_proof_too_large`,
+   `successor_proof_out_of_scope`) before any write.
+4. Preview and commit continue to share one compiler; successful agent/typed
+   apply still emits additive `changed_range` and `successor_proof` with a
+   unioned `prior_scope`.
 
 ## Consequences
 
@@ -77,14 +97,18 @@ full-file observation reuse.
 - Sequential legacy apply remains available for existing corpus and CLI
   callers; E4 does not weaken ADR-0011 for that wire format.
 - E3 successor proofs become usable after a multi-edit commit via unioned
-  prior/produced scope emission; apply-side consumption of those proofs waits
-  for a later slice.
+  prior/produced scope emission; E4.1 makes apply itself able to consume
+  those proofs for continued same-file editing without a middle read.
 - E5–E7 remain proposal-only until separately promoted.
 
 ## Acceptance criteria
 
 - Three non-overlapping selection-token edits require one typed read and one
   typed commit on the E4.0 path.
+- A verified apply (or replace) successor proof can drive a later typed
+  transactional apply `{successor_proof, text}` edit without a middle read;
+  stale, replay, oversized, invalid, and out-of-scope proofs fail before
+  publication.
 - Overlap, duplicate range, stale token, mixed revision, and invalid ordering
   fail before publication.
 - One-file apply preserves exact byte profiles across the codec/newline
