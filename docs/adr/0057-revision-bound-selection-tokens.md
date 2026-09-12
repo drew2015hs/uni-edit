@@ -32,7 +32,10 @@ are integrity-bound state carriers, never bearer authorization.
 Selections are bound as complete line ranges rather than raw byte offsets:
 re-decoding under the bound revision reproduces identical lines, so a line
 range plus digest pins the exact bytes without encoding-dependent offset
-math. Empty or partial-line selections never receive tokens.
+math. Partial-line selections never receive tokens. Empty selection text is
+reserved for the E4.3 observed zero-width caret form (`line_start ==
+line_end` anchors the caret before that line, or `line_count+1` for EOF;
+digest = sha256 of empty string); see ADR-0060.
 
 ### Emission
 
@@ -84,6 +87,11 @@ strict replace pipeline. The fault matrix (tampered payload, truncated
 token, cross-path, replay after write, and policy drift) fails closed
 without writing in the conformance tests, and existing CLI read and replace
 output stayed byte-identical.
+
+Amended for E4.3 (ADR-0060/A74): empty selection text is allowed only for an
+explicit observed zero-width caret token; partial-line selections still never
+receive tokens, and typed read never invents a caret from a truncated or
+empty-file observation.
 
 ## Alternatives considered
 

@@ -186,6 +186,7 @@ Statuses are `open`, `in_progress`, `done`, or `accepted`. Priorities are P0 (tr
 | A71 | P1 | done | Several related edits in one already-observed file still force a chain of replaces or an opaque legacy apply JSON string; apply cannot consume selection tokens, compiles edits sequentially on mutating text, and lacks overlap/mixed-revision preflight for the natural one-read multi-edit commit path. | E4.0 landed 2026-09-12: typed `uni_edit_apply` accepts `file`+`edits` beside legacy `spec`; non-overlapping `{selection_token,text}` and optional `{old,new}` compile against one immutable snapshot into one `PreparedCandidate`/publish/verify; overlap/duplicate/mixed-revision fail closed; agent apply projects `changed_range`+`successor_proof` with unioned prior scope. Successor-proof apply consumption, strict hunks, and zero-width insert/delete sugar remain later E4 slices. |
 | A72 | P1 | done | E4.0 transactional apply emits successor proofs but cannot consume `successor_proof` inside typed apply edits, so write-then-multi-edit still falls back to replace chains or a middle read when continuing from a prior verified scope. | E4.1 landed 2026-09-12: typed transactional apply accepts exclusive `{successor_proof,text}` whole-scope edits (alone or mixed with E4.0 shapes) against one immutable snapshot; ADR-0059 path/policy/revision/scope checks fail closed before write; preview shares the compiler without minting successor fields; agent apply still emits `changed_range`+`successor_proof`. Strict hunks and zero-width sugar remain later E4 slices. |
 | A73 | P1 | done | Agents still fall back to a separate `uni_edit_patch` call or opaque legacy apply when a multi-edit commit needs strict unified-diff hunks beside selection-token or successor-proof edits in one already-observed file. | E4.2 landed 2026-09-12: typed transactional apply accepts exclusive `{patch}` edits (alone or mixed with E4.0/E4.1 shapes) that compile strict unified-diff hunks onto one immutable snapshot; top-level `expect_hash` binds patch revision; overlap/stale hash/invalid patch fail closed before write; preview shares the compiler without minting successor fields. Zero-width insert/delete sugar and full-file observation reuse remain later E4 slices. |
+| A74 | P1 | accepted | Agents still cannot express an observed caret insert or exact-selection delete through typed transactional apply without falling back to patch hunks or inventing unbound offsets; ADR-0057 rejected empty selection text. | ADR-0060/E4.3: promote zero-width caret tokens (empty selection_text only for line-anchored carets) and empty-`text` delete on exact selections/successor scopes; amend ADR-0057 accordingly; full-file observation reuse remains a later E4 slice. |
 
 ## Stage 1 - trustworthy write boundary
 
@@ -423,9 +424,10 @@ With S3.0 and S3.1 complete, the active ordering is:
   write-then-write. E4.0 (A71, ADR-0060) landed on 2026-09-12 with
   snapshot-compiled transactional single-file typed apply; E4.1 (A72) landed
   under ADR-0060 for successor-proof apply consumption; E4.2 (A73) landed under
-  ADR-0060 for strict hunk/patch fragments inside apply; remaining later E4
-  slices and E5-E7 remain proposal-only until each is individually promoted
-  through an accepted ADR, this register, and the execution mirror.
+  ADR-0060 for strict hunk/patch fragments inside apply; E4.3 (A74) is promoted
+  under ADR-0060 for zero-width insert/delete sugar; remaining later E4 slices
+  and E5-E7 remain proposal-only until each is individually promoted through an
+  accepted ADR, this register, and the execution mirror.
 
 Python remains directly runnable as the differential oracle, but the installed
 product has no Python fallback. Each S4 item closed through a dedicated commit

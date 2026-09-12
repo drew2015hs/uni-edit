@@ -274,7 +274,7 @@ live status remains in the active register.
     `changed_range`+`successor_proof` with unioned prior scope.
   - Deferred beyond E4.0: successor-proof apply consumption landed as E4.1
     (A72); strict hunks landed as E4.2 (A73); zero-width insert/delete sugar
-    and later full-E4 variants remain later slices.
+    promoted as E4.3 (A74); later full-E4 variants remain later slices.
 - [x] E4.1 successor-proof apply consumption (A72, ADR-0060)
   - Complete 2026-09-12: typed transactional apply accepts non-overlapping
     `{successor_proof, text}` whole-scope edits (alone or mixed with E4.0
@@ -294,7 +294,18 @@ live status remains in the active register.
     write; preview shares the compiler without minting successor fields;
     agent apply still emits `changed_range`+`successor_proof` with unioned
     prior scope.
-  - Deferred still: zero-width insert/delete sugar, CLI apply-spec v1/v2 wire
-    changes, cross-file atomicity, full-file observation reuse.
+  - Deferred still: zero-width insert/delete sugar promoted as E4.3; CLI
+    apply-spec v1/v2 wire changes, cross-file atomicity, full-file observation
+    reuse.
+- [ ] E4.3 zero-width insert/delete sugar (A74, ADR-0060)
+  - Acceptance: observed zero-width caret selection tokens insert with
+    non-empty `text`; exact selections (or successor scopes) delete with empty
+    `text`; `uest1` mint/validate allow empty selection text only for line-
+    anchored carets (ADR-0057 amendment); typed read mints carets only for an
+    explicit empty insertion point; unique empty-`old` stays rejected; overlap
+    and bogus empty non-caret fail closed; preview shares the compiler without
+    minting successor fields.
+  - Deferred still: CLI apply-spec v1/v2 wire changes, cross-file atomicity,
+    full-file observation reuse.
 
 Each checked item requires focused tests, relevant full regression, an ADR or ADR amendment, documentation/status updates, and a dedicated commit.

@@ -65,11 +65,11 @@ every edit variant:
    opaque `spec` string; agent projection surfaces successor fields.
 
 Deferred beyond E4.0 (still in-scope for later E4 slices, not for this first
-land): zero-width insert/delete sugar, changing CLI apply-spec v1/v2 wire
-semantics, cross-file atomicity expansion, and full-file observation reuse.
-Consuming `successor_proof` inside apply edits is specified as the E4.1 slice
-below. Strict hunk / patch fragments inside apply landed as the E4.2 slice
-below.
+land): changing CLI apply-spec v1/v2 wire semantics, cross-file atomicity
+expansion, and full-file observation reuse. Consuming `successor_proof`
+inside apply edits is specified as the E4.1 slice below. Strict hunk / patch
+fragments inside apply landed as the E4.2 slice below. Zero-width
+insert/delete sugar is specified as the E4.3 slice below.
 
 ### E4.1 slice
 
@@ -110,6 +110,29 @@ strict unified-diff patch fragments compiled onto the same immutable snapshot:
    `successor_proof` with a unioned `prior_scope`.
 5. Legacy `uni_edit_patch` and apply-spec v1/v2 remain unchanged.
 
+### E4.3 slice
+
+Extend selection tokens and the typed transactional apply path so observed
+zero-width carets and exact-selection deletes are first-class sugar:
+
+1. **Delete:** a non-empty observed selection token (or successor whole-scope)
+   with empty `text` replaces the bound span with `""`.
+2. **Insert:** an observed zero-width selection token (`byte_start ==
+   byte_end`, empty `selection_text`, digest = sha256 of empty string) with
+   non-empty `text` inserts at that caret. `uest1` mint/validate allow empty
+   selection text only for this caret form (`line_start == line_end` anchors
+   the caret before that line, or `line_count+1` for EOF); partial-line
+   selections still never receive tokens (ADR-0057 amendment).
+3. Typed read mints a zero-width token only for an explicit empty insertion
+   point; it never turns a truncated or empty-file read into a silent caret.
+4. Unique `{old,new}` continues to reject empty `old`. Caret and delete edits
+   join the existing overlap / duplicate / right-to-left materialize pipeline
+   with E4.0–E4.2 shapes.
+5. Preview and commit share one compiler; preview does not mint successor
+   fields; successful apply still emits additive `changed_range` and
+   `successor_proof` with a unioned `prior_scope` when emission remains
+   in-budget.
+
 ## Consequences
 
 - Three non-overlapping edits in one observed file become one typed read and
@@ -143,6 +166,10 @@ strict unified-diff patch fragments compiled onto the same immutable snapshot:
   E4 shapes; stale `expect_hash`, invalid patch grammar, and overlapping spans
   fail before publication; preview and commit candidate bytes match when
   revision and policy are unchanged.
+- Observed zero-width caret tokens insert with non-empty `text`, and exact
+  selections (or successor scopes) delete with empty `text`; bogus empty
+  non-caret tokens and empty unique-`old` remain fail-closed; preview/commit
+  candidate bytes match when revision and policy are unchanged.
 
 ## Outcome
 
@@ -166,8 +193,8 @@ edits that compile strict unified-diff hunks onto the immutable snapshot
 (alone or mixed with E4.0/E4.1 shapes); top-level typed `expect_hash` binds
 patch revision; stale hash, invalid patch grammar, and overlapping spans fail
 closed before any write; preview shares the compiler without minting successor
-fields. Zero-width insert/delete sugar and remaining later E4 variants stay
-deferred.
+fields. Zero-width insert/delete sugar is specified as E4.3; remaining later
+E4 variants stay deferred.
 
 ## Alternatives
 

@@ -9,7 +9,8 @@ ergonomics stages.
 E0 and E0-R are promoted as accepted prerequisite stages under ADR-0054
 (E0, A64) and ADR-0055 (E0-R, A65). E1–E4 (plus E1.1 / E2.1) are landed under
 ADR-0056/0057/0059/0060; E4.0–E4.2 are accepted slices of ADR-0060 (A71–A73),
-with E4.2 landing strict hunk/patch fragments inside apply. Their canonical
+with E4.2 landing strict hunk/patch fragments inside apply. E4.3 (A74) is
+promoted under ADR-0060 for zero-width insert/delete sugar. Their canonical
 status lives in
 [the active audit register](findings/2026-07-23-deep-audit-and-roadmap.md), and
 execution is mirrored in [the implementation plan](implementation-plan.md).
