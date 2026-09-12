@@ -738,6 +738,130 @@ fn patch_error(code: &str, message: impl Into<String>) -> UniEditError {
     UniEditError::new(code, message)
 }
 
+/// One hunk compiled to an immutable-snapshot byte span for transactional apply.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CompiledHunkSpan {
+    pub byte_start: usize,
+    pub byte_end: usize,
+    pub old_text: String,
+    pub new_text: String,
+}
+
+/// Compile a parsed unified patch into non-overlapping snapshot spans.
+///
+/// Context lines are included in both `old_text` and `new_text` so materialize
+/// replaces the whole hunk window exactly. Pure inserts use a zero-width old
+/// span at the insertion caret.
+pub fn compile_hunk_spans(
+    original_text: &str,
+    patch: &UnifiedPatch,
+    addition_newline: &str,
+) -> UeResult<Vec<CompiledHunkSpan>> {
+    let added_newline = match addition_newline {
+        "lf" => "\n",
+        "crlf" => "\r\n",
+        "cr" => "\r",
+        other => {
+            return Err(patch_error(
+                "invalid_arguments",
+                format!("unsupported addition newline: {other}"),
+            ));
+        }
+    };
+    let source = split_source_lines(original_text);
+    let mut spans = Vec::with_capacity(patch.hunks.len());
+    let mut previous_old_end = 0usize;
+
+    for (position, hunk) in patch.hunks.iter().enumerate() {
+        let hunk_number = position + 1;
+        let old_index = range_index(hunk.old_start, hunk.old_count);
+        if old_index < previous_old_end {
+            return Err(patch_error(
+                "patch_overlap",
+                format!("hunk #{hunk_number} overlaps a previous hunk"),
+            ));
+        }
+        if old_index > source.len() {
+            return Err(patch_error(
+                "patch_coordinate_mismatch",
+                format!("hunk #{hunk_number} old coordinate is outside the target"),
+            ));
+        }
+
+        let byte_start = source_line_byte_offset(&source, old_index);
+        let mut cursor = old_index;
+        let mut old_text = String::new();
+        let mut new_text = String::new();
+
+        for patch_line in &hunk.lines {
+            match patch_line.kind {
+                PatchLineKind::Context | PatchLineKind::Remove => {
+                    let source_line =
+                        match_source_line(&source, cursor, patch_line, hunk_number)?;
+                    let rendered = format!("{}{}", source_line.text, source_line.newline);
+                    old_text.push_str(&rendered);
+                    if patch_line.kind == PatchLineKind::Context {
+                        new_text.push_str(&rendered);
+                    }
+                    cursor += 1;
+                }
+                PatchLineKind::Add => {
+                    let newline = if patch_line.no_newline {
+                        ""
+                    } else {
+                        added_newline
+                    };
+                    new_text.push_str(&patch_line.text);
+                    new_text.push_str(newline);
+                }
+            }
+        }
+
+        if hunk.old_count != 0 && cursor != old_index + hunk.old_count {
+            return Err(patch_error(
+                "invalid_patch",
+                format!("hunk #{hunk_number} did not consume declared old_count"),
+            ));
+        }
+
+        let byte_end = if hunk.old_count == 0 {
+            byte_start
+        } else {
+            source_line_byte_offset(&source, cursor)
+        };
+        if original_text
+            .get(byte_start..byte_end)
+            .map(|slice| slice != old_text)
+            .unwrap_or(true)
+        {
+            return Err(patch_error(
+                "patch_context_mismatch",
+                format!("hunk #{hunk_number} old text does not match snapshot bytes"),
+            ));
+        }
+
+        previous_old_end = old_index
+            .checked_add(hunk.old_count)
+            .ok_or_else(|| invalid_patch("old hunk range exceeds platform limits"))?;
+        spans.push(CompiledHunkSpan {
+            byte_start,
+            byte_end,
+            old_text,
+            new_text,
+        });
+    }
+
+    Ok(spans)
+}
+
+fn source_line_byte_offset(source: &[SourceLine], line_index: usize) -> usize {
+    source
+        .iter()
+        .take(line_index)
+        .map(|line| line.text.len() + line.newline.len())
+        .sum()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -802,5 +926,25 @@ mod tests {
             parse_unified_diff("@@ -1 +1 @@\n a\n").unwrap_err().code,
             "invalid_patch"
         );
+    }
+
+    #[test]
+    fn compile_hunk_spans_maps_multi_hunk_and_pure_insert() {
+        // Pure insert `@@ -2,0` uses range_index(start, 0) == start, i.e. a
+        // zero-width caret before 0-based line index 2 (after "one\ntwo\n").
+        let patch = parse_unified_diff(
+            "@@ -1 +1 @@\n-one\n+ONE\n@@ -2,0 +3 @@\n+INSERTED\n",
+        )
+        .unwrap();
+        let spans = compile_hunk_spans("one\ntwo\nthree\n", &patch, "lf").unwrap();
+        assert_eq!(spans.len(), 2);
+        assert_eq!(spans[0].old_text, "one\n");
+        assert_eq!(spans[0].new_text, "ONE\n");
+        assert_eq!(spans[0].byte_start, 0);
+        assert_eq!(spans[0].byte_end, 4);
+        assert_eq!(spans[1].old_text, "");
+        assert_eq!(spans[1].new_text, "INSERTED\n");
+        assert_eq!(spans[1].byte_start, spans[1].byte_end);
+        assert_eq!(spans[1].byte_start, "one\ntwo\n".len());
     }
 }

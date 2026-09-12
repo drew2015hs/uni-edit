@@ -937,6 +937,139 @@ fn transactional_apply_rejects_mixed_proof_token_shape() {
     );
 }
 
+#[test]
+fn transactional_apply_compiles_patch_with_expect_hash() {
+    let workspace = Workspace::new("e42-patch-ok");
+    std::fs::write(workspace.path.join("a.txt"), "one\ntwo\nthree\n").unwrap();
+    let (_, revision) = read_token(&workspace, "a.txt", "1-1");
+    let patch = "@@ -1 +1 @@\n-one\n+ONE\n@@ -3 +3 @@\n-three\n+THREE\n";
+
+    let (preview, is_error) = workspace.call(
+        "uni_edit_preview",
+        json!({
+            "file": wp(&workspace, "a.txt"),
+            "expect_hash": &revision,
+            "edits": [{"patch": patch}]
+        }),
+    );
+    assert!(!is_error, "{preview}");
+    assert_eq!(preview["preview"], json!(true));
+    assert!(preview.get("successor_proof").is_none());
+    let candidate_revision = preview["candidate_revision"].as_str().unwrap().to_string();
+
+    let (payload, is_error) = workspace.call(
+        "uni_edit_apply",
+        json!({
+            "file": wp(&workspace, "a.txt"),
+            "expect_hash": revision,
+            "edits": [{"patch": patch}]
+        }),
+    );
+    assert!(!is_error, "{payload}");
+    assert_eq!(payload["ok"], json!(true));
+    assert_eq!(payload["revision"], json!(candidate_revision));
+    assert!(
+        payload
+            .get("successor_proof")
+            .and_then(Value::as_str)
+            .is_some(),
+        "{payload}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(workspace.path.join("a.txt")).unwrap(),
+        "ONE\ntwo\nTHREE\n"
+    );
+}
+
+#[test]
+fn transactional_apply_mixes_patch_with_selection_token() {
+    let workspace = Workspace::new("e42-patch-mix");
+    std::fs::write(workspace.path.join("a.txt"), "one\ntwo\nthree\n").unwrap();
+    let (token, revision) = read_token(&workspace, "a.txt", "3-3");
+    let (payload, is_error) = workspace.call(
+        "uni_edit_apply",
+        json!({
+            "file": wp(&workspace, "a.txt"),
+            "expect_hash": revision,
+            "edits": [
+                {"patch": "@@ -1 +1 @@\n-one\n+ONE\n"},
+                {"selection_token": token, "text": "THREE\n"}
+            ]
+        }),
+    );
+    assert!(!is_error, "{payload}");
+    assert_eq!(payload["ok"], json!(true));
+    assert_eq!(
+        std::fs::read_to_string(workspace.path.join("a.txt")).unwrap(),
+        "ONE\ntwo\nTHREE\n"
+    );
+}
+
+#[test]
+fn transactional_apply_rejects_patch_without_expect_hash() {
+    let workspace = Workspace::new("e42-hash-required");
+    std::fs::write(workspace.path.join("a.txt"), "one\ntwo\n").unwrap();
+    let (payload, is_error) = workspace.call(
+        "uni_edit_apply",
+        json!({
+            "file": wp(&workspace, "a.txt"),
+            "edits": [{"patch": "@@ -1 +1 @@\n-one\n+ONE\n"}]
+        }),
+    );
+    assert!(is_error, "{payload}");
+    assert_eq!(payload["error"], json!("hash_required"));
+    assert_eq!(
+        std::fs::read_to_string(workspace.path.join("a.txt")).unwrap(),
+        "one\ntwo\n"
+    );
+}
+
+#[test]
+fn transactional_apply_rejects_stale_patch_expect_hash() {
+    let workspace = Workspace::new("e42-stale");
+    std::fs::write(workspace.path.join("a.txt"), "one\ntwo\n").unwrap();
+    let (_, revision) = read_token(&workspace, "a.txt", "1-1");
+    std::fs::write(workspace.path.join("a.txt"), "changed\ntwo\n").unwrap();
+    let (payload, is_error) = workspace.call(
+        "uni_edit_apply",
+        json!({
+            "file": wp(&workspace, "a.txt"),
+            "expect_hash": revision,
+            "edits": [{"patch": "@@ -1 +1 @@\n-changed\n+CHANGED\n"}]
+        }),
+    );
+    assert!(is_error, "{payload}");
+    assert_eq!(payload["error"], json!("hash_mismatch"));
+    assert_eq!(
+        std::fs::read_to_string(workspace.path.join("a.txt")).unwrap(),
+        "changed\ntwo\n"
+    );
+}
+
+#[test]
+fn transactional_apply_rejects_overlapping_patch_and_token() {
+    let workspace = Workspace::new("e42-overlap");
+    std::fs::write(workspace.path.join("a.txt"), "one\ntwo\nthree\n").unwrap();
+    let (token, revision) = read_token(&workspace, "a.txt", "1-2");
+    let (payload, is_error) = workspace.call(
+        "uni_edit_apply",
+        json!({
+            "file": wp(&workspace, "a.txt"),
+            "expect_hash": revision,
+            "edits": [
+                {"patch": "@@ -1 +1 @@\n-one\n+ONE\n"},
+                {"selection_token": token, "text": "A\nB\n"}
+            ]
+        }),
+    );
+    assert!(is_error, "{payload}");
+    assert_eq!(payload["error"], json!("overlapping_edit"));
+    assert_eq!(
+        std::fs::read_to_string(workspace.path.join("a.txt")).unwrap(),
+        "one\ntwo\nthree\n"
+    );
+}
+
 fn base64url_encode(data: &[u8]) -> String {
     use base64::Engine;
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(data)

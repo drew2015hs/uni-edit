@@ -513,6 +513,7 @@ fn tool_apply_transactional(
         UniEditError::new("invalid_arguments", "edits must be a JSON array")
     })?;
     let edits = uni_edit_rs::transactional_apply::parse_tx_edits(edits_array)?;
+    let expect_hash = string_arg(args, "expect_hash");
     let loaded = profile::load_file(&file, config_path.as_ref())?;
     let dry_run = preview_command
         || args
@@ -526,6 +527,7 @@ fn tool_apply_transactional(
             loaded,
             config_path.as_ref(),
             &edits,
+            expect_hash,
             max_diff_lines,
         )?;
         let mut projected = Map::new();
@@ -552,6 +554,7 @@ fn tool_apply_transactional(
         loaded,
         config_path.as_ref(),
         &edits,
+        expect_hash,
     )?;
     let projected = Value::Object(replace_cli::agent_write_result(&payload));
     Ok((
@@ -674,13 +677,14 @@ fn tool_definitions() -> Value {
         ),
         (
             "uni_edit_apply",
-            "Legacy opaque apply-spec string, or E4 transactional single-file apply with absolute file + non-overlapping edits (selection_token/text, successor_proof/text, or old/new).",
+            "Legacy opaque apply-spec string, or E4 transactional single-file apply with absolute file + non-overlapping edits (selection_token/text, successor_proof/text, patch, or old/new). Patch edits require top-level expect_hash.",
             json!({
                 "type": "object",
                 "properties": {
                     "spec": {"type": "string"},
                     "file": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."},
-                    "edits": {"type": "array", "description": "E4 snapshot edits: selection_token+text, successor_proof+text, and/or old+new[,occurrence]."},
+                    "edits": {"type": "array", "description": "E4 snapshot edits: selection_token+text, successor_proof+text, patch, and/or old+new[,occurrence]."},
+                    "expect_hash": {"type": "string", "description": "Required when any edit is a patch fragment; must equal the establishing read revision."},
                     "dry_run": {"type": "boolean"},
                     "max_diff_lines": {"type": "integer"},
                     "config": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."}
@@ -689,13 +693,14 @@ fn tool_definitions() -> Value {
         ),
         (
             "uni_edit_preview",
-            "Dry-run legacy apply-spec or E4 transactional single-file edits and render the candidate without writing.",
+            "Dry-run legacy apply-spec or E4 transactional single-file edits and render the candidate without writing. Patch edits require top-level expect_hash.",
             json!({
                 "type": "object",
                 "properties": {
                     "spec": {"type": "string"},
                     "file": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."},
-                    "edits": {"type": "array", "description": "E4 snapshot edits: selection_token+text, successor_proof+text, and/or old+new[,occurrence]."},
+                    "edits": {"type": "array", "description": "E4 snapshot edits: selection_token+text, successor_proof+text, patch, and/or old+new[,occurrence]."},
+                    "expect_hash": {"type": "string", "description": "Required when any edit is a patch fragment; must equal the establishing read revision."},
                     "max_diff_lines": {"type": "integer"},
                     "config": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."}
                 }

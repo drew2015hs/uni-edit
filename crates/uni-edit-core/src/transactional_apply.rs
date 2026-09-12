@@ -1,21 +1,22 @@
-//! Transactional single-file typed apply compiler (E4.0 / E4.1 / ADR-0060).
+//! Transactional single-file typed apply compiler (E4.0–E4.2 / ADR-0060).
 //!
-//! Compiles non-overlapping selection-token, unique replaces, and whole-scope
-//! successor-proof edits against one immutable snapshot, then builds a single
-//! PreparedCandidate for preview or publish. Legacy sequential apply-spec
-//! semantics stay untouched.
+//! Compiles non-overlapping selection-token, unique replaces, whole-scope
+//! successor-proof edits, and strict unified-diff patch fragments against one
+//! immutable snapshot, then builds a single PreparedCandidate for preview or
+//! publish. Legacy sequential apply-spec semantics stay untouched.
 
 use crate::candidate::{self, PreparedCandidate};
 use crate::profile::LoadedFile;
 use crate::selection_token;
 use crate::structured_edit;
 use crate::successor_proof::{self, LineRange};
+use crate::unified_diff;
 use crate::verify;
 use crate::{UeResult, UniEditError};
 use serde_json::{Map, Value};
 use std::path::PathBuf;
 
-/// One edit accepted by the E4.0 / E4.1 snapshot compiler.
+/// One edit accepted by the E4.0–E4.2 snapshot compiler.
 #[derive(Clone, Debug)]
 pub enum TxEdit {
     SelectionToken { token: String, text: String },
@@ -25,6 +26,7 @@ pub enum TxEdit {
         occurrence: Option<i64>,
     },
     SuccessorProof { proof: String, text: String },
+    Patch { patch: String },
 }
 
 #[derive(Clone, Debug)]
@@ -71,7 +73,7 @@ fn empty_edits() -> UniEditError {
     )
 }
 
-/// Parse the typed E4.0 / E4.1 `edits` array. Rejects unknown shapes fail-closed.
+/// Parse the typed E4.0–E4.2 `edits` array. Rejects unknown shapes fail-closed.
 pub fn parse_tx_edits(edits: &[Value]) -> UeResult<Vec<TxEdit>> {
     if edits.is_empty() {
         return Err(empty_edits());
@@ -84,12 +86,16 @@ pub fn parse_tx_edits(edits: &[Value]) -> UeResult<Vec<TxEdit>> {
         })?;
         let has_token = object.contains_key("selection_token");
         let has_proof = object.contains_key("successor_proof");
+        let has_patch = object.contains_key("patch");
         let has_old = object.contains_key("old");
         let has_new = object.contains_key("new");
-        let shape_count = usize::from(has_token) + usize::from(has_proof) + usize::from(has_old || has_new);
+        let shape_count = usize::from(has_token)
+            + usize::from(has_proof)
+            + usize::from(has_patch)
+            + usize::from(has_old || has_new);
         if shape_count > 1 {
             return Err(invalid_edit(format!(
-                "edit #{index} must not mix selection_token, successor_proof, and old/new"
+                "edit #{index} must not mix selection_token, successor_proof, patch, and old/new"
             )));
         }
         if has_token {
@@ -112,6 +118,14 @@ pub fn parse_tx_edits(edits: &[Value]) -> UeResult<Vec<TxEdit>> {
             });
             continue;
         }
+        if has_patch {
+            let patch = require_edit_string(object, "patch", index)?;
+            reject_unknown_keys(object, &["patch"], index)?;
+            parsed.push(TxEdit::Patch {
+                patch: patch.to_string(),
+            });
+            continue;
+        }
         if has_old || has_new {
             let old = require_edit_string(object, "old", index)?;
             let new = require_edit_string(object, "new", index)?;
@@ -125,10 +139,15 @@ pub fn parse_tx_edits(edits: &[Value]) -> UeResult<Vec<TxEdit>> {
             continue;
         }
         return Err(invalid_edit(format!(
-            "edit #{index} requires selection_token+text, successor_proof+text, or old+new"
+            "edit #{index} requires selection_token+text, successor_proof+text, patch, or old+new"
         )));
     }
     Ok(parsed)
+}
+
+/// True when any edit is a patch fragment that needs top-level `expect_hash`.
+pub fn edits_require_expect_hash(edits: &[TxEdit]) -> bool {
+    edits.iter().any(|edit| matches!(edit, TxEdit::Patch { .. }))
 }
 
 fn require_edit_string<'a>(
@@ -187,6 +206,7 @@ fn compile_transactional_edits(
     loaded: &LoadedFile,
     config_path: Option<&PathBuf>,
     edits: &[TxEdit],
+    expect_hash: Option<&str>,
 ) -> UeResult<TransactionalPlan> {
     if edits.is_empty() {
         return Err(empty_edits());
@@ -196,6 +216,7 @@ fn compile_transactional_edits(
     let mut spans = Vec::with_capacity(edits.len());
     let mut expected_revision: Option<String> = None;
     let mut match_count = 0usize;
+    let mut saw_patch = false;
 
     for (offset, edit) in edits.iter().enumerate() {
         let index = offset + 1;
@@ -291,7 +312,56 @@ fn compile_transactional_edits(
                     edit_index: index,
                 });
             }
+            TxEdit::Patch { patch } => {
+                saw_patch = true;
+                match &expected_revision {
+                    None => expected_revision = Some(loaded.profile.sha256.clone()),
+                    Some(revision) if revision == &loaded.profile.sha256 => {}
+                    Some(_) => {
+                        return Err(mixed_revision(format!(
+                            "edit #{index} patch revision differs from earlier edits"
+                        )));
+                    }
+                }
+                let parsed = unified_diff::parse_unified_diff(patch)?;
+                let hunk_spans = unified_diff::compile_hunk_spans(
+                    &loaded.text,
+                    &parsed,
+                    &loaded.profile.dominant_newline,
+                )?;
+                if hunk_spans.is_empty() {
+                    return Err(invalid_edit(format!(
+                        "edit #{index} patch produced no hunk spans"
+                    )));
+                }
+                for hunk_span in hunk_spans {
+                    let prior_scope = successor_proof::line_range_for_byte_span(
+                        &loaded.text,
+                        hunk_span.byte_start,
+                        hunk_span.byte_end,
+                    )
+                    .ok();
+                    match_count += 1;
+                    spans.push(CompiledSpan {
+                        byte_start: hunk_span.byte_start,
+                        byte_end: hunk_span.byte_end,
+                        old_text: hunk_span.old_text,
+                        new_text: hunk_span.new_text,
+                        occurrence: 1,
+                        prior_scope,
+                        edit_index: index,
+                    });
+                }
+            }
         }
+    }
+
+    if saw_patch {
+        candidate::check_expected_hash(
+            loaded,
+            expect_hash.map(|value| Value::String(value.to_string())).as_ref(),
+            true,
+        )?;
     }
 
     if let Some(revision) = expected_revision.as_ref() {
@@ -442,13 +512,14 @@ fn materialize_updated_text(snapshot_text: &str, plan: &TransactionalPlan) -> Ue
     Ok(text)
 }
 
-/// Compile E4.0 edits against one loaded snapshot into a verified candidate.
+/// Compile E4.0–E4.2 edits against one loaded snapshot into a verified candidate.
 pub fn prepare_transactional_candidate(
     loaded: LoadedFile,
     config_path: Option<&PathBuf>,
     edits: &[TxEdit],
+    expect_hash: Option<&str>,
 ) -> UeResult<PreparedCandidate> {
-    let plan = compile_transactional_edits(&loaded, config_path, edits)?;
+    let plan = compile_transactional_edits(&loaded, config_path, edits, expect_hash)?;
     let updated = materialize_updated_text(&loaded.text, &plan)?;
     let updated = structured_edit::apply_newline_write_policy(&loaded.rule.newline, &updated)?;
     let mut prepared = candidate::prepare_text_candidate(
@@ -463,24 +534,26 @@ pub fn prepare_transactional_candidate(
     Ok(prepared)
 }
 
-/// Preview the E4.0 candidate without writing.
+/// Preview the E4.0–E4.2 candidate without writing.
 pub fn preview_transactional(
     loaded: LoadedFile,
     config_path: Option<&PathBuf>,
     edits: &[TxEdit],
+    expect_hash: Option<&str>,
     max_diff_lines: i64,
 ) -> UeResult<Map<String, Value>> {
-    let prepared = prepare_transactional_candidate(loaded, config_path, edits)?;
+    let prepared = prepare_transactional_candidate(loaded, config_path, edits, expect_hash)?;
     prepared.preview_payload(max_diff_lines)
 }
 
-/// Publish the E4.0 candidate once.
+/// Publish the E4.0–E4.2 candidate once.
 pub fn publish_transactional(
     loaded: LoadedFile,
     config_path: Option<&PathBuf>,
     edits: &[TxEdit],
+    expect_hash: Option<&str>,
 ) -> UeResult<Map<String, Value>> {
-    let prepared = prepare_transactional_candidate(loaded, config_path, edits)?;
+    let prepared = prepare_transactional_candidate(loaded, config_path, edits, expect_hash)?;
     crate::publication::publish_prepared(&prepared)
 }
 
@@ -539,7 +612,7 @@ mod tests {
                 text: "B\nC\n".into(),
             },
         ];
-        let error = match prepare_transactional_candidate(loaded, None, &edits) {
+        let error = match prepare_transactional_candidate(loaded, None, &edits, None) {
             Ok(_) => panic!("expected overlapping_edit"),
             Err(error) => error,
         };
@@ -581,7 +654,7 @@ mod tests {
                 text: "THREE\n".into(),
             },
         ];
-        let prepared = prepare_transactional_candidate(loaded, None, &edits).unwrap();
+        let prepared = prepare_transactional_candidate(loaded, None, &edits, None).unwrap();
         assert_eq!(prepared.updated_text, "ONE\nTWO\nTHREE\n");
         assert!(prepared.prior_scope.is_some());
         let scope = prepared.prior_scope.unwrap();
@@ -607,7 +680,7 @@ mod tests {
             proof,
             text: "TWO\n".into(),
         }];
-        let prepared = prepare_transactional_candidate(loaded, None, &edits).unwrap();
+        let prepared = prepare_transactional_candidate(loaded, None, &edits, None).unwrap();
         assert_eq!(prepared.updated_text, "one\nTWO\nthree\n");
         let scope = prepared.prior_scope.unwrap();
         assert_eq!(scope.start, 2);
@@ -648,7 +721,7 @@ mod tests {
             proof,
             text: "ONE\n".into(),
         }];
-        let error = match prepare_transactional_candidate(loaded, None, &edits) {
+        let error = match prepare_transactional_candidate(loaded, None, &edits, None) {
             Ok(_) => panic!("expected successor_proof_replay"),
             Err(error) => error,
         };
@@ -689,11 +762,144 @@ mod tests {
                 text: "B\nC\n".into(),
             },
         ];
-        let error = match prepare_transactional_candidate(loaded, None, &edits) {
+        let error = match prepare_transactional_candidate(loaded, None, &edits, None) {
             Ok(_) => panic!("expected overlapping_edit"),
             Err(error) => error,
         };
         assert_eq!(error.code, "overlapping_edit");
         assert_eq!(fs::read_to_string(&file).unwrap(), "one\ntwo\nthree\n");
+    }
+
+    #[test]
+    fn compiles_multi_hunk_patch_with_expect_hash() {
+        let root = temp_dir("patch-ok");
+        let file = root.join("a.txt");
+        fs::write(&file, "one\ntwo\nthree\nfour\n").unwrap();
+        let loaded = crate::profile::load_file(&file, None).unwrap();
+        let expect_hash = loaded.profile.sha256.clone();
+        let edits = vec![TxEdit::Patch {
+            patch: "@@ -1 +1 @@\n-one\n+ONE\n@@ -3 +3 @@\n-three\n+THREE\n".into(),
+        }];
+        let prepared =
+            prepare_transactional_candidate(loaded, None, &edits, Some(&expect_hash)).unwrap();
+        assert_eq!(prepared.updated_text, "ONE\ntwo\nTHREE\nfour\n");
+        let scope = prepared.prior_scope.unwrap();
+        assert_eq!(scope.start, 1);
+        assert_eq!(scope.end, 3);
+    }
+
+    #[test]
+    fn compiles_patch_mixed_with_selection_token() {
+        let root = temp_dir("patch-mix");
+        let file = root.join("a.txt");
+        fs::write(&file, "one\ntwo\nthree\n").unwrap();
+        let loaded = crate::profile::load_file(&file, None).unwrap();
+        let expect_hash = loaded.profile.sha256.clone();
+        let token = selection_token::mint_selection_token(
+            &loaded.path,
+            None,
+            3,
+            3,
+            "three\n",
+            &loaded.profile,
+        )
+        .unwrap();
+        let edits = vec![
+            TxEdit::Patch {
+                patch: "@@ -1 +1 @@\n-one\n+ONE\n".into(),
+            },
+            TxEdit::SelectionToken {
+                token,
+                text: "THREE\n".into(),
+            },
+        ];
+        let prepared =
+            prepare_transactional_candidate(loaded, None, &edits, Some(&expect_hash)).unwrap();
+        assert_eq!(prepared.updated_text, "ONE\ntwo\nTHREE\n");
+    }
+
+    #[test]
+    fn rejects_patch_without_expect_hash() {
+        let root = temp_dir("patch-hash-required");
+        let file = root.join("a.txt");
+        fs::write(&file, "one\ntwo\n").unwrap();
+        let loaded = crate::profile::load_file(&file, None).unwrap();
+        let edits = vec![TxEdit::Patch {
+            patch: "@@ -1 +1 @@\n-one\n+ONE\n".into(),
+        }];
+        let error = match prepare_transactional_candidate(loaded, None, &edits, None) {
+            Ok(_) => panic!("expected hash_required"),
+            Err(error) => error,
+        };
+        assert_eq!(error.code, "hash_required");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "one\ntwo\n");
+    }
+
+    #[test]
+    fn rejects_stale_patch_expect_hash() {
+        let root = temp_dir("patch-stale");
+        let file = root.join("a.txt");
+        fs::write(&file, "one\ntwo\n").unwrap();
+        let loaded = crate::profile::load_file(&file, None).unwrap();
+        let stale = loaded.profile.sha256.clone();
+        fs::write(&file, "changed\ntwo\n").unwrap();
+        let loaded = crate::profile::load_file(&file, None).unwrap();
+        let edits = vec![TxEdit::Patch {
+            patch: "@@ -1 +1 @@\n-changed\n+CHANGED\n".into(),
+        }];
+        let error = match prepare_transactional_candidate(loaded, None, &edits, Some(&stale)) {
+            Ok(_) => panic!("expected hash_mismatch"),
+            Err(error) => error,
+        };
+        assert_eq!(error.code, "hash_mismatch");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "changed\ntwo\n");
+    }
+
+    #[test]
+    fn rejects_overlapping_patch_and_token_before_write() {
+        let root = temp_dir("patch-overlap");
+        let file = root.join("a.txt");
+        fs::write(&file, "one\ntwo\nthree\n").unwrap();
+        let loaded = crate::profile::load_file(&file, None).unwrap();
+        let expect_hash = loaded.profile.sha256.clone();
+        let token = selection_token::mint_selection_token(
+            &loaded.path,
+            None,
+            1,
+            2,
+            "one\ntwo\n",
+            &loaded.profile,
+        )
+        .unwrap();
+        let edits = vec![
+            TxEdit::Patch {
+                patch: "@@ -1 +1 @@\n-one\n+ONE\n".into(),
+            },
+            TxEdit::SelectionToken {
+                token,
+                text: "A\nB\n".into(),
+            },
+        ];
+        let error =
+            match prepare_transactional_candidate(loaded, None, &edits, Some(&expect_hash)) {
+                Ok(_) => panic!("expected overlapping_edit"),
+                Err(error) => error,
+            };
+        assert_eq!(error.code, "overlapping_edit");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "one\ntwo\nthree\n");
+    }
+
+    #[test]
+    fn rejects_mixed_patch_and_token_in_one_edit_object() {
+        let error = match parse_tx_edits(&[serde_json::json!({
+            "patch": "@@ -1 +1 @@\n-a\n+b\n",
+            "selection_token": "uest1.x.y",
+            "text": "nope\n"
+        })]) {
+            Ok(_) => panic!("expected invalid_edit"),
+            Err(error) => error,
+        };
+        assert_eq!(error.code, "invalid_edit");
+        assert!(error.message.contains("must not mix"));
     }
 }

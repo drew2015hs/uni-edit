@@ -68,8 +68,8 @@ Deferred beyond E4.0 (still in-scope for later E4 slices, not for this first
 land): zero-width insert/delete sugar, changing CLI apply-spec v1/v2 wire
 semantics, cross-file atomicity expansion, and full-file observation reuse.
 Consuming `successor_proof` inside apply edits is specified as the E4.1 slice
-below. Strict hunk / patch fragments inside apply are specified as the E4.2
-slice below.
+below. Strict hunk / patch fragments inside apply landed as the E4.2 slice
+below.
 
 ### E4.1 slice
 
@@ -159,9 +159,15 @@ Landed on 2026-09-12 as E4.1: the same compiler accepts exclusive
 `{successor_proof, text}` whole-scope edits (alone or mixed with E4.0 shapes),
 reusing ADR-0059 validation without publishing from the compiler; stale,
 replay, overlap, and mixed shapes fail closed before any write; preview
-compiles proof edits without minting successor fields. Strict hunks are
-specified as E4.2; zero-width insert/delete sugar and remaining later E4
-variants stay deferred.
+compiles proof edits without minting successor fields.
+
+Landed on 2026-09-12 as E4.2: the same compiler accepts exclusive `{patch}`
+edits that compile strict unified-diff hunks onto the immutable snapshot
+(alone or mixed with E4.0/E4.1 shapes); top-level typed `expect_hash` binds
+patch revision; stale hash, invalid patch grammar, and overlapping spans fail
+closed before any write; preview shares the compiler without minting successor
+fields. Zero-width insert/delete sugar and remaining later E4 variants stay
+deferred.
 
 ## Alternatives
 
