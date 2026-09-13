@@ -17,6 +17,7 @@ $ErrorActionPreference = "Stop"
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $VersionsRoot = Join-Path $Prefix "lib\uni-edit"
 $StableBin = Join-Path $Prefix "bin\uni-edit.exe"
+$StableMcp = Join-Path $Prefix "bin\uni-edit-mcp.exe"
 $StableShare = Join-Path $Prefix "share\uni-edit"
 $CurrentFile = Join-Path $VersionsRoot "CURRENT"
 $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
@@ -75,6 +76,9 @@ function Validate-Payload([string]$Identifier) {
     if (-not (Test-Path -LiteralPath (Join-Path $candidate "bin\uni-edit.exe") -PathType Leaf)) {
         Fail "payload binary is missing: $Identifier"
     }
+    if (-not (Test-Path -LiteralPath (Join-Path $candidate "bin\uni-edit-mcp.exe") -PathType Leaf)) {
+        Fail "payload typed server is missing: $Identifier"
+    }
     if (-not (Test-Path -LiteralPath (Join-Path $candidate "share\uni-edit") -PathType Container)) {
         Fail "payload adapter bundle is missing: $Identifier"
     }
@@ -82,15 +86,19 @@ function Validate-Payload([string]$Identifier) {
 
 function Ensure-ManagedStablePaths {
     $hasBin = Test-Path -LiteralPath $StableBin
+    $hasMcp = Test-Path -LiteralPath $StableMcp
     $hasShare = Test-Path -LiteralPath $StableShare
-    if (($hasBin -or $hasShare) -and -not (Test-Path -LiteralPath $CurrentFile -PathType Leaf)) {
+    if (($hasBin -or $hasMcp -or $hasShare) -and -not (Test-Path -LiteralPath $CurrentFile -PathType Leaf)) {
         Fail "refusing to replace stable paths without a managed CURRENT record"
     }
     if (Test-Path -LiteralPath $CurrentFile -PathType Leaf) {
         $current = Read-FirstLine $CurrentFile
         Validate-Payload $current
-        if ($hasBin -and -not (Test-Path -LiteralPath $StableBin -PathType Leaf)) {
+            if ($hasBin -and -not (Test-Path -LiteralPath $StableBin -PathType Leaf)) {
             Fail "stable binary path is not a file: $StableBin"
+        }
+        if ($hasMcp -and -not (Test-Path -LiteralPath $StableMcp -PathType Leaf)) {
+            Fail "stable typed server path is not a file: $StableMcp"
         }
         if ($hasShare -and -not (Test-Path -LiteralPath $StableShare -PathType Container)) {
             Fail "stable share path is not a directory: $StableShare"
@@ -110,6 +118,7 @@ function Switch-Payload([string]$Identifier) {
 
     $selected = Get-PayloadPath $Identifier
     $sourceBin = Join-Path $selected "bin\uni-edit.exe"
+    $sourceMcp = Join-Path $selected "bin\uni-edit-mcp.exe"
     $sourceShare = Join-Path $selected "share\uni-edit"
     $binDir = Split-Path -Parent $StableBin
     $shareDir = Split-Path -Parent $StableShare
@@ -119,24 +128,33 @@ function Switch-Payload([string]$Identifier) {
 
     $token = "$PID-$([Guid]::NewGuid().ToString('N'))"
     $tempBin = Join-Path $binDir ".uni-edit.$token.tmp"
+    $tempMcp = Join-Path $binDir ".uni-edit-mcp.$token.tmp"
     $tempShare = Join-Path $shareDir ".uni-edit.$token.tmp"
     $backupBin = Join-Path $binDir ".uni-edit.$token.backup"
+    $backupMcp = Join-Path $binDir ".uni-edit-mcp.$token.backup"
     $backupShare = Join-Path $shareDir ".uni-edit.$token.backup"
     $tempCurrent = Join-Path $VersionsRoot ".CURRENT.$token.tmp"
     $priorCurrent = Read-FirstLine $CurrentFile
     $movedBinBackup = $false
+    $movedMcpBackup = $false
     $movedShareBackup = $false
     $publishedBin = $false
+    $publishedMcp = $false
     $publishedShare = $false
 
     try {
         Copy-Item -LiteralPath $sourceBin -Destination $tempBin
+        Copy-Item -LiteralPath $sourceMcp -Destination $tempMcp
         Copy-Item -LiteralPath $sourceShare -Destination $tempShare -Recurse
         [IO.File]::WriteAllText($tempCurrent, $Identifier + [Environment]::NewLine, $Utf8NoBom)
 
         if (Test-Path -LiteralPath $StableBin) {
             Move-Item -LiteralPath $StableBin -Destination $backupBin
             $movedBinBackup = $true
+        }
+        if (Test-Path -LiteralPath $StableMcp) {
+            Move-Item -LiteralPath $StableMcp -Destination $backupMcp
+            $movedMcpBackup = $true
         }
         if (Test-Path -LiteralPath $StableShare) {
             Move-Item -LiteralPath $StableShare -Destination $backupShare
@@ -145,6 +163,8 @@ function Switch-Payload([string]$Identifier) {
 
         Move-Item -LiteralPath $tempBin -Destination $StableBin
         $publishedBin = $true
+        Move-Item -LiteralPath $tempMcp -Destination $StableMcp
+        $publishedMcp = $true
         Move-Item -LiteralPath $tempShare -Destination $StableShare
         $publishedShare = $true
         Move-Item -LiteralPath $tempCurrent -Destination $CurrentFile -Force
@@ -153,12 +173,19 @@ function Switch-Payload([string]$Identifier) {
         if ($publishedShare) {
             Remove-ExactPath $StableShare
         }
+        if ($publishedMcp) {
+            Remove-ExactPath $StableMcp
+        }
         if ($publishedBin) {
             Remove-ExactPath $StableBin
         }
         if ($movedShareBackup -and (Test-Path -LiteralPath $backupShare)) {
             Move-Item -LiteralPath $backupShare -Destination $StableShare
             $movedShareBackup = $false
+        }
+        if ($movedMcpBackup -and (Test-Path -LiteralPath $backupMcp)) {
+            Move-Item -LiteralPath $backupMcp -Destination $StableMcp
+            $movedMcpBackup = $false
         }
         if ($movedBinBackup -and (Test-Path -LiteralPath $backupBin)) {
             Move-Item -LiteralPath $backupBin -Destination $StableBin
@@ -173,7 +200,7 @@ function Switch-Payload([string]$Identifier) {
         throw
     }
     finally {
-        foreach ($path in @($tempBin, $tempShare, $backupBin, $backupShare, $tempCurrent)) {
+        foreach ($path in @($tempBin, $tempMcp, $tempShare, $backupBin, $backupMcp, $backupShare, $tempCurrent)) {
             Remove-ExactPath $path
         }
     }
@@ -196,9 +223,13 @@ function Install-Payload {
     Validate-Id $identifier
 
     $sourceBin = Join-Path $ScriptDir "bin\uni-edit.exe"
+    $sourceMcp = Join-Path $ScriptDir "bin\uni-edit-mcp.exe"
     $sourceShare = Join-Path $ScriptDir "share\uni-edit"
     if (-not (Test-Path -LiteralPath $sourceBin -PathType Leaf)) {
         Fail "archive native binary is missing"
+    }
+    if (-not (Test-Path -LiteralPath $sourceMcp -PathType Leaf)) {
+        Fail "archive typed server is missing"
     }
     if (-not (Test-Path -LiteralPath $sourceShare -PathType Container)) {
         Fail "archive adapter bundle is missing"
@@ -215,6 +246,7 @@ function Install-Payload {
             [IO.Directory]::CreateDirectory((Join-Path $stagePath "bin")) | Out-Null
             [IO.Directory]::CreateDirectory((Join-Path $stagePath "share")) | Out-Null
             Copy-Item -LiteralPath $sourceBin -Destination (Join-Path $stagePath "bin\uni-edit.exe")
+            Copy-Item -LiteralPath $sourceMcp -Destination (Join-Path $stagePath "bin\uni-edit-mcp.exe")
             Copy-Item -LiteralPath $sourceShare -Destination (Join-Path $stagePath "share\uni-edit") -Recurse
             [IO.File]::WriteAllText(
                 (Join-Path $stagePath ".complete"),

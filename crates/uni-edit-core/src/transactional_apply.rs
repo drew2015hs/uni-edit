@@ -272,14 +272,21 @@ fn compile_transactional_edits(
                 }
                 let normalized_new = structured_edit::normalize_newlines(text, &target_newline)?;
                 match_count += 1;
+                // A zero-width caret proves only the insertion offset: the
+                // neighboring line is not observed content (R01).
+                let observed_scope = if validated.selection_text.is_empty() {
+                    None
+                } else {
+                    Some(validated.prior_scope)
+                };
                 spans.push(CompiledSpan {
                     byte_start: validated.byte_start,
                     byte_end: validated.byte_end,
                     old_text: validated.selection_text,
                     new_text: normalized_new,
                     occurrence: validated.occurrence as usize,
-                    prior_scope: Some(validated.prior_scope),
-                    scope_observed: true,
+                    scope_observed: observed_scope.is_some(),
+                    prior_scope: observed_scope,
                     edit_index: index,
                 });
             }
@@ -1040,8 +1047,10 @@ mod tests {
         ];
         let prepared = prepare_transactional_candidate(loaded, None, &edits, None).unwrap();
         assert_eq!(prepared.updated_text, "one\nIN\ntwo\n");
+        // The caret contributes no observed scope (R01): only the non-empty
+        // delete selection's line is prior observed content.
         let scope = prepared.prior_scope.unwrap();
-        assert_eq!(scope.start, 2);
+        assert_eq!(scope.start, 3);
         assert_eq!(scope.end, 3);
         assert_eq!(fs::read_to_string(&file).unwrap(), "one\ntwo\nthree\n");
         let _ = fs::remove_dir_all(&root);

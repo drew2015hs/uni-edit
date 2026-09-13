@@ -1197,6 +1197,94 @@ UNSEEN5
     }
 
     #[test]
+    fn r01_caret_insertion_never_unlocks_neighboring_lines() {
+        // R01 regression: a zero-width caret proves only the insertion
+        // offset. Neither the middle caret nor the EOF caret may mint a
+        // successor scope covering a line that was never returned.
+        let root = temp_dir("r01-caret");
+        // Middle caret before line 2: the read returns only line 1 context.
+        let path = root.join("mid.txt");
+        fs::write(&path, "OBSERVED1\nUNSEEN2\nUNSEEN3\n").unwrap();
+        let loaded = profile::load_file(&path, None).unwrap();
+        let caret = crate::selection_token::mint_selection_token(
+            &loaded.path,
+            None,
+            2,
+            2,
+            "",
+            &loaded.profile,
+        )
+        .unwrap();
+        let payload = crate::selection_token::replace_with_selection_token(
+            profile::load_file(&path, None).unwrap(),
+            None,
+            &caret,
+            "INSERT\n",
+            None,
+        )
+        .unwrap();
+        assert_eq!(payload["changed_range"]["line_start"], json!(2));
+        assert_eq!(payload["changed_range"]["line_end"], json!(2));
+        assert_eq!(payload["changed_range"]["text"], json!("INSERT\n"));
+        let decoded = decode_successor_proof(payload["successor_proof"].as_str().unwrap()).unwrap();
+        assert_eq!(decoded.line_start, 2);
+        assert_eq!(decoded.line_end, 2);
+        // Consuming the proof can only touch the inserted line: UNSEEN2 and
+        // UNSEEN3 survive byte-exact.
+        let reloaded = profile::load_file(&path, None).unwrap();
+        replace_with_successor_proof(
+            reloaded,
+            None,
+            payload["successor_proof"].as_str().unwrap(),
+            "SECOND\n",
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "OBSERVED1\nSECOND\nUNSEEN2\nUNSEEN3\n"
+        );
+        // EOF caret (one line past the final terminator): same boundary.
+        let path = root.join("eof.txt");
+        fs::write(&path, "OBSERVED1\nUNSEEN2\nUNSEEN3\n").unwrap();
+        let loaded = profile::load_file(&path, None).unwrap();
+        let caret = crate::selection_token::mint_selection_token(
+            &loaded.path,
+            None,
+            4,
+            4,
+            "",
+            &loaded.profile,
+        )
+        .unwrap();
+        let payload = crate::selection_token::replace_with_selection_token(
+            profile::load_file(&path, None).unwrap(),
+            None,
+            &caret,
+            "TAIL\n",
+            None,
+        )
+        .unwrap();
+        let decoded = decode_successor_proof(payload["successor_proof"].as_str().unwrap()).unwrap();
+        assert_eq!(decoded.line_start, 4);
+        assert_eq!(decoded.line_end, 4);
+        let reloaded = profile::load_file(&path, None).unwrap();
+        replace_with_successor_proof(
+            reloaded,
+            None,
+            payload["successor_proof"].as_str().unwrap(),
+            "RETAIL\n",
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "OBSERVED1\nUNSEEN2\nUNSEEN3\nRETAIL\n"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn f04_mapped_scope_covers_unchanged_observed_prefix_and_suffix() {
         // An edit strictly inside the observed region keeps the observed
         // prefix/suffix lines mapped exactly onto the new revision.

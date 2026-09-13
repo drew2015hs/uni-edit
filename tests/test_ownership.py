@@ -78,6 +78,47 @@ class OwnershipCheckTests(unittest.TestCase):
                 failures,
             )
 
+    def test_dotted_submodule_import_probe_fails(self) -> None:
+        # R08: dotted submodule imports (from uni_edit.cli import ...) must be
+        # flagged exactly like the plain module import.
+        probe = "from uni_edit.cli import main\nmain()\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_sandbox(root)
+            hook = root / "hooks"
+            hook.mkdir(parents=True, exist_ok=True)
+            (hook / "guard.py").write_text(probe, encoding="utf-8")
+            failures = ownership_failures(root)
+            self.assertTrue(
+                any("import the reference uni_edit module" in failure for failure in failures),
+                failures,
+            )
+
+    def test_target_prefixed_build_dirs_excluded_but_real_dirs_scanned(self) -> None:
+        # R08: build directories (target, target-<suffix>) stay excluded, but
+        # product directories whose names merely start with "target" must be
+        # scanned like any other product wiring.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_sandbox(root)
+            probe = 'CLI = "reference/python/src/uni_edit/cli.py"\n'
+            scanned = root / "crates" / "uni-edit-cli" / "src" / "targets"
+            scanned.mkdir(parents=True, exist_ok=True)
+            (scanned / "real.rs").write_text(probe, encoding="utf-8")
+            failures = ownership_failures(root)
+            self.assertTrue(
+                any("reference/python tree" in failure for failure in failures),
+                failures,
+            )
+            excluded = root / "crates" / "uni-edit-cli" / "src" / "target-e9"
+            excluded.mkdir(parents=True, exist_ok=True)
+            (excluded / "cache.rs").write_text(probe, encoding="utf-8")
+            failures = ownership_failures(root)
+            self.assertFalse(
+                any("cache.rs" in failure for failure in failures),
+                failures,
+            )
+
     def test_reference_distribution_name_probe_fails(self) -> None:
         probe = "pip install ./reference/python && uni-edit-reference --version\n"
         with tempfile.TemporaryDirectory() as tmp:

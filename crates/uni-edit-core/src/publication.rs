@@ -281,8 +281,21 @@ pub fn publish_prepared_optionally_budgeted(
     candidate: &PreparedCandidate,
     budget: Option<usize>,
 ) -> UeResult<Map<String, Value>> {
+    publish_prepared_optionally_budgeted_extras(candidate, budget, None)
+}
+
+/// Publish with an optional typed result budget and additional response
+/// fields (resolver evidence) that the final response will carry.
+pub fn publish_prepared_optionally_budgeted_extras(
+    candidate: &PreparedCandidate,
+    budget: Option<usize>,
+    extras: Option<&Map<String, Value>>,
+) -> UeResult<Map<String, Value>> {
     match budget {
-        Some(budget) => publish_prepared_with_budget(candidate, budget),
+        Some(budget) => {
+            check_typed_result_budget_extras(candidate, budget, extras)?;
+            publish_prepared(candidate)
+        }
         None => publish_prepared(candidate),
     }
 }
@@ -457,12 +470,20 @@ const TYPED_ENVELOPE_OVERHEAD_BYTES: usize = 512;
 /// results actually carry), and counts the payload twice for the MCP content /
 /// structuredContent duplication (E0; ADR-0056 envelope).
 pub fn check_typed_result_budget(candidate: &PreparedCandidate, budget: usize) -> UeResult<()> {
-    let payload = simulated_write_payload(candidate)?;
-    let projected = agent_write_view(&payload);
-    let (projected_bytes, _) = crate::jsonu::compact_json_line_metrics(&Value::Object(projected));
-    let estimated = projected_bytes
-        .saturating_mul(2)
-        .saturating_add(TYPED_ENVELOPE_OVERHEAD_BYTES);
+    check_typed_result_budget_extras(candidate, budget, None)
+}
+
+/// Measure the final typed response shape exactly: the payload is carried
+/// twice (structuredContent plus content[0].text as an escaped JSON string),
+/// so the escaped serialization is measured instead of estimating from raw
+/// payload bytes. `extras` are response-only fields (resolver evidence) that
+/// the final response adds after publication.
+pub fn check_typed_result_budget_extras(
+    candidate: &PreparedCandidate,
+    budget: usize,
+    extras: Option<&Map<String, Value>>,
+) -> UeResult<()> {
+    let estimated = typed_result_estimate_bytes(candidate, extras)?;
     if estimated > budget {
         return Err(UniEditError::new(
             "response_too_large",
@@ -472,6 +493,32 @@ pub fn check_typed_result_budget(candidate: &PreparedCandidate, budget: usize) -
         ));
     }
     Ok(())
+}
+
+/// Upper bound on the full JSON-RPC response bytes for publishing `candidate`
+/// (plus response-only `extras`): escaped payload duplication for
+/// structuredContent and content[0].text, plus the envelope overhead.
+pub fn typed_result_estimate_bytes(
+    candidate: &PreparedCandidate,
+    extras: Option<&Map<String, Value>>,
+) -> UeResult<usize> {
+    let mut payload = simulated_write_payload(candidate)?;
+    if let Some(extras) = extras {
+        for (key, value) in extras {
+            payload.insert(key.clone(), value.clone());
+        }
+    }
+    let payload_json =
+        String::from_utf8_lossy(&crate::jsonu::compact_json_line(&Value::Object(payload)))
+            .into_owned();
+    // Embedding the payload JSON as a string escapes it once; the envelope
+    // carries that escaped form twice (structuredContent and content text).
+    let escaped_bytes = serde_json::to_string(&payload_json)
+        .map(|value| value.len())
+        .unwrap_or(usize::MAX);
+    Ok(escaped_bytes
+        .saturating_mul(2)
+        .saturating_add(TYPED_ENVELOPE_OVERHEAD_BYTES))
 }
 
 /// Project a publication payload into the additive agent/typed write view:

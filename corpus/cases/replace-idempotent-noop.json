@@ -48,7 +48,8 @@
      "revision": "4fdbc441ea7b546100e086ac1e4fc5ae6749b7314311c99db05be450eca12996",
      "matches": 1,
      "changed_range": null,
-     "successor_proof": null
+     "successor_proof": null,
+     "successor_proof_omitted": null
     }
    },
    "stderr": ""

@@ -17,6 +17,7 @@ struct Server {
     reader: BufReader<ChildStdout>,
     calls: usize,
     max_call_ms: u128,
+    max_response_bytes: usize,
 }
 
 impl Server {
@@ -35,6 +36,7 @@ impl Server {
             reader: BufReader::new(stdout),
             calls: 0,
             max_call_ms: 0,
+            max_response_bytes: 0,
         }
     }
 
@@ -57,6 +59,7 @@ impl Server {
         let response: Value = serde_json::from_str(line.trim()).expect("response is valid JSON");
         assert_eq!(response["id"], json!(id), "response id must match request");
         self.max_call_ms = self.max_call_ms.max(call_start.elapsed().as_millis());
+        self.max_response_bytes = self.max_response_bytes.max(line.len());
         response
     }
 
@@ -346,6 +349,45 @@ fn f02_unique_replace_without_revision_is_refused_over_stdio() {
 }
 
 #[test]
+fn error_responses_correlate_ids_and_classify_failures() {
+    // R10: every JSON-RPC error response echoes the request id, and failure
+    // classes stay distinguishable (transport errors vs tool business
+    // errors carried as isError results).
+    let mut server = Server::spawn();
+    let workspace = Workspace::new("r10-errors");
+
+    // A tool business failure is an isError result carrying the structured
+    // error code, correlated by id.
+    let response = server.call(
+        "uni_edit_read",
+        json!({"file": workspace.abs("missing.txt")}),
+    );
+    assert_eq!(response["id"], json!(server.calls));
+    assert_eq!(response["result"]["isError"], json!(true));
+    assert_eq!(response["result"]["structuredContent"]["ok"], json!(false));
+    assert!(response["result"]["structuredContent"]["error"].is_string());
+
+    // An unknown method is a JSON-RPC error echoing the request id.
+    server.send_raw(r#"{"jsonrpc":"2.0","id":7,"method":"no_such_method","params":{}}"#);
+    let response = server.read_raw_response().expect("method error response");
+    assert_eq!(response["id"], json!(7));
+    assert_eq!(response["error"]["code"], json!(-32601));
+
+    // A malformed line is a parse error; per JSON-RPC its id is null, and
+    // the next request still correlates correctly.
+    server.send_raw("{not json");
+    let response = server.read_raw_response().expect("parse error response");
+    assert_eq!(response["error"]["code"], json!(-32700));
+    assert!(response["id"].is_null());
+    let (payload, is_error) = server.result_of(
+        "uni_edit_read",
+        json!({"file": workspace.abs("missing.txt")}),
+    );
+    assert!(is_error);
+    assert_eq!(payload["error"], json!("file_not_found"));
+}
+
+#[test]
 fn e4_three_edits_complete_in_two_typed_calls() {
     // E4 acceptance: one establishing read provides all evidence for three
     // non-overlapping edits, and one transactional commit completes them.
@@ -443,13 +485,21 @@ fn frozen_typed_call_budgets_are_met_by_the_eight_workflows() {
     let ceiling = contract["limits"]["latency_ceiling_ms_per_call"]
         .as_u64()
         .expect("limits.latency_ceiling_ms_per_call") as u128;
+    let result_budget = contract["limits"]["typed_result_max_bytes"]
+        .as_u64()
+        .expect("limits.typed_result_max_bytes") as usize;
     for (workflow, budget) in budgets {
         let start = std::time::Instant::now();
-        let (calls, max_call_ms) = run_workflow(workflow);
+        let (calls, max_call_ms, max_response_bytes) = run_workflow(workflow);
         let elapsed = start.elapsed();
         assert!(
             calls <= budget,
             "workflow {workflow} used {calls} calls, budget is {budget}"
+        );
+        // Every real stdio response must fit the frozen typed result budget.
+        assert!(
+            max_response_bytes <= result_budget,
+            "workflow {workflow} response used {max_response_bytes} bytes, budget is {result_budget}"
         );
         // Warm per-call latency: each tool call must meet the frozen ceiling
         // on its own; cold server spawn and fixture setup are excluded.
@@ -464,7 +514,7 @@ fn frozen_typed_call_budgets_are_met_by_the_eight_workflows() {
     }
 }
 
-fn run_workflow(workflow: &str) -> (usize, u128) {
+fn run_workflow(workflow: &str) -> (usize, u128, usize) {
     let mut server = Server::spawn();
     let workspace = Workspace::new(workflow);
     let lines: String = (1..=40)
@@ -634,5 +684,5 @@ fn run_workflow(workflow: &str) -> (usize, u128) {
         }
         other => panic!("unknown workflow {other}"),
     }
-    (server.calls, server.max_call_ms)
+    (server.calls, server.max_call_ms, server.max_response_bytes)
 }

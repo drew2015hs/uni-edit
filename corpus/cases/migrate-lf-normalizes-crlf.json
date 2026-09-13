@@ -50,7 +50,8 @@
      "revision": "c78a5ec2c28be893afb6225ef05c556ef289bb4b6b76e7fc358c29e791179123",
      "matches": 1,
      "changed_range": null,
-     "successor_proof": null
+     "successor_proof": null,
+     "successor_proof_omitted": null
     }
    },
    "stderr": ""

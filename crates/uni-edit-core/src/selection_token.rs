@@ -344,14 +344,22 @@ pub fn replace_with_selection_token(
         validated.selection_text.clone(),
     )?;
     prepared.active_occurrence = validated.occurrence as usize;
-    prepared.prior_scope = Some(validated.prior_scope);
+    // A zero-width caret proves only the insertion offset: its empty text
+    // has no line digest, so the neighboring line stays unobserved and
+    // outside any successor scope (R01).
+    let observed_scope = if validated.selection_text.is_empty() {
+        None
+    } else {
+        Some(validated.prior_scope)
+    };
+    prepared.prior_scope = observed_scope;
     prepared.edit_spans = vec![crate::candidate::EditSpan {
         old_start: validated.byte_start,
         old_end: validated.byte_end,
         new_len: normalized_new.len(),
-        prior_scope: Some(validated.prior_scope),
-        // Selection tokens digest-bind the exact replaced whole lines.
-        scope_observed: true,
+        prior_scope: observed_scope,
+        // Non-empty selections digest-bind the exact replaced whole lines.
+        scope_observed: !validated.selection_text.is_empty(),
     }];
     Ok(Value::Object(
         crate::publication::publish_prepared_optionally_budgeted(&prepared, result_budget)?,

@@ -10,6 +10,7 @@ import unittest
 from unittest import mock
 
 from scripts import native_archive_smoke, package_native
+from scripts.native_archive_smoke import ArchiveSmokeError
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -141,6 +142,9 @@ class NativePackageTests(unittest.TestCase):
                 ) as adapters,
                 mock.patch.object(native_archive_smoke, "native_hook_smoke"),
                 mock.patch.object(
+                    native_archive_smoke, "typed_server_smoke"
+                ) as typed_server,
+                mock.patch.object(
                     native_archive_smoke.native_smoke,
                     "certify_performance",
                     return_value={},
@@ -150,12 +154,83 @@ class NativePackageTests(unittest.TestCase):
                     archive,
                     performance=True,
                 )
+            typed_server.assert_called_once()
 
             command = str(installed.resolve())
             self.assertEqual(functional.call_args.args[0], command)
             self.assertEqual(adapters.call_args.args[0], command)
             self.assertEqual(performance.call_args.args[0], command)
             self.assertEqual(evidence["installed_path"], command)
+
+    def test_archive_certification_fails_when_typed_server_missing(self) -> None:
+        # R04: a certification sandbox whose installer does not publish the
+        # typed server must fail closed instead of passing silently.
+        version = package_native.repository_version(ROOT)
+        target = "x86_64-pc-windows-msvc"
+        with tempfile.TemporaryDirectory(prefix="uni-edit-archive-nomcp-") as temp_dir:
+            root = Path(temp_dir)
+            archive = root / package_native.archive_filename(version, target)
+            archive.write_bytes(b"archive fixture\n")
+            installed = root / "installed" / "uni-edit.exe"
+            installed.parent.mkdir()
+            installed.write_bytes(b"native binary fixture\n")
+            completed = subprocess.CompletedProcess([], 0, b"", b"")
+            with (
+                mock.patch.object(
+                    package_native,
+                    "validate_archive",
+                    return_value={"archive": archive.name},
+                ),
+                mock.patch.object(native_archive_smoke, "validate_sidecar"),
+                mock.patch.object(
+                    native_archive_smoke,
+                    "extract_archive",
+                    return_value=root / "extracted",
+                ),
+                mock.patch.object(
+                    native_archive_smoke,
+                    "windows_tool_path",
+                    return_value=str(root / "tools"),
+                ),
+                mock.patch.object(
+                    native_archive_smoke,
+                    "posix_tools",
+                    return_value=root / "tools",
+                ),
+                mock.patch.object(
+                    native_archive_smoke,
+                    "installer_environment",
+                    return_value={"PATH": str(root / "tools")},
+                ),
+                mock.patch.object(
+                    native_archive_smoke,
+                    "run_installer",
+                    return_value=completed,
+                ),
+                mock.patch.object(
+                    native_archive_smoke,
+                    "installed_binary",
+                    return_value=installed,
+                ),
+                mock.patch.object(native_archive_smoke, "assert_python_unavailable"),
+                mock.patch.object(
+                    native_archive_smoke.native_smoke,
+                    "certify_functional",
+                    return_value={},
+                ),
+                mock.patch.object(
+                    native_archive_smoke,
+                    "adapter_doctor_smoke",
+                    return_value=[],
+                ),
+                mock.patch.object(native_archive_smoke, "native_hook_smoke"),
+            ):
+                with self.assertRaises(ArchiveSmokeError) as caught:
+                    native_archive_smoke.certify_archive(
+                        archive,
+                        performance=False,
+                    )
+            self.assertIn("typed server", str(caught.exception))
 
     def test_archive_validation_rejects_wrong_name_and_unknown_target(self) -> None:
         version = package_native.repository_version(ROOT)
@@ -207,6 +282,12 @@ class PosixInstallerTests(unittest.TestCase):
             encoding="ascii",
         )
         binary.chmod(0o755)
+        mcp = payload / "bin" / "uni-edit-mcp"
+        mcp.write_text(
+            f"#!/bin/sh\nprintf 'mcp {version}\n'\n",
+            encoding="ascii",
+        )
+        mcp.chmod(0o755)
         (payload / "share" / "uni-edit" / "MARKER").write_text(
             f"{version}\n",
             encoding="ascii",
@@ -314,6 +395,7 @@ class PowerShellInstallerTests(unittest.TestCase):
             encoding="ascii",
         )
         (payload / "bin" / "uni-edit.exe").write_bytes(f"binary-{version}\n".encode())
+        (payload / "bin" / "uni-edit-mcp.exe").write_bytes(f"mcp-{version}\n".encode())
         (payload / "share" / "uni-edit" / "MARKER").write_text(
             f"{version}\n",
             encoding="ascii",

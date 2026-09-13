@@ -88,9 +88,19 @@ fn assert_resolved_path(payload: &Value, expected: &str) {
 fn cli_binary() -> PathBuf {
     let mut candidates = Vec::new();
     if let Ok(target_dir) = std::env::var("CARGO_TARGET_DIR") {
-        let root = PathBuf::from(target_dir);
-        candidates.push(root.join("debug").join("uni-edit-rs.exe"));
-        candidates.push(root.join("debug").join("uni-edit-rs"));
+        let root = PathBuf::from(&target_dir);
+        if root.is_absolute() {
+            candidates.push(root.join("debug").join("uni-edit-rs.exe"));
+            candidates.push(root.join("debug").join("uni-edit-rs"));
+        }
+        // A relative CARGO_TARGET_DIR is resolved by cargo against its
+        // invocation directory, which the test process cannot observe; try
+        // every workspace ancestor so the active build dir wins over a
+        // stale default target/ that may be locked by a running server.
+        for dir in Path::new(env!("CARGO_MANIFEST_DIR")).ancestors() {
+            candidates.push(dir.join(&target_dir).join("debug").join("uni-edit-rs.exe"));
+            candidates.push(dir.join(&target_dir).join("debug").join("uni-edit-rs"));
+        }
     }
     for dir in Path::new(env!("CARGO_MANIFEST_DIR")).ancestors() {
         candidates.push(dir.join("target").join("debug").join("uni-edit-rs.exe"));

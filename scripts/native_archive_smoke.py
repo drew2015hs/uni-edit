@@ -280,6 +280,91 @@ def native_hook_smoke(
         raise ArchiveSmokeError("installed hook wrapper changed the native hook response")
 
 
+def typed_server_smoke(
+    *,
+    prefix: Path,
+    target: str,
+    workspace: Path,
+    environment: dict[str, str],
+) -> None:
+    """Certify the installed typed MCP server over real stdio.
+
+    A missing or broken installed uni-edit-mcp is a hard failure: the typed
+    surface is part of the certified product, so the smoke must fail closed
+    instead of reporting a soft flag (ADR-0064 repair round).
+    """
+    suffix = package_native.target_contract(target).executable_suffix
+    mcp_binary = prefix / "bin" / f"uni-edit-mcp{suffix}"
+    if not mcp_binary.is_file():
+        raise ArchiveSmokeError(f"installer did not publish typed server: {mcp_binary}")
+    requests = "\n".join(
+        [
+            json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2024-11-05",
+                        "capabilities": {},
+                        "clientInfo": {"name": "archive-smoke", "version": "0"},
+                    },
+                }
+            ),
+            json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+            json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
+        ]
+    ) + "\n"
+    try:
+        completed = subprocess.run(
+            [str(mcp_binary.resolve())],
+            input=requests.encode(),
+            cwd=workspace,
+            env=environment,
+            check=False,
+            capture_output=True,
+            timeout=15,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise ArchiveSmokeError(f"installed typed server did not exit: {error}") from error
+    require_success(completed, "installed typed server handshake")
+    responses: dict[object, dict[str, object]] = {}
+    for line in completed.stdout.decode("utf-8", "replace").splitlines():
+        if not line.strip():
+            continue
+        try:
+            parsed = json.loads(line)
+        except json.JSONDecodeError as error:
+            raise ArchiveSmokeError(
+                f"installed typed server emitted a non-JSON line: {line!r}"
+            ) from error
+        if isinstance(parsed, dict) and "id" in parsed:
+            responses[parsed["id"]] = parsed
+    initialize = responses.get(1)
+    initialize_result = initialize.get("result") if isinstance(initialize, dict) else None
+    if not isinstance(initialize_result, dict):
+        raise ArchiveSmokeError(f"installed typed server answered initialize: {initialize!r}")
+    server_info = initialize_result.get("serverInfo")
+    if not isinstance(server_info, dict) or server_info.get("name") != "uni-edit":
+        raise ArchiveSmokeError(
+            f"installed typed server reported serverInfo: {server_info!r}"
+        )
+    listing = responses.get(2)
+    listing_result = listing.get("result") if isinstance(listing, dict) else None
+    if not isinstance(listing_result, dict):
+        raise ArchiveSmokeError(f"installed typed server answered tools/list: {listing!r}")
+    tools = listing_result.get("tools")
+    if not isinstance(tools, list):
+        raise ArchiveSmokeError(f"installed typed server tools/list result: {listing!r}")
+    names = {tool.get("name") for tool in tools if isinstance(tool, dict)}
+    required = {"uni_edit_read", "uni_edit_replace"}
+    missing = required - names
+    if missing:
+        raise ArchiveSmokeError(
+            f"installed typed server is missing required tools: {sorted(missing)}"
+        )
+
+
 def certify_archive(archive: Path, *, performance: bool) -> dict[str, object]:
     version = package_native.repository_version()
     target = infer_target(archive, version)
@@ -333,6 +418,12 @@ def certify_archive(archive: Path, *, performance: bool) -> dict[str, object]:
         )
         native_hook_smoke(
             stable,
+            prefix=prefix,
+            target=target,
+            workspace=workspace,
+            environment=product_environment,
+        )
+        typed_server_smoke(
             prefix=prefix,
             target=target,
             workspace=workspace,

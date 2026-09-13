@@ -15,7 +15,9 @@ that searches within a fixed window for exact context and emits either a
 current strict patch, bounded structural candidates, or a fail-closed result.
 
 E0 contract limits already reserve `resolver_window_lines: 10` and
-`resolver_window_bytes: 8192`. Candidate tokens (`uect1`) remain E7 work; this
+`resolver_window_bytes: 8192`. The line limit is a radius: the search window
+spans up to ten lines on either side of the proposed position (plus the
+needle span for byte accounting), not a ten-line total window. Candidate tokens (`uect1`) remain E7 work; this
 ADR's first slice returns structural locations for ambiguity.
 
 ## Decision

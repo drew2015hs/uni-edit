@@ -122,6 +122,42 @@ tests, not by raw golden bytes.
   oracle to the shared legacy contract while native gates cover product-only
   fields.
 
+## Follow-up verification round (R01-R10)
+
+A second verification pass over the task specification found and closed ten
+further gaps plus one clarification:
+
+- R01: a zero-width caret's empty selection carries no line digest, so it
+  contributes no observed scope; caret proofs cover only the inserted line
+  (regression `r01_caret_insertion_never_unlocks_neighboring_lines`).
+- R02: the typed result budget is measured from the actual escaped JSON
+  serialization (payload carried twice), resolver commit estimates its
+  response-only evidence via extras, and the typed `replace`/`patch` paths
+  enforce the budget through budgeted CLI entry points.
+- R04: the installed-archive smoke runs a real typed handshake against the
+  installed `uni-edit-mcp` (initialize + tools/list); a missing or broken
+  installed typed server fails the certification instead of passing silently.
+- R05: the CLI agent write view projects `successor_proof_omitted` exactly
+  like the typed view (null on proof-bearing success), keeping CLI and typed
+  presentations at parity; the E0 baseline was refreshed accordingly.
+- R06: the oversized-token coverage is split into a host-independent
+  envelope-boundary test and a nested-path invariant test that keeps the
+  fixture under the tightest supported PATH_MAX.
+- R07: the POSIX-only `replace-preserves-posix-mode` golden was refreshed for
+  the additive write fields; it was never re-recordable from a Windows host.
+- R08: ownership checks flag dotted submodule imports (`from uni_edit.x`),
+  and only exact `target`/`target-<suffix>` build directories are excluded
+  from the scan (product dirs like `targets/` stay covered).
+- R09: the eight-workflow budget test also asserts every real stdio response
+  against the frozen `typed_result_max_bytes`.
+- R10: JSON-RPC error responses echo the request id; the typed stdio suite
+  asserts id correlation and failure-class separation.
+- C01: ADR-0062 now states the resolver window is a radius around the
+  proposed position, matching the implementation.
+- Conformance test binary resolution interprets a relative `CARGO_TARGET_DIR`
+  against workspace ancestors so tests cannot silently fall back to a stale
+  locked binary in the default target directory.
+
 ## Alternatives considered
 
 - **Fail writes pre-publication when a proof cannot fit.** Rejected: every

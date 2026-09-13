@@ -118,12 +118,25 @@ pub fn resolve_patch_with(
     let max_diff_lines = options
         .max_diff_lines
         .unwrap_or(semantic_diff::DEFAULT_MAX_DIFF_LINES);
+    // Response-only fields added after publication must count toward the
+    // typed result budget, so they are estimated as extras pre-write.
+    let mut extras = Map::new();
+    extras.insert(
+        "resolved_diff".to_string(),
+        json!(resolved.resolved_diff.clone()),
+    );
+    extras.insert("evidence".to_string(), json!(resolved.evidence.clone()));
+    extras.insert(
+        "resolve_revision".to_string(),
+        json!(loaded.profile.sha256.clone()),
+    );
     let mut write_or_preview = commit_resolved_on_snapshot(
         loaded.clone(),
         &resolved,
         options.dry_run,
         max_diff_lines,
         options.result_budget,
+        Some(&extras),
     )?;
     // Preserve resolve evidence alongside write/preview fields.
     write_or_preview.insert("resolved_diff".to_string(), json!(resolved.resolved_diff));
@@ -213,6 +226,7 @@ fn commit_resolved_on_snapshot(
     dry_run: bool,
     max_diff_lines: i64,
     result_budget: Option<usize>,
+    response_extras: Option<&Map<String, Value>>,
 ) -> UeResult<Map<String, Value>> {
     candidate::ensure_write_safe(&loaded)?;
     let patch = unified_diff::parse_unified_diff(&resolved.resolved_diff)?;
@@ -241,7 +255,11 @@ fn commit_resolved_on_snapshot(
     let mut payload = if dry_run {
         prepared.preview_payload(max_diff_lines)?
     } else {
-        publication::publish_prepared_optionally_budgeted(&prepared, result_budget)?
+        publication::publish_prepared_optionally_budgeted_extras(
+            &prepared,
+            result_budget,
+            response_extras,
+        )?
     };
     payload.shift_remove("match_count");
     payload.shift_remove("matched_text");

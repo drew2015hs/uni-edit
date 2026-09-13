@@ -49,7 +49,13 @@
      "ok": true,
      "changed": true,
      "revision": "27dd8ed44a83ff94d557f9fd0412ed5a8cbca69ea04922d88c01184a07300a5a",
-     "matches": 1
+     "matches": 1,
+     "changed_range": {
+      "line_start": 1,
+      "line_end": 1,
+      "text": "two\n"
+     },
+     "successor_proof": "uesp1.eyJib20iOiJub25lIiwiZGlnZXN0IjoiSjkyTzFFcURfNVRWVl9uOUJCTHRXb3k4cHA2Z1NTTFlqQUVZU2djd0NsbyIsImVuY29kaW5nIjoidXRmLTgiLCJsaW5lX2VuZCI6MSwibGluZV9zdGFydCI6MSwibmV3bGluZSI6ImxmIiwicGF0aCI6InNjcmlwdC50eHQiLCJwb2xpY3kiOiJfX1BPTElDWV9fIiwicmV2aXNpb24iOiJKOTJPMUVxRF81VFZWX245QkJMdFdveThwcDZnU1NMWWpBRVlTZ2N3Q2xvIiwidiI6MX0.__SIG__"
     }
    },
    "stderr": ""

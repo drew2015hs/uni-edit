@@ -54,7 +54,8 @@
       "line_end": 2,
       "text": "TWO\n"
      },
-     "successor_proof": "uesp1.eyJib20iOiJub25lIiwiZGlnZXN0IjoiUmxwRHg3ZTNtVVhzVzhUZGdMSUNNT29hbVN2V1FCX2k3Vjl6YldkNW5ndyIsImVuY29kaW5nIjoidXRmLTgiLCJsaW5lX2VuZCI6MiwibGluZV9zdGFydCI6MiwibmV3bGluZSI6Im1peGVkIiwicGF0aCI6ImEudHh0IiwicG9saWN5IjoiX19QT0xJQ1lfXyIsInJldmlzaW9uIjoibTh4aGhUY1FOQV95TzhoTG9Gb0hiak9tajRsSXdVbzF0b0VrYU1BWHNfOCIsInYiOjF9.__SIG__"
+     "successor_proof": "uesp1.eyJib20iOiJub25lIiwiZGlnZXN0IjoiUmxwRHg3ZTNtVVhzVzhUZGdMSUNNT29hbVN2V1FCX2k3Vjl6YldkNW5ndyIsImVuY29kaW5nIjoidXRmLTgiLCJsaW5lX2VuZCI6MiwibGluZV9zdGFydCI6MiwibmV3bGluZSI6Im1peGVkIiwicGF0aCI6ImEudHh0IiwicG9saWN5IjoiX19QT0xJQ1lfXyIsInJldmlzaW9uIjoibTh4aGhUY1FOQV95TzhoTG9Gb0hiak9tajRsSXdVbzF0b0VrYU1BWHNfOCIsInYiOjF9.__SIG__",
+     "successor_proof_omitted": null
     }
    },
    "stderr": ""

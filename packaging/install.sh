@@ -63,16 +63,19 @@ esac
 
 versions_root=$prefix/lib/uni-edit
 stable_bin=$prefix/bin/uni-edit
+stable_mcp=$prefix/bin/uni-edit-mcp
 stable_share=$prefix/share/uni-edit
 current_file=$versions_root/CURRENT
 stage_path=
 tmp_bin_link=
+tmp_mcp_link=
 tmp_share_link=
 tmp_current=
 
 cleanup() {
   [ -z "$stage_path" ] || rm -rf -- "$stage_path"
   [ -z "$tmp_bin_link" ] || rm -f -- "$tmp_bin_link"
+  [ -z "$tmp_mcp_link" ] || rm -f -- "$tmp_mcp_link"
   [ -z "$tmp_share_link" ] || rm -f -- "$tmp_share_link"
   [ -z "$tmp_current" ] || rm -f -- "$tmp_current"
 }
@@ -95,6 +98,7 @@ validate_payload() {
   marker=$(sed -n '1p' "$candidate/.complete")
   [ "$marker" = "$1" ] || fail "payload marker mismatch: $1"
   [ -x "$candidate/bin/uni-edit" ] || fail "payload binary is missing or not executable: $1"
+  [ -x "$candidate/bin/uni-edit-mcp" ] || fail "payload typed server is missing or not executable: $1"
   [ -d "$candidate/share/uni-edit" ] || fail "payload adapter bundle is missing: $1"
 }
 
@@ -109,6 +113,7 @@ managed_link_target() {
   target=$(readlink "$path") || fail "cannot inspect managed link: $path"
   case "$kind:$target" in
     bin:"$versions_root"/*/bin/uni-edit) ;;
+    mcp:"$versions_root"/*/bin/uni-edit-mcp) ;;
     share:"$versions_root"/*/share/uni-edit) ;;
     *) fail "refusing to replace unrelated link: $path -> $target" ;;
   esac
@@ -134,17 +139,21 @@ switch_payload() {
   validate_payload "$selected"
   selected_root=$(payload_path "$selected")
   selected_bin=$selected_root/bin/uni-edit
+  selected_mcp=$selected_root/bin/uni-edit-mcp
   selected_share=$selected_root/share/uni-edit
 
   mkdir -p -- "$prefix/bin" "$prefix/share" "$versions_root"
   old_bin=$(managed_link_target "$stable_bin" bin)
+  old_mcp=$(managed_link_target "$stable_mcp" mcp)
   old_share=$(managed_link_target "$stable_share" share)
 
   tmp_bin_link=$prefix/bin/.uni-edit.$$.tmp
+  tmp_mcp_link=$prefix/bin/.uni-edit-mcp.$$.tmp
   tmp_share_link=$prefix/share/.uni-edit.$$.tmp
   tmp_current=$versions_root/.CURRENT.$$.tmp
-  rm -f -- "$tmp_bin_link" "$tmp_share_link" "$tmp_current"
+  rm -f -- "$tmp_bin_link" "$tmp_mcp_link" "$tmp_share_link" "$tmp_current"
   ln -s -- "$selected_bin" "$tmp_bin_link" || fail "cannot stage stable binary link"
+  ln -s -- "$selected_mcp" "$tmp_mcp_link" || fail "cannot stage stable typed server link"
   ln -s -- "$selected_share" "$tmp_share_link" || fail "cannot stage stable share link"
   printf '%s\n' "$selected" >"$tmp_current" || fail "cannot stage CURRENT record"
 
@@ -152,13 +161,20 @@ switch_payload() {
     fail "cannot switch stable binary"
   fi
   tmp_bin_link=
+  if ! mv -f -- "$tmp_mcp_link" "$stable_mcp"; then
+    restore_link "$stable_bin" "$old_bin" || fail "typed server switch failed and binary restoration also failed"
+    fail "cannot switch stable typed server; previous binary restored"
+  fi
+  tmp_mcp_link=
   if ! mv -f -- "$tmp_share_link" "$stable_share"; then
+    restore_link "$stable_mcp" "$old_mcp" || fail "share switch failed and typed server restoration also failed"
     restore_link "$stable_bin" "$old_bin" || fail "share switch failed and binary restoration also failed"
-    fail "cannot switch stable adapter bundle; previous binary restored"
+    fail "cannot switch stable adapter bundle; previous binary and typed server restored"
   fi
   tmp_share_link=
   if ! mv -f -- "$tmp_current" "$current_file"; then
     restore_link "$stable_share" "$old_share" || fail "CURRENT update failed and share restoration also failed"
+    restore_link "$stable_mcp" "$old_mcp" || fail "CURRENT update failed and typed server restoration also failed"
     restore_link "$stable_bin" "$old_bin" || fail "CURRENT update failed and binary restoration also failed"
     fail "cannot record current payload; previous installation restored"
   fi
@@ -174,6 +190,7 @@ install_payload() {
   payload_id=$version-$target
   validate_id "$payload_id"
   [ -x "$script_dir/bin/uni-edit" ] || fail "archive native binary is missing or not executable"
+  [ -x "$script_dir/bin/uni-edit-mcp" ] || fail "archive typed server is missing or not executable"
   [ -d "$script_dir/share/uni-edit" ] || fail "archive adapter bundle is missing"
 
   mkdir -p -- "$versions_root"
@@ -185,8 +202,9 @@ install_payload() {
     [ ! -e "$stage_path" ] || fail "staging path already exists: $stage_path"
     mkdir -p -- "$stage_path/bin" "$stage_path/share"
     cp -p -- "$script_dir/bin/uni-edit" "$stage_path/bin/uni-edit"
+    cp -p -- "$script_dir/bin/uni-edit-mcp" "$stage_path/bin/uni-edit-mcp"
     cp -R -- "$script_dir/share/uni-edit" "$stage_path/share/uni-edit"
-    chmod 755 "$stage_path/bin/uni-edit"
+    chmod 755 "$stage_path/bin/uni-edit" "$stage_path/bin/uni-edit-mcp"
     printf '%s\n' "$payload_id" >"$stage_path/.complete"
     mv -- "$stage_path" "$final_path" || fail "cannot publish versioned payload"
     stage_path=

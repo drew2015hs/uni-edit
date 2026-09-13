@@ -48,7 +48,8 @@
       "line_end": 2,
       "text": "TWO\r\n"
      },
-     "successor_proof": "uesp1.eyJib20iOiJ1dGYtOCIsImRpZ2VzdCI6Ik10NVBDV1B1RmZpR2dJbW1qb0pwRWRLeUgxMk9saUM0UVRLcUlfTDJlTFkiLCJlbmNvZGluZyI6InV0Zi04IiwibGluZV9lbmQiOjIsImxpbmVfc3RhcnQiOjIsIm5ld2xpbmUiOiJjcmxmIiwicGF0aCI6ImEuc2lnIiwicG9saWN5IjoiX19QT0xJQ1lfXyIsInJldmlzaW9uIjoiUkYwS1JoeHh3V1lrTzZ6eHdyaEwzUmFIT3czNGpTR2l2X3Rud2FWbjBIMCIsInYiOjF9.__SIG__"
+     "successor_proof": "uesp1.eyJib20iOiJ1dGYtOCIsImRpZ2VzdCI6Ik10NVBDV1B1RmZpR2dJbW1qb0pwRWRLeUgxMk9saUM0UVRLcUlfTDJlTFkiLCJlbmNvZGluZyI6InV0Zi04IiwibGluZV9lbmQiOjIsImxpbmVfc3RhcnQiOjIsIm5ld2xpbmUiOiJjcmxmIiwicGF0aCI6ImEuc2lnIiwicG9saWN5IjoiX19QT0xJQ1lfXyIsInJldmlzaW9uIjoiUkYwS1JoeHh3V1lrTzZ6eHdyaEwzUmFIT3czNGpTR2l2X3Rud2FWbjBIMCIsInYiOjF9.__SIG__",
+     "successor_proof_omitted": null
     }
    },
    "stderr": ""

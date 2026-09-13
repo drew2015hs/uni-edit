@@ -103,12 +103,12 @@
     "create-and-batch": 3
   },
   "baseline": {
-    "note": "Recorded by crates/uni-edit-cli/tests/ergonomics_baseline.rs in record mode; calls and output_bytes are host-independent, latency samples are host-specific (Windows, debug build) and the committed p50/p95 values are rounded budget placeholders checked only against the per-call ceiling. Baseline refreshed 2026-09-13 after the E3-E7 additive write fields (changed_range, successor_proof, successor_proof_omitted) landed; the separate assertions in ergonomics_baseline.rs cover the additive fields' bindings and frozen token budgets. The budgets object above is the frozen promotion target set used for stage audits (ADR-0054).",
+    "note": "Recorded by crates/uni-edit-cli/tests/ergonomics_baseline.rs in record mode; calls and output_bytes are host-independent, latency samples are host-specific (Windows, debug build) and the committed p50/p95 values are rounded budget placeholders checked only against the per-call ceiling. Baseline refreshed 2026-09-13 after the E3-E7 additive write fields (changed_range, successor_proof, successor_proof_omitted) landed, and again after the CLI agent write view started projecting successor_proof_omitted exactly like the typed view (null on proof-bearing success, the omission object on degraded proofs); the separate assertions in ergonomics_baseline.rs cover the additive fields' bindings and frozen token budgets. The budgets object above is the frozen promotion target set used for stage audits (ADR-0054).",
     "workflows": [
       {
         "id": "known-range-replace",
         "calls": 2,
-        "output_bytes": 841,
+        "output_bytes": 872,
         "error_bytes": 0,
         "p50_call_ms": 20,
         "p95_call_ms": 30
@@ -116,7 +116,7 @@
       {
         "id": "unknown-anchor-replace",
         "calls": 2,
-        "output_bytes": 706,
+        "output_bytes": 854,
         "error_bytes": 0,
         "p50_call_ms": 20,
         "p95_call_ms": 30
@@ -124,7 +124,7 @@
       {
         "id": "repeated-anchor-select",
         "calls": 3,
-        "output_bytes": 976,
+        "output_bytes": 1007,
         "error_bytes": 2677,
         "p50_call_ms": 20,
         "p95_call_ms": 30
@@ -140,7 +140,7 @@
       {
         "id": "three-edits-one-file",
         "calls": 4,
-        "output_bytes": 2703,
+        "output_bytes": 2796,
         "error_bytes": 0,
         "p50_call_ms": 20,
         "p95_call_ms": 30
@@ -148,7 +148,7 @@
       {
         "id": "write-then-write",
         "calls": 3,
-        "output_bytes": 1711,
+        "output_bytes": 1773,
         "error_bytes": 0,
         "p50_call_ms": 20,
         "p95_call_ms": 30
@@ -156,7 +156,7 @@
       {
         "id": "version-bump",
         "calls": 2,
-        "output_bytes": 956,
+        "output_bytes": 987,
         "error_bytes": 0,
         "p50_call_ms": 20,
         "p95_call_ms": 30

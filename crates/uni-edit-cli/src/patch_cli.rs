@@ -68,6 +68,15 @@ pub fn patch_output(rest: &[String]) -> UeResult<CommandOutput> {
 }
 
 pub fn patch_output_loaded(args: PatchArgs, patch_text: String) -> UeResult<CommandOutput> {
+    patch_output_loaded_with_budget(args, patch_text, None)
+}
+
+/// CLI patch with an optional typed result budget enforced pre-write.
+pub fn patch_output_loaded_with_budget(
+    args: PatchArgs,
+    patch_text: String,
+    result_budget: Option<usize>,
+) -> UeResult<CommandOutput> {
     let file = args.file.as_deref().ok_or_else(|| {
         UniEditError::new(
             "invalid_arguments",
@@ -123,7 +132,7 @@ pub fn patch_output_loaded(args: PatchArgs, patch_text: String) -> UeResult<Comm
     let mut payload = if args.dry_run {
         prepared.preview_payload(args.max_diff_lines)?
     } else {
-        publication::publish_prepared(&prepared)?
+        publication::publish_prepared_optionally_budgeted(&prepared, result_budget)?
     };
     payload.shift_remove("match_count");
     payload.shift_remove("matched_text");

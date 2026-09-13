@@ -34,6 +34,8 @@ REFERENCE_IMPORT_FRAGMENTS = (
     "import uni_edit",
     "import uni_edit\r",
     "from uni_edit ",
+    "from uni_edit.",
+    "from uni_edit\t",
     "from uni_edit\r",
 )
 # Files exempt from REFERENCE_PATH_FRAGMENTS / REFERENCE_IMPORT_FRAGMENTS:
@@ -84,8 +86,10 @@ FORBIDDEN_REFERENCE_TYPED_NAME_FRAGMENTS = (
     "uni_edit_mcp",
 )
 EXCLUDED_DIR_PARTS = {"target", "node_modules", "__pycache__", ".egg-info"}
-# Build directories named target* (target, target-debug, cross-compile dirs).
-EXCLUDED_DIR_PREFIXES = ("target",)
+# Build directories: exactly "target" or "target-<suffix>" (target-e3,
+# target-gates). Product directories that merely start with "target"
+# (targets/, targeting/) must stay inside the scan.
+EXCLUDED_DIR_PREFIXES = ("target-",)
 # Comment prefixes per file extension: reference-path mentions on comment
 # lines are provenance prose; only executable lines are flagged.
 COMMENT_PREFIXES = {
@@ -115,7 +119,10 @@ def is_excluded_dir(path: Path) -> bool:
     parts = path.parts
     return bool(
         EXCLUDED_DIR_PARTS.intersection(parts)
-        or any(part.startswith(EXCLUDED_DIR_PREFIXES) for part in parts)
+        or any(
+            part == "target" or part.startswith(EXCLUDED_DIR_PREFIXES)
+            for part in parts
+        )
     )
 
 

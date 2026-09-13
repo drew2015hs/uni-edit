@@ -530,21 +530,18 @@ mod tests {
     }
 
     #[test]
-    fn oversized_token_fails_closed() {
-        let root = temp_dir("oversize");
-        // Long path components (within Windows MAX_PATH component limits) inflate
-        // the display_path so mint fails closed on the 768-byte payload budget.
-        let mut nested = root.clone();
-        for i in 0..12 {
-            nested = nested.join(format!("dir{i:02}-{}", "x".repeat(80)));
-        }
-        fs::create_dir_all(&nested).unwrap();
-        let path = nested.join("a.txt");
+    fn token_envelope_boundary_is_host_independent() {
+        // Host-independent token envelope boundary: a short-path mint must
+        // succeed inside the frozen envelope, and the decode path must fail
+        // closed on an explicitly oversized envelope. Neither leg depends on
+        // host path limits (R06).
+        let root = temp_dir("oversize-payload");
+        let path = root.join("a.txt");
         fs::write(&path, "body\n").unwrap();
         let loaded = profile::load_file(&path, None).unwrap();
         let end = "body".len();
         let (line, column) = line_column_at(&loaded.text, 0);
-        let error = mint_candidate_token(
+        let token = mint_candidate_token(
             &loaded.path,
             None,
             0,
@@ -554,22 +551,13 @@ mod tests {
             &loaded.text[0..end],
             &loaded.profile,
         )
-        .unwrap_err();
-        assert_eq!(error.code, "candidate_token_too_large");
+        .unwrap();
         assert!(
-            try_mint_candidate_token(
-                &loaded.path,
-                None,
-                0,
-                end,
-                line,
-                column,
-                &loaded.text[0..end],
-                &loaded.profile,
-            )
-            .is_none()
+            token.len() <= MAX_CANDIDATE_TOKEN_BYTES,
+            "short-path token {} exceeds the frozen envelope {}",
+            token.len(),
+            MAX_CANDIDATE_TOKEN_BYTES
         );
-        // Decode path also fails closed on an explicitly oversized envelope.
         let oversized = format!(
             "uect1.{}.{}",
             "A".repeat(MAX_CANDIDATE_TOKEN_BYTES),
@@ -577,6 +565,49 @@ mod tests {
         );
         let error = decode_candidate_token(&oversized).unwrap_err();
         assert_eq!(error.code, "candidate_token_too_large");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn nested_display_path_stays_within_host_and_token_limits() {
+        // The nesting stays under the tightest supported host PATH_MAX
+        // (macOS 1024) while inflating display_path: mint must either fit the
+        // frozen token envelope or fail closed with the budget error — it
+        // must never surface a host filesystem error (R06; the previous
+        // 12x80 nesting exceeded macOS PATH_MAX during setup).
+        let root = temp_dir("oversize-path");
+        let mut nested = root.clone();
+        for i in 0..10 {
+            nested = nested.join(format!("d{i:02}-{}", "x".repeat(48)));
+        }
+        fs::create_dir_all(&nested).unwrap();
+        let path = nested.join("a.txt");
+        fs::write(&path, "body\n").unwrap();
+        let loaded = profile::load_file(&path, None).unwrap();
+        let end = "body".len();
+        let (line, column) = line_column_at(&loaded.text, 0);
+        match mint_candidate_token(
+            &loaded.path,
+            None,
+            0,
+            end,
+            line,
+            column,
+            &loaded.text[0..end],
+            &loaded.profile,
+        ) {
+            Ok(token) => {
+                assert!(
+                    token.len() <= MAX_CANDIDATE_TOKEN_BYTES,
+                    "minted token {} exceeds the frozen envelope",
+                    token.len()
+                );
+            }
+            Err(error) => assert_eq!(
+                error.code, "candidate_token_too_large",
+                "a long display path must fail closed on the budget, not {error:?}"
+            ),
+        }
         let _ = fs::remove_dir_all(&root);
     }
 

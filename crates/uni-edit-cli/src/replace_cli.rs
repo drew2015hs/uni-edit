@@ -22,6 +22,14 @@ struct ReplaceArgs {
 }
 
 pub fn replace_output(rest: &[String]) -> UeResult<CommandOutput> {
+    replace_output_with_budget(rest, None)
+}
+
+/// CLI replace with an optional typed result budget enforced pre-write.
+pub fn replace_output_with_budget(
+    rest: &[String],
+    result_budget: Option<usize>,
+) -> UeResult<CommandOutput> {
     let args = parse_args(rest)?;
     let file = args.file.as_deref().ok_or_else(|| {
         UniEditError::new(
@@ -63,7 +71,7 @@ pub fn replace_output(rest: &[String]) -> UeResult<CommandOutput> {
     if let Some(occurrence) = args.occurrence {
         prepared.active_occurrence = occurrence as usize;
     }
-    let payload = publication::publish_prepared(&prepared)?;
+    let payload = publication::publish_prepared_optionally_budgeted(&prepared, result_budget)?;
 
     let exit = write_result_exit_code(&payload);
     Ok(if args.agent {
@@ -194,6 +202,14 @@ pub fn agent_write_result(payload: &Map<String, Value>) -> Map<String, Value> {
     copy_field(&mut result, payload, "match_count", "matches");
     copy_field(&mut result, payload, "changed_range", "changed_range");
     copy_field(&mut result, payload, "successor_proof", "successor_proof");
+    // Degraded-proof reason must survive the projection exactly as the
+    // budget-estimation view does (R05).
+    copy_field(
+        &mut result,
+        payload,
+        "successor_proof_omitted",
+        "successor_proof_omitted",
+    );
     if let Some(issues) = verified
         .and_then(|value| value.get("issues"))
         .and_then(Value::as_array)

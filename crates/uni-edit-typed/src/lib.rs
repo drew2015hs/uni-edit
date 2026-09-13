@@ -65,7 +65,14 @@ pub fn handle_line(line: &str) -> Option<String> {
     };
     let message = match response {
         Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
-        Err(error) => error,
+        // JSON-RPC error responses must echo the request id even when an
+        // inner helper built the error with a placeholder id (R10).
+        Err(mut error) => {
+            if let Some(error_object) = error.as_object_mut() {
+                error_object.insert("id".to_string(), id);
+            }
+            error
+        }
     };
     Some(serde_json::to_string(&message).unwrap())
 }
@@ -791,7 +798,10 @@ fn tool_replace(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
         argv.push(occurrence.to_string());
     }
     argv.push("--agent".to_string());
-    let (payload, exit) = into_result(replace_cli::replace_output(&argv[1..]))?;
+    let (payload, exit) = into_result(replace_cli::replace_output_with_budget(
+        &argv[1..],
+        Some(uni_edit_rs::publication::TYPED_RESULT_BUDGET_BYTES),
+    ))?;
     Ok((with_resolved_path(payload, &file), exit))
 }
 
@@ -815,9 +825,10 @@ fn tool_patch(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
         agent: true,
         json: false,
     };
-    let (payload, exit) = into_result(patch_cli::patch_output_loaded(
+    let (payload, exit) = into_result(patch_cli::patch_output_loaded_with_budget(
         patch_args,
         require_string(args, "diff")?.to_string(),
+        Some(uni_edit_rs::publication::TYPED_RESULT_BUDGET_BYTES),
     ))?;
     Ok((with_resolved_path(payload, &file), exit))
 }
