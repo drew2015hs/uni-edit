@@ -16,6 +16,7 @@ struct Server {
     stdin: ChildStdin,
     reader: BufReader<ChildStdout>,
     calls: usize,
+    max_call_ms: u128,
 }
 
 impl Server {
@@ -33,6 +34,7 @@ impl Server {
             stdin,
             reader: BufReader::new(stdout),
             calls: 0,
+            max_call_ms: 0,
         }
     }
 
@@ -45,6 +47,7 @@ impl Server {
             "method": "tools/call",
             "params": {"name": name, "arguments": arguments},
         });
+        let call_start = std::time::Instant::now();
         writeln!(self.stdin, "{request}").expect("write request");
         self.stdin.flush().expect("flush request");
         let mut line = String::new();
@@ -53,6 +56,7 @@ impl Server {
             .expect("read response line");
         let response: Value = serde_json::from_str(line.trim()).expect("response is valid JSON");
         assert_eq!(response["id"], json!(id), "response id must match request");
+        self.max_call_ms = self.max_call_ms.max(call_start.elapsed().as_millis());
         response
     }
 
@@ -322,6 +326,23 @@ fn f02_unique_replace_without_revision_is_refused_over_stdio() {
         std::fs::read_to_string(workspace.file("a.txt")).unwrap(),
         "old\n"
     );
+
+    // A dry_run preview is still a revision-bound edit: it must refuse before
+    // any candidate is produced, and the file must stay untouched.
+    let (payload, is_error) = server.result_of(
+        "uni_edit_apply",
+        json!({
+            "file": workspace.abs("a.txt"),
+            "edits": [{"old": "old", "new": "new"}],
+            "dry_run": true,
+        }),
+    );
+    assert!(is_error);
+    assert_eq!(payload["error"], json!("hash_required"));
+    assert_eq!(
+        std::fs::read_to_string(workspace.file("a.txt")).unwrap(),
+        "old\n"
+    );
 }
 
 #[test]
@@ -410,22 +431,40 @@ fn frozen_typed_call_budgets_are_met_by_the_eight_workflows() {
         ("version-bump", 1),
         ("create-and-batch", 3),
     ];
+    // The frozen per-call warm-latency ceiling comes from the typed contract.
+    let contract: Value = serde_json::from_str(
+        &std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../corpus/typed_contract.json"
+        ))
+        .expect("read typed contract"),
+    )
+    .expect("typed contract is valid JSON");
+    let ceiling = contract["limits"]["latency_ceiling_ms_per_call"]
+        .as_u64()
+        .expect("limits.latency_ceiling_ms_per_call") as u128;
     for (workflow, budget) in budgets {
         let start = std::time::Instant::now();
-        let calls = run_workflow(workflow);
+        let (calls, max_call_ms) = run_workflow(workflow);
         let elapsed = start.elapsed();
         assert!(
             calls <= budget,
             "workflow {workflow} used {calls} calls, budget is {budget}"
         );
+        // Warm per-call latency: each tool call must meet the frozen ceiling
+        // on its own; cold server spawn and fixture setup are excluded.
         assert!(
-            elapsed.as_millis() <= (budget as u128) * 2000,
+            max_call_ms <= ceiling,
+            "workflow {workflow} warm call took {max_call_ms}ms, ceiling is {ceiling}ms"
+        );
+        assert!(
+            elapsed.as_millis() <= ceiling * calls as u128,
             "workflow {workflow} exceeded the latency ceiling: {elapsed:?}"
         );
     }
 }
 
-fn run_workflow(workflow: &str) -> usize {
+fn run_workflow(workflow: &str) -> (usize, u128) {
     let mut server = Server::spawn();
     let workspace = Workspace::new(workflow);
     let lines: String = (1..=40)
@@ -595,5 +634,5 @@ fn run_workflow(workflow: &str) -> usize {
         }
         other => panic!("unknown workflow {other}"),
     }
-    server.calls
+    (server.calls, server.max_call_ms)
 }

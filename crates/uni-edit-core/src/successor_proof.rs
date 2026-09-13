@@ -1121,6 +1121,82 @@ UNSEEN5
     }
 
     #[test]
+    fn f04_non_contiguous_edits_do_not_unlock_unobserved_middle() {
+        // Two token edits separated by an unobserved line must not mint a
+        // proof spanning the gap: the middle line is not observed content,
+        // so the proof is explicitly omitted instead of widened over it.
+        let root = temp_dir("f04-non-contiguous");
+        let path = root.join("a.txt");
+        fs::write(&path, "a\nb\nc\nUNSEEN4\nUNSEEN5\n").unwrap();
+        let loaded = profile::load_file(&path, None).unwrap();
+        let first = crate::selection_token::mint_selection_token(
+            &loaded.path,
+            None,
+            1,
+            1,
+            "a\n",
+            &loaded.profile,
+        )
+        .unwrap();
+        let third = crate::selection_token::mint_selection_token(
+            &loaded.path,
+            None,
+            3,
+            3,
+            "c\n",
+            &loaded.profile,
+        )
+        .unwrap();
+        let edits = vec![
+            crate::transactional_apply::TxEdit::SelectionToken {
+                token: first,
+                text: "x\n".into(),
+            },
+            crate::transactional_apply::TxEdit::SelectionToken {
+                token: third,
+                text: "z\n".into(),
+            },
+        ];
+        let payload = crate::transactional_apply::publish_transactional(
+            profile::load_file(&path, None).unwrap(),
+            None,
+            &edits,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "x\nb\nz\nUNSEEN4\nUNSEEN5\n"
+        );
+        // changed_range returns the full post-write text of lines 1-3 (the
+        // middle line included), which is the only basis for post-write
+        // observation: the proof may cover exactly that returned range.
+        assert_eq!(payload["changed_range"]["line_start"], json!(1));
+        assert_eq!(payload["changed_range"]["line_end"], json!(3));
+        assert_eq!(payload["changed_range"]["text"], json!("x\nb\nz\n"));
+        let decoded = decode_successor_proof(payload["successor_proof"].as_str().unwrap()).unwrap();
+        assert_eq!(decoded.line_start, 1);
+        assert_eq!(decoded.line_end, 3);
+
+        // Unobserved subsequent content stays outside every returned scope:
+        // consuming the proof must leave UNSEEN4/UNSEEN5 untouched.
+        let reloaded = profile::load_file(&path, None).unwrap();
+        let second = replace_with_successor_proof(
+            reloaded,
+            None,
+            payload["successor_proof"].as_str().unwrap(),
+            "y\n",
+            None,
+        )
+        .unwrap();
+        assert_eq!(second["changed_range"]["line_start"], json!(1));
+        assert_eq!(second["changed_range"]["line_end"], json!(1));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "y\nUNSEEN4\nUNSEEN5\n");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn f04_mapped_scope_covers_unchanged_observed_prefix_and_suffix() {
         // An edit strictly inside the observed region keeps the observed
         // prefix/suffix lines mapped exactly onto the new revision.

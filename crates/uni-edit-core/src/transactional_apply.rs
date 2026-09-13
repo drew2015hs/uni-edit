@@ -1364,6 +1364,176 @@ mod tests {
     }
 
     #[test]
+    fn f05_same_patch_semantics_across_strict_transactional_and_resolver() {
+        // One accepted patch must yield the same bytes through every entry;
+        // one miscompiled new coordinate must be rejected everywhere.
+        let good = "@@ -1 +1 @@\n-a\n+X\n";
+        let bad = "@@ -1 +9 @@\n-a\n+X\n";
+
+        // Strict patch path.
+        let strict =
+            crate::unified_diff::parse_and_apply_unified_diff("a\nb\n", good, "lf").unwrap();
+        assert_eq!(strict.text, "X\nb\n");
+        let error =
+            crate::unified_diff::parse_and_apply_unified_diff("a\nb\n", bad, "lf").unwrap_err();
+        assert_eq!(error.code, "patch_coordinate_mismatch");
+
+        // Transactional patch edit: the preview matches the strict result and
+        // the bad coordinate is refused before any write.
+        let root = temp_dir("f05-cross");
+        let file = root.join("a.txt");
+        fs::write(&file, "a\nb\n").unwrap();
+        let loaded = crate::profile::load_file(&file, None).unwrap();
+        let revision = loaded.profile.sha256.clone();
+        let prepared = prepare_transactional_candidate(
+            crate::profile::load_file(&file, None).unwrap(),
+            None,
+            &[TxEdit::Patch { patch: good.into() }],
+            Some(&revision),
+        )
+        .unwrap();
+        assert_eq!(prepared.updated_text, "X\nb\n");
+        let error = match prepare_transactional_candidate(
+            crate::profile::load_file(&file, None).unwrap(),
+            None,
+            &[TxEdit::Patch { patch: bad.into() }],
+            Some(&revision),
+        ) {
+            Ok(_) => panic!("bad new coordinate must be refused"),
+            Err(error) => error,
+        };
+        assert_eq!(error.code, "patch_coordinate_mismatch");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "a\nb\n");
+
+        // A resolver commit on the same snapshot writes what strict computed.
+        fs::write(&file, "a\nb\n").unwrap();
+        let loaded = crate::profile::load_file(&file, None).unwrap();
+        let revision = loaded.profile.sha256.clone();
+        let result = crate::patch_resolver::resolve_patch_with(
+            &loaded,
+            good,
+            Some(&revision),
+            crate::patch_resolver::ResolvePatchOptions {
+                commit: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(result["verified"]["ok"], serde_json::Value::Bool(true));
+        assert_eq!(fs::read_to_string(&file).unwrap(), "X\nb\n");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn e43_caret_frontiers_materialize_deterministically() {
+        // Zero-width insertions at file frontiers compose deterministically
+        // from the immutable snapshot instead of reporting external drift.
+        let root = temp_dir("e43-caret-frontiers");
+        // Empty file: the line-1 caret is insertable.
+        let file = root.join("empty.txt");
+        fs::write(&file, "").unwrap();
+        let loaded = crate::profile::load_file(&file, None).unwrap();
+        let caret =
+            selection_token::mint_selection_token(&loaded.path, None, 1, 1, "", &loaded.profile)
+                .unwrap();
+        let prepared = prepare_transactional_candidate(
+            crate::profile::load_file(&file, None).unwrap(),
+            None,
+            &[TxEdit::SelectionToken {
+                token: caret,
+                text: "X\n".into(),
+            }],
+            None,
+        )
+        .unwrap();
+        assert_eq!(prepared.updated_text, "X\n");
+        // End of file: a caret one line past the final terminator inserts
+        // at the EOF boundary.
+        let file = root.join("eof.txt");
+        fs::write(&file, "A\nB\n").unwrap();
+        let loaded = crate::profile::load_file(&file, None).unwrap();
+        let caret =
+            selection_token::mint_selection_token(&loaded.path, None, 3, 3, "", &loaded.profile)
+                .unwrap();
+        let prepared = prepare_transactional_candidate(
+            crate::profile::load_file(&file, None).unwrap(),
+            None,
+            &[TxEdit::SelectionToken {
+                token: caret,
+                text: "X\n".into(),
+            }],
+            None,
+        )
+        .unwrap();
+        assert_eq!(prepared.updated_text, "A\nB\nX\n");
+        // Two zero-width carets at the identical offset are refused by the
+        // preflight with an accurate conflict, before any candidate exists.
+        let file = root.join("two.txt");
+        fs::write(&file, "A\nB\n").unwrap();
+        let loaded = crate::profile::load_file(&file, None).unwrap();
+        let first =
+            selection_token::mint_selection_token(&loaded.path, None, 1, 1, "", &loaded.profile)
+                .unwrap();
+        let second =
+            selection_token::mint_selection_token(&loaded.path, None, 1, 1, "", &loaded.profile)
+                .unwrap();
+        let error = match prepare_transactional_candidate(
+            crate::profile::load_file(&file, None).unwrap(),
+            None,
+            &[
+                TxEdit::SelectionToken {
+                    token: first,
+                    text: "X\n".into(),
+                },
+                TxEdit::SelectionToken {
+                    token: second,
+                    text: "Y\n".into(),
+                },
+            ],
+            None,
+        ) {
+            Ok(_) => panic!("identical zero-width ranges must be refused in preflight"),
+            Err(error) => error,
+        };
+        assert_eq!(error.code, "duplicate_edit_range");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "A\nB\n");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn f02_legacy_encoding_unique_replace_requires_revision() {
+        // Old/new edits on a legacy (GBK) profile enforce the same revision
+        // contract as UTF-8 files; a valid revision commits the decoded view.
+        let root = temp_dir("f02-gbk");
+        fs::write(
+            root.join(".uni-edit.toml"),
+            "[defaults]\nencoding = \"gbk\"\nnewline = \"preserve\"\nmanaged = true\n",
+        )
+        .unwrap();
+        let file = root.join("legacy.txt");
+        // "旧\n" encoded as GBK.
+        fs::write(&file, [0xBE_u8, 0xC9, 0x0A]).unwrap();
+        let edits = vec![TxEdit::UniqueReplace {
+            old: "旧".into(),
+            new: "新".into(),
+            occurrence: None,
+        }];
+        let loaded = crate::profile::load_file(&file, None).unwrap();
+        let error = match prepare_transactional_candidate(loaded, None, &edits, None) {
+            Ok(_) => panic!("expected hash_required for legacy encoding"),
+            Err(error) => error,
+        };
+        assert_eq!(error.code, "hash_required");
+        assert_eq!(fs::read(&file).unwrap(), vec![0xBE_u8, 0xC9, 0x0A]);
+        let loaded = crate::profile::load_file(&file, None).unwrap();
+        let revision = loaded.profile.sha256.clone();
+        let prepared =
+            prepare_transactional_candidate(loaded, None, &edits, Some(&revision)).unwrap();
+        assert_eq!(prepared.updated_text, "新\n");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn e71_rejects_mixed_candidate_and_selection_in_one_edit_object() {
         let error = match parse_tx_edits(&[serde_json::json!({
             "candidate_token": "uect1.x.y",

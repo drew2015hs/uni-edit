@@ -300,6 +300,24 @@ mod tests {
     }
 
     #[test]
+    fn f11_lf_anchor_is_exact_only_against_crlf_file() {
+        // F11 regression: the quick path never falls back to normalized
+        // newline matching — an LF anchor cannot touch a CRLF file.
+        let root = temp_workspace(
+            "qr-crlf-exact",
+            "[defaults]\nencoding = \"utf-8\"\nnewline = \"preserve\"\nmanaged = true\nquick_replace = true\n",
+        );
+        let path = root.join("v.txt");
+        fs::write(&path, "old\r\n").unwrap();
+        let before = fs::read(&path).unwrap();
+        let loaded = profile::load_file(&path, None).unwrap();
+        let error = publish_quick_replace(loaded, "old\n", "new\n", None).unwrap_err();
+        assert_eq!(error.code, "target_not_found");
+        assert_eq!(fs::read(&path).unwrap(), before);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn non_opt_in_fails_quick_replace_not_allowed() {
         let root = temp_workspace(
             "qr-off",

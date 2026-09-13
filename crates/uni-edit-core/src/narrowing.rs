@@ -342,6 +342,63 @@ mod tests {
     }
 
     #[test]
+    fn emoji_and_combining_context_mismatch_fails_without_panicking() {
+        // F06: astral-plane and combining-character context bytes are legal
+        // mismatches under the exact byte semantics, never panics.
+        let text = "a😀x🦀\n";
+        let positions = collect_positions(text, "x");
+        assert_eq!(positions.len(), 1);
+        let filtered = filter_match_positions(
+            text,
+            "x",
+            &positions,
+            &FindNarrowing {
+                context_before: Some("b".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(filtered.is_empty());
+        let filtered = filter_match_positions(
+            text,
+            "x",
+            &positions,
+            &FindNarrowing {
+                context_before: Some("😀".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(filtered, positions);
+        // A decomposed combining sequence never matches its precomposed
+        // form: comparisons stay byte-exact instead of normalizing.
+        let decomposed = "e\u{0301}x\n";
+        let positions = collect_positions(decomposed, "x");
+        let filtered = filter_match_positions(
+            decomposed,
+            "x",
+            &positions,
+            &FindNarrowing {
+                context_before: Some("e\u{0301}".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(filtered.len(), 1);
+        let filtered = filter_match_positions(
+            decomposed,
+            "x",
+            &positions,
+            &FindNarrowing {
+                context_before: Some("é".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(filtered.is_empty());
+    }
+
+    #[test]
     fn empty_anchor_rejected() {
         let narrowing = FindNarrowing {
             after_anchor: Some(String::new()),
