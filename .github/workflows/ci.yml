@@ -98,6 +98,8 @@ jobs:
         env:
           UNI_EDIT_REQUIRE_RUST: "1"
         run: python -m unittest tests.test_corpus.RustCorpusTests.test_rust_core_matches_native_corpus -v
+      - name: Full golden corpus
+        run: python corpus/runner.py --cli "${{ matrix.binary }}"
       - name: Build deterministic native archive
         run: python scripts/package_native.py --binary "${{ matrix.binary }}" --target "${{ matrix.target }}" --output-dir dist/native
       - name: Certify installed native archive without Python on PATH

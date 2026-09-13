@@ -32,7 +32,9 @@ pub struct LineRange {
 impl LineRange {
     pub fn new(start: i64, end: i64) -> UeResult<Self> {
         if start < 1 || end < start {
-            return Err(stale_proof("successor scope line range is empty or invalid"));
+            return Err(stale_proof(
+                "successor scope line range is empty or invalid",
+            ));
         }
         Ok(Self { start, end })
     }
@@ -120,14 +122,9 @@ fn hex_sha256_to_b64url(hex: &str) -> UeResult<String> {
 }
 
 fn valid_b64url_digest(value: &str) -> bool {
-    match URL_SAFE_NO_PAD.decode(value) {
-        Ok(bytes)
-            if bytes.len() == 32 && URL_SAFE_NO_PAD.encode(&bytes) == value =>
-        {
-            true
-        }
-        _ => false,
-    }
+    URL_SAFE_NO_PAD
+        .decode(value)
+        .is_ok_and(|bytes| bytes.len() == 32 && URL_SAFE_NO_PAD.encode(&bytes) == value)
 }
 
 /// Prefer a config-root-relative POSIX path so the 512-byte budget survives
@@ -136,18 +133,15 @@ fn valid_b64url_digest(value: &str) -> bool {
 fn bound_proof_path(path: &Path, config: &crate::config::Config) -> String {
     let resolved = crate::config::resolve_lexical(path);
     let root = crate::config::resolve_lexical(&config.root_dir);
-    match resolved.strip_prefix(&root) {
-        Ok(relative) => {
-            let text = relative.to_string_lossy().replace('\\', "/");
-            if !text.is_empty()
-                && !text
-                    .split('/')
-                    .any(|component| component.is_empty() || component == "." || component == "..")
-            {
-                return text;
-            }
+    if let Ok(relative) = resolved.strip_prefix(&root) {
+        let text = relative.to_string_lossy().replace('\\', "/");
+        if !text.is_empty()
+            && !text
+                .split('/')
+                .any(|component| component.is_empty() || component == "." || component == "..")
+        {
+            return text;
         }
-        Err(_) => {}
     }
     crate::config::display_path(&resolved)
 }
@@ -168,7 +162,11 @@ fn valid_bound_proof_path(value: &str) -> bool {
 }
 
 /// Map an exclusive byte span onto inclusive 1-based line numbers.
-pub fn line_range_for_byte_span(text: &str, byte_start: usize, byte_end: usize) -> UeResult<LineRange> {
+pub fn line_range_for_byte_span(
+    text: &str,
+    byte_start: usize,
+    byte_end: usize,
+) -> UeResult<LineRange> {
     if byte_start > byte_end || byte_end > text.len() {
         return Err(stale_proof("produced byte span is invalid"));
     }
@@ -200,28 +198,31 @@ pub fn line_range_for_byte_span(text: &str, byte_start: usize, byte_end: usize) 
         if start_line.is_none() && byte_start < *end && byte_start >= *start {
             start_line = Some(line);
         }
-        if byte_end > *start && byte_end <= *end {
-            end_line = Some(line);
-        } else if byte_end > *start && byte_end > *end && start_line.is_some() {
+        if byte_end > *start && (byte_end <= *end || start_line.is_some()) {
             end_line = Some(line);
         }
     }
     match (start_line, end_line) {
         (Some(start), Some(end)) => LineRange::new(start, end),
-        _ => Err(stale_proof("produced byte span does not map onto file lines")),
+        _ => Err(stale_proof(
+            "produced byte span does not map onto file lines",
+        )),
     }
 }
 
-/// Locate the produced replacement span in `after` given the pre-image `old`
-/// text that was replaced (nth non-overlapping occurrence, 1-based).
-pub fn produced_byte_span_after_replace(
+/// Locate the replaced snapshot span and the produced post-write span for one
+/// contiguous replacement of the nth non-overlapping `old` occurrence.
+/// Returns `(old_start, old_end, produced_start, produced_end)`.
+pub fn locate_replace_spans(
     before: &str,
     after: &str,
     old: &str,
     occurrence: usize,
-) -> UeResult<(usize, usize)> {
+) -> UeResult<(usize, usize, usize, usize)> {
     if old.is_empty() || occurrence == 0 {
-        return Err(stale_proof("cannot derive produced span without an active old text"));
+        return Err(stale_proof(
+            "cannot derive produced span without an active old text",
+        ));
     }
     let mut from = 0usize;
     let mut seen = 0usize;
@@ -235,9 +236,9 @@ pub fn produced_byte_span_after_replace(
         }
         from = absolute + old.len();
     }
-    let old_start = old_start.ok_or_else(|| {
-        stale_proof("active old text was not found while deriving produced span")
-    })?;
+    let old_start = old_start
+        .ok_or_else(|| stale_proof("active old text was not found while deriving produced span"))?;
+    let old_end = old_start + old.len();
     let new_len = after
         .len()
         .checked_add(old.len())
@@ -248,23 +249,39 @@ pub fn produced_byte_span_after_replace(
         .checked_add(new_len)
         .ok_or_else(|| stale_proof("produced span length overflow"))?;
     if new_end > after.len() {
-        return Err(stale_proof("produced span extends past the post-write text"));
+        return Err(stale_proof(
+            "produced span extends past the post-write text",
+        ));
     }
     // Sanity: prefix and suffix around the edit must match.
     if before[..old_start] != after[..new_start] {
         return Err(stale_proof("produced span prefix drifted"));
     }
-    if before[old_start + old.len()..] != after[new_end..] {
+    if before[old_end..] != after[new_end..] {
         return Err(stale_proof("produced span suffix drifted"));
     }
+    Ok((old_start, old_end, new_start, new_end))
+}
+
+/// Locate the produced replacement span in `after` given the pre-image `old`
+/// text that was replaced (nth non-overlapping occurrence, 1-based).
+pub fn produced_byte_span_after_replace(
+    before: &str,
+    after: &str,
+    old: &str,
+    occurrence: usize,
+) -> UeResult<(usize, usize)> {
+    let (_, _, new_start, new_end) = locate_replace_spans(before, after, old, occurrence)?;
     Ok((new_start, new_end))
 }
 
 /// Slice inclusive line range text (terminators included) from decoded text.
-pub fn slice_line_range<'a>(text: &'a str, range: LineRange) -> UeResult<&'a str> {
+pub fn slice_line_range(text: &str, range: LineRange) -> UeResult<&str> {
     let spans = read::text_line_spans(text);
     if range.end as usize > spans.len() {
-        return Err(stale_proof("successor scope extends past the end of the file"));
+        return Err(stale_proof(
+            "successor scope extends past the end of the file",
+        ));
     }
     let start = spans[(range.start - 1) as usize].0;
     let end = spans[(range.end - 1) as usize].1;
@@ -541,35 +558,63 @@ pub fn locate_old_inside_scope(
 }
 
 /// Replace the entire successor scope with `new_text` and publish.
+///
+/// The replacement is spliced at the exact validated scope byte span; the
+/// scope is never re-located by a full-text search, which cannot represent
+/// overlapping repeated selections (ADR-0059 amendment).
 pub fn replace_with_successor_proof(
     loaded: LoadedFile,
     config_path: Option<&PathBuf>,
     proof_text: &str,
     new_text: &str,
+    result_budget: Option<usize>,
 ) -> UeResult<Value> {
-    let validated =
-        validate_successor_proof_against_loaded(&loaded, config_path, proof_text)?;
-    let mut edit = Map::new();
-    edit.insert("type".to_string(), json!("replace"));
-    edit.insert("old".to_string(), json!(validated.scoped_text));
-    edit.insert("new".to_string(), json!(new_text));
-    edit.insert("occurrence".to_string(), json!(validated.occurrence));
-    let transformed = crate::structured_edit::prepare_structured_apply_text(&loaded, &[edit])?;
+    let validated = validate_successor_proof_against_loaded(&loaded, config_path, proof_text)?;
+    let (_, target_newline) = crate::verify::parse_newline_policy(
+        &loaded.rule.newline,
+        &loaded.profile.dominant_newline,
+    )?;
+    let normalized_new = crate::structured_edit::normalize_newlines(new_text, &target_newline)?;
+    let mut updated = String::with_capacity(
+        loaded.text.len() - validated.scoped_text.len() + normalized_new.len(),
+    );
+    updated.push_str(&loaded.text[..validated.byte_start]);
+    updated.push_str(&normalized_new);
+    updated.push_str(&loaded.text[validated.byte_end..]);
+    let updated =
+        crate::structured_edit::apply_newline_write_policy(&loaded.rule.newline, &updated)?;
     let mut prepared = crate::candidate::prepare_text_candidate(
         loaded,
-        transformed.text,
+        updated,
         1,
-        transformed.match_count,
-        transformed.last_active_old,
+        1,
+        validated.scoped_text.clone(),
     )?;
     prepared.active_occurrence = validated.occurrence as usize;
     prepared.prior_scope = Some(validated.prior_scope);
-    Ok(Value::Object(crate::publication::publish_prepared(
-        &prepared,
-    )?))
+    prepared.edit_spans = vec![crate::candidate::EditSpan {
+        old_start: validated.byte_start,
+        old_end: validated.byte_end,
+        new_len: normalized_new.len(),
+        prior_scope: Some(validated.prior_scope),
+        // The proof digest binds the exact scoped post-observation lines.
+        scope_observed: true,
+    }];
+    Ok(Value::Object(
+        crate::publication::publish_prepared_optionally_budgeted(&prepared, result_budget)?,
+    ))
 }
 
 /// Build additive `changed_range` + `successor_proof` fields after a verified write.
+///
+/// The emitted scope maps digest-verified observed scopes onto the post-write
+/// revision through the exact compiled edit spans; pre-write line numbers are
+/// never unioned with post-write produced line numbers (ADR-0059 amendment).
+/// The produced span is returned in full through `changed_range`, so its
+/// containing lines are observed evidence; a pure deletion produces no bytes
+/// and therefore no proof. Emission that would overflow the proof envelope or
+/// cannot be represented as one contiguous observed line range is omitted
+/// explicitly via `successor_proof_omitted` instead of widening scope.
 pub fn attach_successor_fields(
     payload: &mut Map<String, Value>,
     candidate: &crate::candidate::PreparedCandidate,
@@ -579,62 +624,226 @@ pub fn attach_successor_fields(
     if !candidate.changed() {
         return Ok(());
     }
-    if candidate.last_active_old.is_empty() {
+    let (newline_mode, _) = crate::verify::parse_newline_policy(
+        &candidate.loaded.rule.newline,
+        &candidate.loaded.profile.dominant_newline,
+    )?;
+    // Migrate policies rewrite the whole decoded text, so byte-span mapping
+    // cannot prove correspondences; emission stays omitted (prior behavior).
+    if newline_mode == "migrate" {
         return Ok(());
     }
-    let Ok((byte_start, byte_end)) = produced_byte_span_after_replace(
-        &candidate.loaded.text,
-        &refreshed.text,
-        &candidate.last_active_old,
-        candidate.active_occurrence,
-    ) else {
-        return Ok(());
-    };
-    let Ok(produced) = line_range_for_byte_span(&refreshed.text, byte_start, byte_end) else {
-        return Ok(());
-    };
-    let scope = match candidate.prior_scope {
-        Some(prior) => produced.union(prior),
-        None => produced,
-    };
-    // Clamp union to the post-write line count (prior selection may have shrunk).
-    // Full-file prior_scope (1..line_count) is allowed under ADR-0060 E4.4.
-    let line_count = read::text_line_spans(&refreshed.text).len() as i64;
-    if line_count == 0 {
+    let refreshed_lines = read::text_line_spans(&refreshed.text);
+    if refreshed_lines.is_empty() {
         return Ok(());
     }
-    let scope = LineRange {
-        start: scope.start.clamp(1, line_count),
-        end: scope.end.clamp(1, line_count),
+
+    // Resolve the replaced snapshot region, the produced post-write region,
+    // and the digest-verified scopes that may be mapped onto this revision.
+    let (old_region, produced_region, spans, observed_scopes) = if !candidate.edit_spans.is_empty()
+    {
+        let mut compiled: Vec<(usize, usize, usize)> = candidate
+            .edit_spans
+            .iter()
+            .map(|span| (span.old_start, span.old_end, span.new_len))
+            .collect();
+        compiled.sort_by_key(|span| (span.0, span.1));
+        let old_start = compiled.first().map(|span| span.0).unwrap_or(0);
+        let old_end = compiled.last().map(|span| span.1).unwrap_or(0);
+        let produced_start = old_start;
+        let produced_end = mapped_region_start(&compiled, old_end);
+        let scopes: Vec<LineRange> = candidate
+            .edit_spans
+            .iter()
+            .filter(|span| span.scope_observed)
+            .filter_map(|span| span.prior_scope)
+            .collect();
+        (
+            (old_start, old_end),
+            (produced_start, produced_end),
+            compiled,
+            scopes,
+        )
+    } else {
+        if candidate.last_active_old.is_empty() {
+            return Ok(());
+        }
+        let Ok((old_start, old_end, produced_start, produced_end)) = locate_replace_spans(
+            &candidate.loaded.text,
+            &refreshed.text,
+            &candidate.last_active_old,
+            candidate.active_occurrence,
+        ) else {
+            return Ok(());
+        };
+        let scopes: Vec<LineRange> = candidate.prior_scope.into_iter().collect();
+        (
+            (old_start, old_end),
+            (produced_start, produced_end),
+            Vec::new(),
+            scopes,
+        )
     };
-    if scope.end < scope.start {
-        return Ok(());
+
+    // Observed post-write byte regions: the produced span (returned in full
+    // via changed_range) plus mapped digest-verified scope regions.
+    let mut observed: Vec<(usize, usize)> = Vec::new();
+    if produced_region.1 > produced_region.0 {
+        observed.push(produced_region);
     }
+    let snapshot_lines = read::text_line_spans(&candidate.loaded.text);
+    for scope in &observed_scopes {
+        if scope.start < 1 || scope.end as usize > snapshot_lines.len() {
+            continue;
+        }
+        let scope_start = snapshot_lines[(scope.start - 1) as usize].0;
+        let scope_end = snapshot_lines[(scope.end - 1) as usize].1;
+        if scope_start < old_region.0 {
+            let mapped = mapped_region_start(&spans, scope_start);
+            let boundary = mapped_region_start(&spans, old_region.0.min(scope_end));
+            if boundary > mapped {
+                observed.push((mapped, boundary));
+            }
+        }
+        if scope_end > old_region.1 {
+            let mapped = mapped_region_start(&spans, scope_end);
+            let boundary = mapped_region_start(&spans, old_region.1.max(scope_start));
+            if mapped > boundary {
+                observed.push((boundary, mapped));
+            }
+        }
+    }
+    observed.sort();
+    let mut merged: Vec<(usize, usize)> = Vec::new();
+    for &(start, end) in &observed {
+        match merged.last_mut() {
+            Some(last) if start <= last.1 => last.1 = last.1.max(end),
+            _ => merged.push((start, end)),
+        }
+    }
+
+    // changed_range: the produced line span, exact post-write text included.
+    // A pure deletion produces no bytes; report the boundary with empty text
+    // instead of attributing an unobserved neighboring line's content.
+    let mut changed_range = Map::new();
+    if produced_region.1 > produced_region.0 {
+        let Ok(produced) =
+            line_range_for_byte_span(&refreshed.text, produced_region.0, produced_region.1)
+        else {
+            return Ok(());
+        };
+        let Ok(produced_text) = slice_line_range(&refreshed.text, produced) else {
+            return Ok(());
+        };
+        changed_range.insert("line_start".to_string(), json!(produced.start));
+        changed_range.insert("line_end".to_string(), json!(produced.end));
+        changed_range.insert("text".to_string(), json!(produced_text));
+    } else {
+        let boundary_line = if produced_region.0 == 0 {
+            1
+        } else {
+            match refreshed_lines
+                .iter()
+                .position(|&(start, end)| produced_region.0 > start && produced_region.0 <= end)
+            {
+                Some(index) => index as i64 + 1,
+                None => refreshed_lines.len() as i64,
+            }
+        };
+        changed_range.insert("line_start".to_string(), json!(boundary_line));
+        changed_range.insert("line_end".to_string(), json!(boundary_line));
+        changed_range.insert("text".to_string(), json!(""));
+    }
+    payload.insert("changed_range".to_string(), Value::Object(changed_range));
+
+    // Successor proof: exactly one contiguous observed line range, else an
+    // explicit omission. Never widen scope across unobserved gaps.
+    let scope = match merged.as_slice() {
+        [(start, end)] if end > start => {
+            match line_range_for_byte_span(&refreshed.text, *start, *end) {
+                Ok(range) => {
+                    let aligned_start = refreshed_lines[(range.start - 1) as usize].0 == *start;
+                    let aligned_end = refreshed_lines[(range.end - 1) as usize].1 == *end;
+                    if !aligned_start && !aligned_end {
+                        payload.insert(
+                            "successor_proof_omitted".to_string(),
+                            json!({
+                                "reason": "non_line_aligned_observed_scope",
+                                "message": "observed region is not line aligned; re-read to continue editing",
+                            }),
+                        );
+                        return Ok(());
+                    }
+                    range
+                }
+                Err(_) => {
+                    payload.insert(
+                        "successor_proof_omitted".to_string(),
+                        json!({
+                            "reason": "observed_scope_unmapped",
+                            "message": "observed region does not map onto post-write lines; re-read to continue editing",
+                        }),
+                    );
+                    return Ok(());
+                }
+            }
+        }
+        _ => {
+            payload.insert(
+                "successor_proof_omitted".to_string(),
+                json!({
+                    "reason": "non_contiguous_observed_scope",
+                    "message": "observed post-write content is not contiguous; re-read to continue editing",
+                }),
+            );
+            return Ok(());
+        }
+    };
     let Ok(scoped_text) = slice_line_range(&refreshed.text, scope) else {
         return Ok(());
     };
-    let Ok(produced_text) = slice_line_range(&refreshed.text, produced) else {
-        return Ok(());
-    };
-    // E4.4: oversized proofs fail closed instead of silently omitting fields.
-    let proof = match mint_successor_proof(
+    match mint_successor_proof(
         &refreshed.path,
         config_path,
         scope,
         scoped_text,
         &refreshed.profile,
     ) {
-        Ok(proof) => proof,
-        Err(error) if error.code == "successor_proof_too_large" => return Err(error),
-        Err(_) => return Ok(()),
-    };
-    let mut changed_range = Map::new();
-    changed_range.insert("line_start".to_string(), json!(produced.start));
-    changed_range.insert("line_end".to_string(), json!(produced.end));
-    changed_range.insert("text".to_string(), json!(produced_text));
-    payload.insert("changed_range".to_string(), Value::Object(changed_range));
-    payload.insert("successor_proof".to_string(), json!(proof));
-    Ok(())
+        Ok(proof) => {
+            payload.insert("successor_proof".to_string(), json!(proof));
+            Ok(())
+        }
+        // Fail-closed mint with an explicit, actionable omission reason; a
+        // verified write is never reclassified as unverified or recovery.
+        Err(error) => {
+            payload.insert(
+                "successor_proof_omitted".to_string(),
+                json!({
+                    "reason": error.code,
+                    "message": error.message,
+                    "scope": {"line_start": scope.start, "line_end": scope.end},
+                }),
+            );
+            Ok(())
+        }
+    }
+}
+
+/// Map a snapshot byte offset to the post-write text offset given compiled
+/// spans `(old_start, old_end, new_len)` sorted by `old_start`. The offset
+/// must lie outside every span; observed scope line boundaries do.
+fn mapped_region_start(spans: &[(usize, usize, usize)], offset: usize) -> usize {
+    // Signed arithmetic: a replacement may shrink the text, so the cumulative
+    // delta can be negative before later offsets are mapped.
+    let mut mapped = offset as i64;
+    for &(old_start, old_end, new_len) in spans {
+        if old_end <= offset {
+            mapped += new_len as i64 - (old_end - old_start) as i64;
+        } else {
+            break;
+        }
+    }
+    mapped.max(0) as usize
 }
 
 #[cfg(test)]
@@ -694,9 +903,14 @@ mod tests {
         let path = root.join("a.txt");
         fs::write(&path, "one\n").unwrap();
         let loaded = profile::load_file(&path, None).unwrap();
-        let proof =
-            mint_successor_proof(&path, None, LineRange::new(1, 1).unwrap(), "one\n", &loaded.profile)
-                .unwrap();
+        let proof = mint_successor_proof(
+            &path,
+            None,
+            LineRange::new(1, 1).unwrap(),
+            "one\n",
+            &loaded.profile,
+        )
+        .unwrap();
         let parts: Vec<&str> = proof.split('.').collect();
         let mut checksum = URL_SAFE_NO_PAD.decode(parts[2]).unwrap();
         checksum[0] ^= 0x01;
@@ -750,14 +964,21 @@ mod tests {
             &loaded.profile,
         )
         .unwrap();
-        let payload = replace_with_successor_proof(loaded, None, &proof, "changed\n").unwrap();
+        let payload =
+            replace_with_successor_proof(loaded, None, &proof, "changed\n", None).unwrap();
         let object = payload.as_object().unwrap();
         assert_eq!(object["changed"], json!(true));
-        assert!(object.get("successor_proof").and_then(Value::as_str).is_some());
+        assert!(
+            object
+                .get("successor_proof")
+                .and_then(Value::as_str)
+                .is_some()
+        );
         assert!(object.get("changed_range").is_some());
 
         let reloaded = profile::load_file(&path, None).unwrap();
-        let error = replace_with_successor_proof(reloaded, None, &proof, "again\n").unwrap_err();
+        let error =
+            replace_with_successor_proof(reloaded, None, &proof, "again\n", None).unwrap_err();
         assert_eq!(error.code, "successor_proof_replay");
         let _ = fs::remove_dir_all(&root);
     }
@@ -795,7 +1016,12 @@ mod tests {
         prepared.prior_scope = Some(LineRange::new(1, line_count).unwrap());
         let published = crate::publication::publish_prepared(&prepared).unwrap();
         assert_eq!(published["changed"], json!(true));
-        assert!(published.get("successor_proof").and_then(Value::as_str).is_some());
+        assert!(
+            published
+                .get("successor_proof")
+                .and_then(Value::as_str)
+                .is_some()
+        );
         let emitted = published["successor_proof"].as_str().unwrap();
         let decoded = decode_successor_proof(emitted).unwrap();
         let after = profile::load_file(&path, None).unwrap();
@@ -805,6 +1031,225 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    #[test]
+    fn f04_selection_shrink_keeps_unobserved_content_out_of_scope() {
+        // F04 regression: observing lines 1-3 and replacing them with one line
+        // must mint a proof over the produced line only. The pre-fix bounding
+        // union granted authority over the never-observed UNSEEN lines.
+        let root = temp_dir("f04-shrink");
+        let path = root.join("a.txt");
+        fs::write(
+            &path,
+            "a
+b
+c
+UNSEEN4
+UNSEEN5
+",
+        )
+        .unwrap();
+        let loaded = profile::load_file(&path, None).unwrap();
+        let token = crate::selection_token::mint_selection_token(
+            &loaded.path,
+            None,
+            1,
+            3,
+            "a
+b
+c
+",
+            &loaded.profile,
+        )
+        .unwrap();
+        let payload = crate::selection_token::replace_with_selection_token(
+            loaded, None, &token, "x
+", None,
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "x
+UNSEEN4
+UNSEEN5
+"
+        );
+        assert_eq!(payload["changed_range"]["line_start"], json!(1));
+        assert_eq!(payload["changed_range"]["line_end"], json!(1));
+        assert_eq!(
+            payload["changed_range"]["text"],
+            json!(
+                "x
+"
+            )
+        );
+        let proof_text = payload["successor_proof"].as_str().unwrap();
+        let decoded = decode_successor_proof(proof_text).unwrap();
+        assert_eq!(decoded.line_start, 1);
+        assert_eq!(decoded.line_end, 1);
+
+        // The proof edits exactly its produced line; the unobserved successor
+        // lines survive untouched.
+        let reloaded = profile::load_file(&path, None).unwrap();
+        let second = replace_with_successor_proof(
+            reloaded, None, proof_text, "y
+", None,
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "y
+UNSEEN4
+UNSEEN5
+"
+        );
+        assert_eq!(
+            second["changed_range"]["text"],
+            json!(
+                "y
+"
+            )
+        );
+        // Replaying the consumed proof against the newer revision fails closed.
+        let replayed = profile::load_file(&path, None).unwrap();
+        let error = replace_with_successor_proof(
+            replayed, None, proof_text, "z
+", None,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "successor_proof_replay");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn f04_mapped_scope_covers_unchanged_observed_prefix_and_suffix() {
+        // An edit strictly inside the observed region keeps the observed
+        // prefix/suffix lines mapped exactly onto the new revision.
+        let root = temp_dir("f04-prefix-suffix");
+        let path = root.join("a.txt");
+        fs::write(
+            &path,
+            "head
+middle
+tail
+",
+        )
+        .unwrap();
+        let loaded = profile::load_file(&path, None).unwrap();
+        let token = crate::selection_token::mint_selection_token(
+            &loaded.path,
+            None,
+            1,
+            3,
+            "head
+middle
+tail
+",
+            &loaded.profile,
+        )
+        .unwrap();
+        let payload = crate::selection_token::replace_with_selection_token(
+            loaded, None, &token, "MID
+", None,
+        )
+        .unwrap();
+        let decoded = decode_successor_proof(payload["successor_proof"].as_str().unwrap()).unwrap();
+        assert_eq!(decoded.line_start, 1);
+        assert_eq!(decoded.line_end, 1);
+        assert_eq!(
+            payload["changed_range"]["text"],
+            json!(
+                "MID
+"
+            )
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn f04_pure_deletion_emits_no_proof_and_no_neighbor_text() {
+        // Deleting the whole observed selection produces no bytes: the
+        // changed_range reports the boundary with empty text, and no proof is
+        // minted over an unobserved neighboring line.
+        let root = temp_dir("f04-delete");
+        let path = root.join("a.txt");
+        fs::write(
+            &path,
+            "a
+UNSEEN
+",
+        )
+        .unwrap();
+        let loaded = profile::load_file(&path, None).unwrap();
+        let token = crate::selection_token::mint_selection_token(
+            &loaded.path,
+            None,
+            1,
+            1,
+            "a
+",
+            &loaded.profile,
+        )
+        .unwrap();
+        let payload =
+            crate::selection_token::replace_with_selection_token(loaded, None, &token, "", None)
+                .unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "UNSEEN
+"
+        );
+        assert_eq!(payload["changed_range"]["text"], json!(""));
+        assert!(payload.get("successor_proof").is_none());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn f08_long_path_write_succeeds_with_explicit_proof_omission() {
+        // F08 regression: a proof that cannot fit the envelope must not
+        // reclassify a verified write as committed_unverified recovery. The
+        // write succeeds and the omission is explicit and actionable.
+        let root = temp_dir("f08-long-path");
+        let mut path = root.clone();
+        for _ in 0..3 {
+            path = path.join(format!("segment-{}", "x".repeat(120)));
+        }
+        fs::create_dir_all(&path).unwrap();
+        let path = path.join("a.txt");
+        fs::write(
+            &path, "old
+",
+        )
+        .unwrap();
+        let loaded = profile::load_file(&path, None).unwrap();
+        let token = crate::selection_token::mint_selection_token(
+            &loaded.path,
+            None,
+            1,
+            1,
+            "old
+",
+            &loaded.profile,
+        )
+        .unwrap();
+        let payload = crate::selection_token::replace_with_selection_token(
+            loaded, None, &token, "new
+", None,
+        )
+        .unwrap();
+        assert_eq!(payload["changed"], json!(true));
+        assert_eq!(payload["verified"]["ok"], json!(true));
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "new
+"
+        );
+        let omitted = payload
+            .get("successor_proof_omitted")
+            .expect("explicit omission field");
+        assert_eq!(omitted["reason"], json!("successor_proof_too_large"));
+        assert!(payload.get("successor_proof").is_none());
+        let _ = fs::remove_dir_all(&root);
+    }
     #[test]
     fn mint_fails_closed_when_path_makes_proof_too_large() {
         // Oversized emission stays fail-closed (ADR-0060 E4.4).

@@ -6,6 +6,7 @@
 pub mod apply_spec;
 pub mod batch_publication;
 pub mod candidate;
+pub mod candidate_token;
 pub mod config;
 pub mod creation;
 pub mod doctor;
@@ -15,21 +16,20 @@ pub mod git;
 pub mod help;
 pub mod hook;
 pub mod jsonu;
+pub mod narrowing;
 pub mod onboarding;
+pub mod patch_resolver;
 pub mod process;
 pub mod profile;
 pub mod publication;
 pub mod quick_replace;
 pub mod read;
-pub mod narrowing;
-pub mod candidate_token;
 pub mod selection_token;
-pub mod successor_proof;
 pub mod semantic_diff;
 pub mod structured_edit;
+pub mod successor_proof;
 pub mod transactional_apply;
 pub mod unified_diff;
-pub mod patch_resolver;
 pub mod verify;
 pub mod verify_changed;
 
@@ -43,7 +43,8 @@ pub struct UniEditError {
 }
 
 impl UniEditError {
-    pub fn new(code: &str, message: impl Into<String>) -> Self {        Self {
+    pub fn new(code: &str, message: impl Into<String>) -> Self {
+        Self {
             code: code.to_string(),
             message: message.into(),
             details: Vec::new(),

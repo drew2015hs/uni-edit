@@ -96,7 +96,9 @@ fn selection_token_emits_for_find_and_full_file() {
     let (payload, is_error) =
         workspace.call("uni_edit_read", json!({"file": wp(&workspace, "b.txt")}));
     assert!(!is_error, "{payload}");
-    let token = payload["selection_token"].as_str().expect("full-file token");
+    let token = payload["selection_token"]
+        .as_str()
+        .expect("full-file token");
     let (payload, is_error) = workspace.call(
         "uni_edit_replace",
         json!({"file": wp(&workspace, "b.txt"), "selection_token": token, "text": "fresh\n"}),
@@ -162,7 +164,12 @@ fn full_file_token_replace_emits_consumable_successor_proof() {
         std::fs::read_to_string(workspace.path.join("a.txt")).unwrap(),
         "done\n"
     );
-    assert!(second.get("successor_proof").and_then(Value::as_str).is_some());
+    assert!(
+        second
+            .get("successor_proof")
+            .and_then(Value::as_str)
+            .is_some()
+    );
 }
 
 #[test]

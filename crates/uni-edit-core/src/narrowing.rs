@@ -53,12 +53,12 @@ pub fn parse_within_lines_spec(spec: &str) -> UeResult<(i64, i64)> {
 }
 
 pub fn validate_find_narrowing(narrowing: &FindNarrowing) -> UeResult<()> {
-    if let Some((start, end)) = narrowing.within_lines {
-        if start < 1 || end < start {
-            return Err(invalid_arguments(format!(
-                "within_lines must be a valid 1-based range; got {start}-{end}"
-            )));
-        }
+    if let Some((start, end)) = narrowing.within_lines
+        && (start < 1 || end < start)
+    {
+        return Err(invalid_arguments(format!(
+            "within_lines must be a valid 1-based range; got {start}-{end}"
+        )));
     }
     if let Some(anchor) = &narrowing.after_anchor {
         require_non_empty_literal("after_anchor", anchor)?;
@@ -78,24 +78,9 @@ pub fn validate_find_narrowing(narrowing: &FindNarrowing) -> UeResult<()> {
     Ok(())
 }
 fn line_bounds(text: &str) -> Vec<(usize, usize)> {
-    let bytes = text.as_bytes();
-    let mut bounds = Vec::new();
-    let mut start = 0usize;
-    let mut i = 0usize;
-    while i < bytes.len() {
-        if bytes[i] == b'\n' {
-            bounds.push((start, i + 1));
-            start = i + 1;
-        }
-        i += 1;
-    }
-    if start < bytes.len() || bytes.is_empty() {
-        bounds.push((start, bytes.len()));
-    }
-    if bounds.is_empty() {
-        bounds.push((0, 0));
-    }
-    bounds
+    // Core line-span model: LF, CRLF, and CR terminators are all line ends,
+    // matching the read/selection semantics (ADR-0063 amendment).
+    crate::read::text_line_spans(text)
 }
 
 fn line_number_at(bounds: &[(usize, usize)], offset: usize) -> i64 {
@@ -134,20 +119,24 @@ fn match_passes(
 ) -> bool {
     let match_end = match_start + match_len;
     if let Some((start_line, end_line)) = narrowing.within_lines {
-        let line = line_number_at(bounds, match_start);
-        if line < start_line || line > end_line {
+        // The complete match span must be contained in the range, not only its
+        // start: a multi-line match ending past the range boundary is rejected
+        // (ADR-0063 amendment).
+        let start = line_number_at(bounds, match_start);
+        let end = line_number_at(bounds, match_end.saturating_sub(1));
+        if start < start_line || start > end_line || end < start_line || end > end_line {
             return false;
         }
     }
-    if let Some(anchor) = &narrowing.after_anchor {
-        if find_last_before(text, anchor, match_start).is_none() {
-            return false;
-        }
+    if let Some(anchor) = &narrowing.after_anchor
+        && find_last_before(text, anchor, match_start).is_none()
+    {
+        return false;
     }
-    if let Some(anchor) = &narrowing.before_anchor {
-        if find_first_after(text, anchor, match_end).is_none() {
-            return false;
-        }
+    if let Some(anchor) = &narrowing.before_anchor
+        && find_first_after(text, anchor, match_end).is_none()
+    {
+        return false;
     }
     if let Some(enclosing) = &narrowing.enclosing {
         let mut search = 0usize;
@@ -168,16 +157,21 @@ fn match_passes(
             return false;
         }
     }
+    // Adjacent contexts compare raw bytes: a length-derived slice can land
+    // inside a multi-byte scalar, where str slicing would panic; a legal but
+    // mismatching context fails the filter instead of aborting (ADR-0063).
     if let Some(before) = &narrowing.context_before {
+        let bytes = text.as_bytes();
         if match_start < before.len()
-            || &text[match_start - before.len()..match_start] != before.as_str()
+            || &bytes[match_start - before.len()..match_start] != before.as_bytes()
         {
             return false;
         }
     }
     if let Some(after) = &narrowing.context_after {
+        let bytes = text.as_bytes();
         if match_end + after.len() > text.len()
-            || &text[match_end..match_end + after.len()] != after.as_str()
+            || &bytes[match_end..match_end + after.len()] != after.as_bytes()
         {
             return false;
         }
@@ -275,6 +269,76 @@ mod tests {
         };
         let filtered = filter_match_positions(text, "TARGET", &positions, &narrowing).unwrap();
         assert_eq!(filtered, vec![positions[0]]);
+    }
+
+    #[test]
+    fn within_lines_uses_core_cr_lf_crlf_line_model() {
+        // F12 regression: CR-only files previously collapsed to one line.
+        let text = "one\rtarget\rtarget\r";
+        let positions = collect_positions(text, "target");
+        assert_eq!(positions.len(), 2);
+        let narrowing = FindNarrowing {
+            within_lines: Some((2, 2)),
+            ..Default::default()
+        };
+        let filtered = filter_match_positions(text, "target", &positions, &narrowing).unwrap();
+        assert_eq!(filtered, vec![positions[0]]);
+
+        let crlf = "a\r\ntarget\r\nb\r\n";
+        let narrowing = FindNarrowing {
+            within_lines: Some((2, 2)),
+            ..Default::default()
+        };
+        let filtered = filter_match_positions(
+            crlf,
+            "target",
+            &collect_positions(crlf, "target"),
+            &narrowing,
+        )
+        .unwrap();
+        assert_eq!(filtered.len(), 1);
+    }
+
+    #[test]
+    fn within_lines_requires_full_match_span_containment() {
+        // F12 regression: a multi-line match whose start line is inside the
+        // range must be rejected when the match ends past the range.
+        let text = "a\nb\nc\n";
+        let positions = collect_positions(text, "a\nb");
+        assert_eq!(positions.len(), 1);
+        let narrowing = FindNarrowing {
+            within_lines: Some((1, 1)),
+            ..Default::default()
+        };
+        let filtered = filter_match_positions(text, "a\nb", &positions, &narrowing).unwrap();
+        assert!(filtered.is_empty());
+        let narrowing = FindNarrowing {
+            within_lines: Some((1, 2)),
+            ..Default::default()
+        };
+        let filtered = filter_match_positions(text, "a\nb", &positions, &narrowing).unwrap();
+        assert_eq!(filtered, positions);
+    }
+
+    #[test]
+    fn multibyte_context_mismatch_fails_without_panicking() {
+        // F06 regression: a context whose byte length lands inside a
+        // multi-byte character is a legal mismatch, not a panic.
+        let text = "中X\n";
+        let positions = collect_positions(text, "X");
+        let narrowing = FindNarrowing {
+            context_before: Some("a".into()),
+            context_after: Some("a".into()),
+            ..Default::default()
+        };
+        let filtered = filter_match_positions(text, "X", &positions, &narrowing).unwrap();
+        assert!(filtered.is_empty());
+        let narrowing = FindNarrowing {
+            context_before: Some("中".into()),
+            ..Default::default()
+        };
+        let filtered = filter_match_positions(text, "X", &positions, &narrowing).unwrap();
+        assert_eq!(filtered, positions);
     }
 
     #[test]

@@ -79,23 +79,20 @@ pub fn availability_report(
 ) -> Map<String, Value> {
     let mut report = Map::new();
     report.insert("flag".to_string(), json!(rule.quick_replace));
-    match rule_profile_eligible(rule) {
-        Err(reason) => {
-            report.insert("available".to_string(), json!(false));
-            report.insert("blocked_by".to_string(), json!(reason_label(&reason)));
-            report.insert("reason".to_string(), json!(reason.message()));
-            return report;
-        }
-        Ok(()) => {}
+    if let Err(reason) = rule_profile_eligible(rule) {
+        report.insert("available".to_string(), json!(false));
+        report.insert("blocked_by".to_string(), json!(reason_label(&reason)));
+        report.insert("reason".to_string(), json!(reason.message()));
+        return report;
     }
-    if let Some(profile) = profile {
-        if profile.mixed_newlines || profile.newline == "mixed" {
-            let reason = QuickReplaceBlockReason::MixedNewlines;
-            report.insert("available".to_string(), json!(false));
-            report.insert("blocked_by".to_string(), json!(reason_label(&reason)));
-            report.insert("reason".to_string(), json!(reason.message()));
-            return report;
-        }
+    if let Some(profile) = profile
+        && (profile.mixed_newlines || profile.newline == "mixed")
+    {
+        let reason = QuickReplaceBlockReason::MixedNewlines;
+        report.insert("available".to_string(), json!(false));
+        report.insert("blocked_by".to_string(), json!(reason_label(&reason)));
+        report.insert("reason".to_string(), json!(reason.message()));
+        return report;
     }
     report.insert("available".to_string(), json!(true));
     report.insert("blocked_by".to_string(), Value::Null);
@@ -113,7 +110,12 @@ fn reason_label(reason: &QuickReplaceBlockReason) -> &'static str {
 }
 
 /// Prepare and publish a unique exact replacement without `expect_hash`.
-pub fn publish_quick_replace(loaded: LoadedFile, old: &str, new: &str) -> UeResult<Map<String, Value>> {
+pub fn publish_quick_replace(
+    loaded: LoadedFile,
+    old: &str,
+    new: &str,
+    result_budget: Option<usize>,
+) -> UeResult<Map<String, Value>> {
     if old.is_empty() || new.is_empty() {
         return Err(not_allowed(QuickReplaceBlockReason::EmptyFragment));
     }
@@ -121,20 +123,46 @@ pub fn publish_quick_replace(loaded: LoadedFile, old: &str, new: &str) -> UeResu
         return Err(not_allowed(reason));
     }
 
-    let mut edit = Map::new();
-    edit.insert("type".to_string(), json!("replace"));
-    edit.insert("old".to_string(), json!(old));
-    edit.insert("new".to_string(), json!(new));
-    // No occurrence: structured_edit requires a unique match.
-    let transformed = structured_edit::prepare_structured_apply_text(&loaded, &[edit])?;
-    let prepared = candidate::prepare_text_candidate(
-        loaded,
-        transformed.text,
-        1,
-        transformed.match_count,
-        transformed.last_active_old,
+    // Exact-only matching: quick replace never inherits the newline
+    // normalization fallback of the structured replace path, so `old` must be
+    // a complete, unique, verbatim match of decoded snapshot bytes
+    // (ADR-0061 amendment). `new` keeps the approved write-policy handling.
+    let matches: Vec<usize> = loaded
+        .text
+        .match_indices(old)
+        .map(|(index, _)| index)
+        .collect();
+    match matches.len() {
+        0 => {
+            return Err(UniEditError::new(
+                "target_not_found",
+                "quick replace requires a unique exact match; normalized newline matching is not available on this path",
+            ));
+        }
+        1 => {}
+        _ => {
+            return Err(UniEditError::new(
+                "ambiguous_match",
+                format!(
+                    "quick replace target matched {} times; a unique exact match is required",
+                    matches.len()
+                ),
+            ));
+        }
+    }
+    let byte_start = matches[0];
+    let (_, target_newline) = crate::verify::parse_newline_policy(
+        &loaded.rule.newline,
+        &loaded.profile.dominant_newline,
     )?;
-    publication::publish_prepared(&prepared)
+    let normalized_new = structured_edit::normalize_newlines(new, &target_newline)?;
+    let mut updated = String::with_capacity(loaded.text.len() - old.len() + normalized_new.len());
+    updated.push_str(&loaded.text[..byte_start]);
+    updated.push_str(&normalized_new);
+    updated.push_str(&loaded.text[byte_start + old.len()..]);
+    let updated = structured_edit::apply_newline_write_policy(&loaded.rule.newline, &updated)?;
+    let prepared = candidate::prepare_text_candidate(loaded, updated, 1, 1, old.to_string())?;
+    publication::publish_prepared_optionally_budgeted(&prepared, result_budget)
 }
 
 #[cfg(test)]
@@ -233,7 +261,7 @@ mod tests {
         let path = root.join("v.txt");
         fs::write(&path, "version = \"1.0.0\"\n").unwrap();
         let loaded = profile::load_file(&path, None).unwrap();
-        let payload = publish_quick_replace(loaded, "1.0.0", "1.0.1").unwrap();
+        let payload = publish_quick_replace(loaded, "1.0.0", "1.0.1", None).unwrap();
         assert_eq!(payload["changed"], json!(true));
         assert_eq!(fs::read_to_string(&path).unwrap(), "version = \"1.0.1\"\n");
         let _ = fs::remove_dir_all(&root);
@@ -249,7 +277,7 @@ mod tests {
         fs::write(&path, "version = \"1.0.0\"\n").unwrap();
         let before = fs::read(&path).unwrap();
         let loaded = profile::load_file(&path, None).unwrap();
-        let error = publish_quick_replace(loaded, "missing", "x").unwrap_err();
+        let error = publish_quick_replace(loaded, "missing", "x", None).unwrap_err();
         assert_eq!(error.code, "target_not_found");
         assert_eq!(fs::read(&path).unwrap(), before);
         let _ = fs::remove_dir_all(&root);
@@ -265,7 +293,7 @@ mod tests {
         fs::write(&path, "aa aa\n").unwrap();
         let before = fs::read(&path).unwrap();
         let loaded = profile::load_file(&path, None).unwrap();
-        let error = publish_quick_replace(loaded, "aa", "bb").unwrap_err();
+        let error = publish_quick_replace(loaded, "aa", "bb", None).unwrap_err();
         assert_eq!(error.code, "ambiguous_match");
         assert_eq!(fs::read(&path).unwrap(), before);
         let _ = fs::remove_dir_all(&root);
@@ -281,7 +309,7 @@ mod tests {
         fs::write(&path, "version = \"1.0.0\"\n").unwrap();
         let before = fs::read(&path).unwrap();
         let loaded = profile::load_file(&path, None).unwrap();
-        let error = publish_quick_replace(loaded, "1.0.0", "1.0.1").unwrap_err();
+        let error = publish_quick_replace(loaded, "1.0.0", "1.0.1", None).unwrap_err();
         assert_eq!(error.code, "quick_replace_not_allowed");
         assert!(error.message.contains("next_action"));
         assert_eq!(fs::read(&path).unwrap(), before);

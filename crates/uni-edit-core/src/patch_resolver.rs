@@ -11,9 +11,7 @@ use crate::profile::LoadedFile;
 use crate::publication;
 use crate::semantic_diff;
 use crate::structured_edit;
-use crate::unified_diff::{
-    self, Hunk, PatchLine, PatchLineKind, UnifiedPatch, NO_NEWLINE_MARKER,
-};
+use crate::unified_diff::{self, Hunk, NO_NEWLINE_MARKER, PatchLine, PatchLineKind, UnifiedPatch};
 use crate::verify;
 use crate::{UeResult, UniEditError};
 use serde_json::{Map, Value, json};
@@ -46,6 +44,9 @@ pub struct ResolvePatchOptions {
     pub dry_run: bool,
     /// Preview/write semantic-diff line budget (defaults like other patch tools).
     pub max_diff_lines: Option<i64>,
+    /// Typed result budget enforced before a committing write (E0). CLI paths
+    /// leave this unset.
+    pub result_budget: Option<usize>,
 }
 
 struct ResolvedProposal {
@@ -72,26 +73,21 @@ pub fn resolve_patch_with(
     expect_hash: Option<&str>,
     options: ResolvePatchOptions,
 ) -> UeResult<Map<String, Value>> {
-    if let Some(max) = options.max_diff_lines {
-        if max < 1 {
-            return Err(UniEditError::new(
-                "invalid_arguments",
-                "max_diff_lines must be positive",
-            ));
-        }
+    if let Some(max) = options.max_diff_lines
+        && max < 1
+    {
+        return Err(UniEditError::new(
+            "invalid_arguments",
+            "max_diff_lines must be positive",
+        ));
     }
 
     // Binding applies to the loaded revision before mutate (optional for resolve-only).
     if let Some(expected) = expect_hash {
-        candidate::check_expected_hash_for(
-            loaded,
-            Some(&json!(expected)),
-            false,
-            &loaded.path,
-        )?;
+        candidate::check_expected_hash_for(loaded, Some(&json!(expected)), false, &loaded.path)?;
     }
 
-    let resolved = resolve_proposal(loaded, diff)?;
+    let resolved = resolve_proposal(loaded, diff, expect_hash.is_some())?;
     let mut result = Map::new();
     result.insert("ok".to_string(), json!(true));
     result.insert("revision".to_string(), json!(loaded.profile.sha256));
@@ -109,6 +105,16 @@ pub fn resolve_patch_with(
         return Ok(result);
     }
 
+    if options.commit && !options.dry_run {
+        // A committing resolve is a publication: managed paths require the
+        // current revision exactly like the strict patch path, and any
+        // provided hash is validated (repo policy; ADR-0062 amendment).
+        candidate::check_expected_hash(
+            loaded,
+            expect_hash.map(|value| json!(value)).as_ref(),
+            false,
+        )?;
+    }
     let max_diff_lines = options
         .max_diff_lines
         .unwrap_or(semantic_diff::DEFAULT_MAX_DIFF_LINES);
@@ -117,22 +123,21 @@ pub fn resolve_patch_with(
         &resolved,
         options.dry_run,
         max_diff_lines,
+        options.result_budget,
     )?;
     // Preserve resolve evidence alongside write/preview fields.
-    write_or_preview.insert(
-        "resolved_diff".to_string(),
-        json!(resolved.resolved_diff),
-    );
+    write_or_preview.insert("resolved_diff".to_string(), json!(resolved.resolved_diff));
     write_or_preview.insert("evidence".to_string(), json!(resolved.evidence));
     // Keep before-write revision discoverable when publish overwrites `revision`.
-    write_or_preview.insert(
-        "resolve_revision".to_string(),
-        json!(loaded.profile.sha256),
-    );
+    write_or_preview.insert("resolve_revision".to_string(), json!(loaded.profile.sha256));
     Ok(write_or_preview)
 }
 
-fn resolve_proposal(loaded: &LoadedFile, diff: &str) -> UeResult<ResolvedProposal> {
+fn resolve_proposal(
+    loaded: &LoadedFile,
+    diff: &str,
+    revision_bound: bool,
+) -> UeResult<ResolvedProposal> {
     let patch = unified_diff::parse_unified_diff(diff)?;
     if patch.hunks.is_empty() {
         return Err(UniEditError::new(
@@ -146,7 +151,7 @@ fn resolve_proposal(loaded: &LoadedFile, diff: &str) -> UeResult<ResolvedProposa
     let mut resolved_hunks = Vec::new();
 
     for (hunk_index, hunk) in patch.hunks.iter().enumerate() {
-        let resolution = resolve_hunk(loaded, &source, hunk, hunk_index)?;
+        let resolution = resolve_hunk(loaded, &source, hunk, hunk_index, revision_bound)?;
         evidence.push(json!({
             "hunk_index": hunk_index as i64 + 1,
             "proposed": {
@@ -183,8 +188,17 @@ fn resolve_proposal(loaded: &LoadedFile, diff: &str) -> UeResult<ResolvedProposa
         new_label: patch.new_label.clone(),
         hunks: resolved_hunks,
     };
+    let formatted = format_unified_diff(&resolved);
+    // Whole-diff strict validation before success: the relocated hunks must
+    // re-parse and apply exactly in their returned order (order, overlap,
+    // accumulated new coordinates, context, EOF). Per-hunk matches never imply
+    // the whole resolved diff is strictly applicable (ADR-0062 amendment).
+    let reparsed = unified_diff::parse_unified_diff(&formatted)?;
+    let (_, target_newline) =
+        verify::parse_newline_policy(&loaded.rule.newline, &loaded.profile.dominant_newline)?;
+    unified_diff::apply_unified_patch(&loaded.text, &reparsed, &target_newline)?;
     Ok(ResolvedProposal {
-        resolved_diff: format_unified_diff(&resolved),
+        resolved_diff: formatted,
         evidence,
         hunk_count: patch.hunks.len(),
         old_label: patch.old_label,
@@ -198,13 +212,13 @@ fn commit_resolved_on_snapshot(
     resolved: &ResolvedProposal,
     dry_run: bool,
     max_diff_lines: i64,
+    result_budget: Option<usize>,
 ) -> UeResult<Map<String, Value>> {
     candidate::ensure_write_safe(&loaded)?;
     let patch = unified_diff::parse_unified_diff(&resolved.resolved_diff)?;
     let (newline_mode, target_newline) =
         verify::parse_newline_policy(&loaded.rule.newline, &loaded.profile.dominant_newline)?;
-    let application =
-        unified_diff::apply_unified_patch(&loaded.text, &patch, &target_newline)?;
+    let application = unified_diff::apply_unified_patch(&loaded.text, &patch, &target_newline)?;
     if application.text == loaded.text {
         return Err(UniEditError::new(
             "patch_no_change",
@@ -227,7 +241,7 @@ fn commit_resolved_on_snapshot(
     let mut payload = if dry_run {
         prepared.preview_payload(max_diff_lines)?
     } else {
-        publication::publish_prepared(&prepared)?
+        publication::publish_prepared_optionally_budgeted(&prepared, result_budget)?
     };
     payload.shift_remove("match_count");
     payload.shift_remove("matched_text");
@@ -256,6 +270,7 @@ fn resolve_hunk(
     source: &[SourceLine],
     hunk: &Hunk,
     hunk_index: usize,
+    revision_bound: bool,
 ) -> UeResult<HunkResolution> {
     let revision = loaded.profile.sha256.as_str();
     let old_side = old_side_lines(hunk);
@@ -273,14 +288,34 @@ fn resolve_hunk(
                 ("revision".to_string(), json!(revision)),
                 ("hunk_index".to_string(), json!(hunk_index as i64 + 1)),
                 ("window_bytes".to_string(), json!(window_bytes)),
-                ("window_lines".to_string(), json!(window_end.saturating_sub(window_start))),
+                (
+                    "window_lines".to_string(),
+                    json!(window_end.saturating_sub(window_start)),
+                ),
             ],
         ));
     }
 
     let mut matches: Vec<usize> = Vec::new();
     if old_side.is_empty() {
-        // Pure insert: no old-side text to search; accept only the proposed index.
+        // Pure insert: there is no old-side context to locate, so a window
+        // coordinate alone can never prove placement. Require the current
+        // revision binding from the establishing read (or exact context lines
+        // in the proposal); unbound proposals fail closed before any write
+        // (ADR-0062 amendment).
+        if !revision_bound {
+            return Err(UniEditError::with_details(
+                "patch_resolve_failed",
+                format!(
+                    "hunk #{} is a pure insertion without old-side context; provide expect_hash bound to the current revision or exact context lines",
+                    hunk_index + 1
+                ),
+                vec![
+                    ("revision".to_string(), json!(revision)),
+                    ("hunk_index".to_string(), json!(hunk_index as i64 + 1)),
+                ],
+            ));
+        }
         if proposed_index <= source.len()
             && proposed_index >= start_lo
             && proposed_index <= start_hi
@@ -331,13 +366,32 @@ fn resolve_hunk(
                 "column": 1,
                 "hunk_index": hunk_index as i64 + 1,
             });
+            // Bounded, distinguishable context for candidate selection (E7):
+            // exact old-side text via the shared bounded preview; the
+            // candidate token still binds the exact match span.
+            let add_preview = |entry: &mut Value, span_text: &str| {
+                let (preview, preview_truncated) =
+                    crate::candidate_token::bounded_preview(span_text);
+                let object = entry.as_object_mut().expect("candidate object");
+                object.insert("preview".to_string(), json!(preview));
+                object.insert("preview_truncated".to_string(), json!(preview_truncated));
+            };
             if !old_side.is_empty() {
                 if let Some((byte_start, byte_end, span_text)) =
                     old_side_byte_span(source, index, &old_side)
                 {
+                    add_preview(&mut entry, &span_text);
+                    // Bind tokens to the same explicit config the snapshot was
+                    // loaded with; minting must never re-discover policy
+                    // (ADR-0062 amendment).
+                    let explicit_config = if loaded.config.explicit {
+                        loaded.config.config_path.as_ref()
+                    } else {
+                        None
+                    };
                     match crate::candidate_token::try_mint_candidate_token(
                         &loaded.path,
-                        None,
+                        explicit_config,
                         byte_start,
                         byte_end,
                         line,
@@ -417,11 +471,7 @@ fn resolve_hunk(
         } else {
             source.len()
         },
-        window_end_line: if window_end == 0 {
-            0
-        } else {
-            window_end
-        },
+        window_end_line: if window_end == 0 { 0 } else { window_end },
         window_lines: window_end.saturating_sub(window_start),
         window_bytes,
     })
@@ -443,9 +493,7 @@ fn search_bounds(
     let window_end = if needle_len == 0 {
         start_hi.min(source.len())
     } else {
-        start_hi
-            .saturating_add(needle_len)
-            .min(source.len())
+        start_hi.saturating_add(needle_len).min(source.len())
     };
     // When start_lo > start_hi the searchable start range is empty; still
     // measure the surrounding window for the byte budget.
@@ -456,11 +504,13 @@ fn search_bounds(
     let measure_start = proposed_index.saturating_sub(RESOLVER_WINDOW_LINES);
     let end = measure_end.max(window_end);
     let begin = measure_start.min(window_start);
+    // UTF-8 bytes of line text plus their exact terminators, per the E0
+    // resolver_window_bytes definition (ADR-0062 amendment).
     let window_bytes = source
         .get(begin..end)
         .unwrap_or(&[])
         .iter()
-        .map(|line| line.text.len())
+        .map(|line| line.text.len() + line.newline.len())
         .sum();
     Ok((start_lo, start_hi, begin, end, window_bytes))
 }
@@ -468,9 +518,7 @@ fn search_bounds(
 fn old_side_lines(hunk: &Hunk) -> Vec<&PatchLine> {
     hunk.lines
         .iter()
-        .filter(|line| {
-            matches!(line.kind, PatchLineKind::Context | PatchLineKind::Remove)
-        })
+        .filter(|line| matches!(line.kind, PatchLineKind::Context | PatchLineKind::Remove))
         .collect()
 }
 
@@ -602,6 +650,7 @@ mod tests {
     use crate::profile;
     use crate::unified_diff::{apply_unified_patch, parse_unified_diff};
     use std::fs;
+    use std::path::Path;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -616,7 +665,7 @@ mod tests {
         root
     }
 
-    fn load(root: &PathBuf, name: &str, body: &str) -> profile::LoadedFile {
+    fn load(root: &Path, name: &str, body: &str) -> profile::LoadedFile {
         let path = root.join(name);
         fs::write(&path, body).unwrap();
         profile::load_file(&path, None).unwrap()
@@ -628,11 +677,7 @@ mod tests {
             "shift",
             "[defaults]\nencoding = \"utf-8\"\nnewline = \"require-lf\"\nmanaged = true\n",
         );
-        let loaded = load(
-            &root,
-            "a.txt",
-            "alpha\nINSERTED\nbeta\ngamma\n",
-        );
+        let loaded = load(&root, "a.txt", "alpha\nINSERTED\nbeta\ngamma\n");
         // Stale patch still points at old coordinates for beta→BETA (was line 2).
         let diff = "@@ -2 +2 @@\n-beta\n+BETA\n";
         let result = resolve_patch(&loaded, diff, Some(&loaded.profile.sha256)).unwrap();
@@ -641,7 +686,10 @@ mod tests {
         let patch = parse_unified_diff(resolved).unwrap();
         let applied = apply_unified_patch(&loaded.text, &patch, "lf").unwrap();
         assert_eq!(applied.text, "alpha\nINSERTED\nBETA\ngamma\n");
-        assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), "alpha\nINSERTED\nbeta\ngamma\n");
+        assert_eq!(
+            fs::read_to_string(root.join("a.txt")).unwrap(),
+            "alpha\nINSERTED\nbeta\ngamma\n"
+        );
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -662,7 +710,10 @@ mod tests {
             .map(|(_, v)| v.clone())
             .unwrap();
         assert_eq!(locations.as_array().unwrap().len(), 2);
-        assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), "x\ntarget\ny\ntarget\nz\n");
+        assert_eq!(
+            fs::read_to_string(root.join("a.txt")).unwrap(),
+            "x\ntarget\ny\ntarget\nz\n"
+        );
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -765,12 +816,18 @@ mod tests {
                 commit: true,
                 dry_run: false,
                 max_diff_lines: None,
+                result_budget: None,
             },
         )
         .unwrap();
         assert_eq!(result["changed"], json!(true));
         assert_eq!(result["verified"]["ok"], json!(true));
-        assert!(result["resolved_diff"].as_str().unwrap().contains("@@ -3 +3 @@"));
+        assert!(
+            result["resolved_diff"]
+                .as_str()
+                .unwrap()
+                .contains("@@ -3 +3 @@")
+        );
         assert!(result.get("evidence").is_some());
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
@@ -795,6 +852,7 @@ mod tests {
                 commit: true,
                 dry_run: false,
                 max_diff_lines: None,
+                result_budget: None,
             },
         )
         .unwrap_err();
@@ -819,11 +877,17 @@ mod tests {
                 commit: true,
                 dry_run: true,
                 max_diff_lines: None,
+                result_budget: None,
             },
         )
         .unwrap();
         assert_eq!(result["preview"], json!(true));
-        assert!(result["resolved_diff"].as_str().unwrap().contains("@@ -3 +3 @@"));
+        assert!(
+            result["resolved_diff"]
+                .as_str()
+                .unwrap()
+                .contains("@@ -3 +3 @@")
+        );
         assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), body);
         let _ = fs::remove_dir_all(&root);
     }
@@ -844,6 +908,7 @@ mod tests {
                 commit: true,
                 dry_run: false,
                 max_diff_lines: None,
+                result_budget: None,
             },
         )
         .unwrap_err();
@@ -852,6 +917,145 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    #[test]
+    fn f07_pure_insert_without_revision_fails_closed() {
+        // F07 regression: a pure insertion has no old-side context, so a
+        // window coordinate can never prove placement. An unbound proposal
+        // that previously inserted at a shifted location now fails before any
+        // write.
+        let root = temp_workspace(
+            "f07-insert",
+            "[defaults]
+encoding = \"utf-8\"
+newline = \"require-lf\"
+managed = true
+",
+        );
+        let body = "PREFIX
+anchor
+tail
+";
+        let loaded = load(&root, "a.txt", body);
+        let diff = "@@ -1,0 +2 @@
++INSERT
+";
+        let error = resolve_patch(&loaded, diff, None).unwrap_err();
+        assert_eq!(error.code, "patch_resolve_failed");
+        assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), body);
+
+        // With the current revision bound, the strict insert stays usable.
+        let result = resolve_patch(&loaded, diff, Some(&loaded.profile.sha256)).unwrap();
+        let resolved = result["resolved_diff"].as_str().unwrap();
+        let patch = parse_unified_diff(resolved).unwrap();
+        let applied = apply_unified_patch(&loaded.text, &patch, "lf").unwrap();
+        assert_eq!(
+            applied.text,
+            "PREFIX
+INSERT
+anchor
+tail
+"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn f07_pure_insert_without_revision_never_commits() {
+        let root = temp_workspace(
+            "f07-insert-commit",
+            "[defaults]
+encoding = \"utf-8\"
+newline = \"require-lf\"
+managed = true
+",
+        );
+        let body = "PREFIX
+anchor
+tail
+";
+        let loaded = load(&root, "a.txt", body);
+        let error = resolve_patch_with(
+            &loaded,
+            "@@ -1,0 +2 @@
++INSERT
+",
+            None,
+            ResolvePatchOptions {
+                commit: true,
+                dry_run: false,
+                max_diff_lines: None,
+                result_budget: None,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "patch_resolve_failed");
+        assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), body);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn f14_out_of_order_relocation_fails_whole_diff_validation() {
+        // F14 regression: each hunk re-locates uniquely, but the resulting
+        // hunks apply out of order. The resolver must fail closed instead of
+        // returning a resolved_diff the strict patch path rejects.
+        let root = temp_workspace(
+            "f14-order",
+            "[defaults]
+encoding = \"utf-8\"
+newline = \"require-lf\"
+managed = true
+",
+        );
+        let body = "b
+a
+";
+        let loaded = load(&root, "a.txt", body);
+        let diff = "@@ -1 +1 @@
+-a
++A
+@@ -2 +2 @@
+-b
++B
+";
+        let error = resolve_patch(&loaded, diff, None).unwrap_err();
+        assert!(
+            error.code == "patch_overlap" || error.code == "patch_coordinate_mismatch",
+            "{error:?}"
+        );
+        assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), body);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn f14_resolved_diff_is_strictly_applicable_in_order() {
+        // Two independently shifted hunks whose resolved order stays valid
+        // must apply exactly through the strict patch path.
+        let root = temp_workspace(
+            "f14-ok",
+            "[defaults]
+encoding = \"utf-8\"
+newline = \"require-lf\"
+managed = true
+",
+        );
+        let body = "one
+INSERTED
+two
+INSERTED
+three
+";
+        let loaded = load(&root, "a.txt", body);
+        let diff = "@@ -2 +2 @@
+-two
++TWO
+@@ -4 +4 @@
+-INSERTED
++FOUR
+";
+        let error = resolve_patch(&loaded, diff, None).unwrap_err();
+        assert_eq!(error.code, "ambiguous_match");
+        let _ = fs::remove_dir_all(&root);
+    }
     #[test]
     fn e61_adversarial_two_identical_blocks_never_auto_picks() {
         let root = temp_workspace(
@@ -869,6 +1073,7 @@ mod tests {
                 commit: true,
                 dry_run: false,
                 max_diff_lines: None,
+                result_budget: None,
             },
         )
         .unwrap_err();

@@ -265,6 +265,28 @@ pub fn publish_prepared(candidate: &PreparedCandidate) -> UeResult<Map<String, V
     publish_prepared_with(candidate, &mut RealPublicationIo)
 }
 
+/// Publish with a pre-write typed response budget check. Typed write paths
+/// pass `TYPED_RESULT_BUDGET_BYTES`; CLI paths keep `publish_prepared`.
+pub fn publish_prepared_with_budget(
+    candidate: &PreparedCandidate,
+    budget: usize,
+) -> UeResult<Map<String, Value>> {
+    check_typed_result_budget(candidate, budget)?;
+    publish_prepared_with(candidate, &mut RealPublicationIo)
+}
+
+/// Publish through the budget check when the caller enforces the typed result
+/// budget, else through the plain publication path.
+pub fn publish_prepared_optionally_budgeted(
+    candidate: &PreparedCandidate,
+    budget: Option<usize>,
+) -> UeResult<Map<String, Value>> {
+    match budget {
+        Some(budget) => publish_prepared_with_budget(candidate, budget),
+        None => publish_prepared(candidate),
+    }
+}
+
 pub fn publish_prepared_with<I: PublicationIo>(
     candidate: &PreparedCandidate,
     io: &mut I,
@@ -395,19 +417,100 @@ fn write_payload(
             .unwrap_or_else(|| Value::Array(Vec::new())),
     );
     payload.insert("verified".to_string(), Value::Object(verified));
-    if verification
-        .get("ok")
-        .and_then(Value::as_bool)
-        == Some(true)
-    {
+    if verification.get("ok").and_then(Value::as_bool) == Some(true) {
+        // Re-derive the same explicit config binding the caller used so
+        // successor minting never re-discovers policy (ADR-0059/0060).
+        let explicit_config = if candidate.loaded.config.explicit {
+            candidate.loaded.config.config_path.as_ref()
+        } else {
+            None
+        };
         crate::successor_proof::attach_successor_fields(
             &mut payload,
             candidate,
             refreshed,
-            None,
+            explicit_config,
         )?;
     }
     Ok(payload)
+}
+
+/// Build the write payload publication would emit for this candidate without
+/// touching the filesystem. Used to enforce typed response budgets before any
+/// write; a real publication reproduces these fields when no race occurs.
+pub fn simulated_write_payload(candidate: &PreparedCandidate) -> UeResult<Map<String, Value>> {
+    let mut verification = Map::new();
+    verification.insert("ok".to_string(), json!(true));
+    verification.insert("issues".to_string(), Value::Array(Vec::new()));
+    write_payload(candidate, &candidate.candidate, verification)
+}
+
+/// Frozen typed result budget from the E0 contract (corpus/typed_contract.json).
+pub const TYPED_RESULT_BUDGET_BYTES: usize = 65_536;
+/// JSON-RPC wrapper, content/structuredContent duplication keys, isError, and
+/// id-length variance margin for envelope size estimation.
+const TYPED_ENVELOPE_OVERHEAD_BYTES: usize = 512;
+
+/// Refuse a write whose serialized typed response would exceed the frozen
+/// result budget, before any bytes change on disk. The estimate simulates the
+/// publication payload, projects the additive agent view (the shape typed
+/// results actually carry), and counts the payload twice for the MCP content /
+/// structuredContent duplication (E0; ADR-0056 envelope).
+pub fn check_typed_result_budget(candidate: &PreparedCandidate, budget: usize) -> UeResult<()> {
+    let payload = simulated_write_payload(candidate)?;
+    let projected = agent_write_view(&payload);
+    let (projected_bytes, _) = crate::jsonu::compact_json_line_metrics(&Value::Object(projected));
+    let estimated = projected_bytes
+        .saturating_mul(2)
+        .saturating_add(TYPED_ENVELOPE_OVERHEAD_BYTES);
+    if estimated > budget {
+        return Err(UniEditError::new(
+            "response_too_large",
+            format!(
+                "typed write result would serialize to about {estimated} bytes, exceeding the frozen {budget}-byte typed result budget; the file was not modified. Use a smaller replacement, the native CLI, or a bounded read to continue."
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Project a publication payload into the additive agent/typed write view:
+/// verified status plus the bounded successor fields, without the bulky
+/// profile or matched-text blocks.
+pub fn agent_write_view(payload: &Map<String, Value>) -> Map<String, Value> {
+    let verified = payload.get("verified").and_then(Value::as_object);
+    let ok = verified
+        .and_then(|value| value.get("ok"))
+        .and_then(Value::as_bool)
+        == Some(true);
+    let mut result = Map::new();
+    result.insert("ok".to_string(), json!(ok));
+    if let Some(changed) = payload.get("changed") {
+        result.insert("changed".to_string(), changed.clone());
+    }
+    if let Some(revision) = payload.get("after_sha256") {
+        result.insert("revision".to_string(), revision.clone());
+    }
+    if let Some(matches) = payload.get("match_count") {
+        result.insert("matches".to_string(), matches.clone());
+    }
+    if let Some(changed_range) = payload.get("changed_range") {
+        result.insert("changed_range".to_string(), changed_range.clone());
+    }
+    if let Some(successor_proof) = payload.get("successor_proof") {
+        result.insert("successor_proof".to_string(), successor_proof.clone());
+    }
+    if let Some(omitted) = payload.get("successor_proof_omitted") {
+        result.insert("successor_proof_omitted".to_string(), omitted.clone());
+    }
+    if let Some(issues) = verified
+        .and_then(|value| value.get("issues"))
+        .and_then(Value::as_array)
+        && !issues.is_empty()
+    {
+        result.insert("issues".to_string(), Value::Array(issues.clone()));
+    }
+    result
 }
 
 pub fn assert_configuration_unchanged(loaded: &LoadedFile) -> UeResult<()> {

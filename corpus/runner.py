@@ -453,6 +453,45 @@ def mask_workspace(text: str, workspace: Path) -> str:
     return text
 
 
+# Path-bound token envelopes (uest1/uect1/uesp1) hide the workspace path
+# inside their base64url payload, so plain text masking cannot reach them.
+# Comparison rewrites the workspace path inside the decoded payload and
+# re-encodes; the checksum is carried over unchanged because this is a
+# comparison normalization, not a validation.
+TOKEN_ENVELOPE_RE = re.compile(
+    r"(?<![A-Za-z0-9_-])(uest1|uect1|uesp1)\.([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)"
+)
+
+
+def mask_token_paths(text: str, workspace: Path) -> str:
+    def rewrite(match: re.Match[str]) -> str:
+        prefix, payload, checksum = match.groups()
+        try:
+            padded = payload + "=" * (-len(payload) % 4)
+            decoded = base64.urlsafe_b64decode(padded).decode("utf-8")
+        except (ValueError, UnicodeDecodeError):
+            return match.group(0)
+        masked = mask_workspace(decoded, workspace)
+        # The policy fingerprint hashes the absolute config path, so it is
+        # host-specific by construction; it is normalized on both sides and
+        # covered by dedicated core tests instead of the corpus.
+        masked = re.sub(
+            r'"policy":"[A-Za-z0-9_=-]+"', '"policy":"__POLICY__"', masked
+        )
+        if masked == decoded:
+            return match.group(0)
+        reencoded = (
+            base64.urlsafe_b64encode(masked.encode("utf-8"))
+            .decode("ascii")
+            .rstrip("=")
+        )
+        # The signature covers the original (unmasked) payload bytes and is
+        # therefore host-specific as well; it is normalized on both sides.
+        return f"{prefix}.{reencoded}.__SIG__"
+
+    return TOKEN_ENVELOPE_RE.sub(rewrite, text)
+
+
 def json_matches(expected: object, actual: object) -> bool:
     if expected == ANY_SENTINEL:
         return True
@@ -487,7 +526,7 @@ def compare_stream(
     workspace: Path,
     failures: list[str],
 ) -> None:
-    masked = mask_workspace(actual_text, workspace)
+    masked = mask_token_paths(mask_workspace(actual_text, workspace), workspace)
     if isinstance(expectation, dict) and "json" in expectation:
         try:
             actual_payload = json.loads(masked)

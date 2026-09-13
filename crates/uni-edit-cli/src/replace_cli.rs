@@ -70,7 +70,8 @@ pub fn replace_output(rest: &[String]) -> UeResult<CommandOutput> {
         CommandOutput::agent(Value::Object(agent_write_result(&payload)), exit)
     } else if args.json {
         CommandOutput::json(Value::Object(payload.clone()), exit)
-    } else {        CommandOutput::plain(render_write_result(&payload), exit)
+    } else {
+        CommandOutput::plain(render_write_result(&payload), exit)
     })
 }
 

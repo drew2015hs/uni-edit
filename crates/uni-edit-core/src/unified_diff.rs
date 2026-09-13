@@ -752,6 +752,11 @@ pub struct CompiledHunkSpan {
 /// Context lines are included in both `old_text` and `new_text` so materialize
 /// replaces the whole hunk window exactly. Pure inserts use a zero-width old
 /// span at the insertion caret.
+///
+/// This compiler carries the full `apply_unified_patch` strictness (ADR-0048):
+/// it simulates the accumulated output to prove new-side coordinates, hunk
+/// order, overlap, insertion, deletion, context, and no-newline-at-EOF rules,
+/// so a patch accepted here applies identically through the strict patch path.
 pub fn compile_hunk_spans(
     original_text: &str,
     patch: &UnifiedPatch,
@@ -771,11 +776,14 @@ pub fn compile_hunk_spans(
     let source = split_source_lines(original_text);
     let mut spans = Vec::with_capacity(patch.hunks.len());
     let mut previous_old_end = 0usize;
+    let mut output: Vec<SourceLine> = Vec::new();
+    let mut source_cursor = 0usize;
 
     for (position, hunk) in patch.hunks.iter().enumerate() {
         let hunk_number = position + 1;
         let old_index = range_index(hunk.old_start, hunk.old_count);
-        if old_index < previous_old_end {
+        let new_index = range_index(hunk.new_start, hunk.new_count);
+        if old_index < previous_old_end || old_index < source_cursor {
             return Err(patch_error(
                 "patch_overlap",
                 format!("hunk #{hunk_number} overlaps a previous hunk"),
@@ -788,6 +796,14 @@ pub fn compile_hunk_spans(
             ));
         }
 
+        output.extend(source[source_cursor..old_index].iter().cloned());
+        if new_index != output.len() {
+            return Err(patch_error(
+                "patch_coordinate_mismatch",
+                format!("hunk #{hunk_number} new coordinate does not match prior output"),
+            ));
+        }
+
         let byte_start = source_line_byte_offset(&source, old_index);
         let mut cursor = old_index;
         let mut old_text = String::new();
@@ -796,12 +812,12 @@ pub fn compile_hunk_spans(
         for patch_line in &hunk.lines {
             match patch_line.kind {
                 PatchLineKind::Context | PatchLineKind::Remove => {
-                    let source_line =
-                        match_source_line(&source, cursor, patch_line, hunk_number)?;
+                    let source_line = match_source_line(&source, cursor, patch_line, hunk_number)?;
                     let rendered = format!("{}{}", source_line.text, source_line.newline);
                     old_text.push_str(&rendered);
                     if patch_line.kind == PatchLineKind::Context {
                         new_text.push_str(&rendered);
+                        output.push(source_line);
                     }
                     cursor += 1;
                 }
@@ -813,6 +829,10 @@ pub fn compile_hunk_spans(
                     };
                     new_text.push_str(&patch_line.text);
                     new_text.push_str(newline);
+                    output.push(SourceLine {
+                        text: patch_line.text.clone(),
+                        newline: newline.to_string(),
+                    });
                 }
             }
         }
@@ -843,12 +863,32 @@ pub fn compile_hunk_spans(
         previous_old_end = old_index
             .checked_add(hunk.old_count)
             .ok_or_else(|| invalid_patch("old hunk range exceeds platform limits"))?;
+        source_cursor = previous_old_end;
         spans.push(CompiledHunkSpan {
             byte_start,
             byte_end,
             old_text,
             new_text,
         });
+    }
+
+    output.extend(source[source_cursor..].iter().cloned());
+    // No-newline markers are legal only at EOF: a non-final output line must
+    // carry a terminator, exactly like apply_unified_patch requires.
+    for (position, output_line) in output
+        .iter()
+        .take(output.len().saturating_sub(1))
+        .enumerate()
+    {
+        if output_line.newline.is_empty() {
+            return Err(patch_error(
+                "patch_eof_mismatch",
+                format!(
+                    "no-newline marker would create a non-final line at output line {}",
+                    position + 1
+                ),
+            ));
+        }
     }
 
     Ok(spans)
@@ -932,10 +972,8 @@ mod tests {
     fn compile_hunk_spans_maps_multi_hunk_and_pure_insert() {
         // Pure insert `@@ -2,0` uses range_index(start, 0) == start, i.e. a
         // zero-width caret before 0-based line index 2 (after "one\ntwo\n").
-        let patch = parse_unified_diff(
-            "@@ -1 +1 @@\n-one\n+ONE\n@@ -2,0 +3 @@\n+INSERTED\n",
-        )
-        .unwrap();
+        let patch =
+            parse_unified_diff("@@ -1 +1 @@\n-one\n+ONE\n@@ -2,0 +3 @@\n+INSERTED\n").unwrap();
         let spans = compile_hunk_spans("one\ntwo\nthree\n", &patch, "lf").unwrap();
         assert_eq!(spans.len(), 2);
         assert_eq!(spans[0].old_text, "one\n");

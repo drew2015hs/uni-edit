@@ -241,6 +241,7 @@ pub fn same_identity(left: &MetadataSnapshot, right: &MetadataSnapshot) -> bool 
     left.version.identity.is_some() && left.version.identity == right.version.identity
 }
 
+#[cfg(windows)]
 fn open_snapshot_error(path: &Path, error: std::io::Error, initial: bool) -> UniEditError {
     if matches!(fs::metadata(path), Ok(metadata) if !metadata.is_file()) {
         let code = if initial {

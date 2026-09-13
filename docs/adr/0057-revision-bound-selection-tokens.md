@@ -93,6 +93,12 @@ explicit observed zero-width caret token; partial-line selections still never
 receive tokens, and typed read never invents a caret from a truncated or
 empty-file observation.
 
+## Amendment (2026-09-13, ADR-0064)
+
+Token replacements splice the validated snapshot byte span directly instead of
+re-deriving an occurrence by full-text search, which cannot address selections
+that overlap their own earlier non-overlapping matches.
+
 ## Alternatives considered
 
 ### Bind raw byte offsets

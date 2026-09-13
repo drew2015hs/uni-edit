@@ -3,25 +3,82 @@
   "version": "e0c1",
   "authority": "ADR-0054",
   "operation_families": [
-    {"id": "policy_explain", "cli": "policy, explain, config check", "note": "diagnostics map one-to-one"},
-    {"id": "doctor", "cli": "doctor", "note": "environment and adapter health"},
-    {"id": "bounded_read", "cli": "read --lines / --find / --continue", "note": "focused and continuation reads"},
-    {"id": "create", "cli": "create --content-file -", "note": "exclusive verified creation"},
-    {"id": "replace", "cli": "replace --old --new --expect-hash", "note": "exact unique replacement"},
-    {"id": "strict_patch", "cli": "patch FILE - --expect-hash", "note": "zero-fuzz unified diff"},
-    {"id": "apply_preview", "cli": "apply / preview / apply --dry-run", "note": "structured and batch edits"},
-    {"id": "diff_verify", "cli": "diff, verify, verify --changed", "note": "semantic diff and verification"}
+    {
+      "id": "policy_explain",
+      "cli": "policy, explain, config check",
+      "note": "diagnostics map one-to-one"
+    },
+    {
+      "id": "doctor",
+      "cli": "doctor",
+      "note": "environment and adapter health"
+    },
+    {
+      "id": "bounded_read",
+      "cli": "read --lines / --find / --continue",
+      "note": "focused and continuation reads"
+    },
+    {
+      "id": "create",
+      "cli": "create --content-file -",
+      "note": "exclusive verified creation"
+    },
+    {
+      "id": "replace",
+      "cli": "replace --old --new --expect-hash",
+      "note": "exact unique replacement"
+    },
+    {
+      "id": "strict_patch",
+      "cli": "patch FILE - --expect-hash",
+      "note": "zero-fuzz unified diff"
+    },
+    {
+      "id": "apply_preview",
+      "cli": "apply / preview / apply --dry-run",
+      "note": "structured and batch edits"
+    },
+    {
+      "id": "diff_verify",
+      "cli": "diff, verify, verify --changed",
+      "note": "semantic diff and verification"
+    }
   ],
   "error_mapping": {
     "rule": "Typed results and errors must match the corresponding native CLI command semantics; agent presentations return structured results on stdout for success and structured {ok: false} error JSON on stderr for failure.",
     "compatibility": "Existing CLI JSON output stays backward compatible; new error codes and result fields are additive through explicitly versioned surfaces only."
   },
   "proof_taxonomy": [
-    {"evidence": "revision", "issued_by": "read/write result", "scope": "exact file bytes", "permits": "optimistic comparison with required read proof"},
-    {"evidence": "read_proof", "issued_by": "bounded/full read", "scope": "returned complete content", "permits": "edits derived from observed text"},
-    {"evidence": "selection_token", "issued_by": "focused read/find (E2)", "scope": "one exact byte selection", "permits": "replace that selection on the bound revision"},
-    {"evidence": "successor_proof", "issued_by": "verified write (E3)", "scope": "observed plus verified produced ranges", "permits": "continued edits inside bound scope without re-read"},
-    {"evidence": "candidate_token", "issued_by": "ambiguous find/resolver (E7/E6)", "scope": "one exact candidate", "permits": "explicit candidate selection, never automatic choice"}
+    {
+      "evidence": "revision",
+      "issued_by": "read/write result",
+      "scope": "exact file bytes",
+      "permits": "optimistic comparison with required read proof"
+    },
+    {
+      "evidence": "read_proof",
+      "issued_by": "bounded/full read",
+      "scope": "returned complete content",
+      "permits": "edits derived from observed text"
+    },
+    {
+      "evidence": "selection_token",
+      "issued_by": "focused read/find (E2)",
+      "scope": "one exact byte selection",
+      "permits": "replace that selection on the bound revision"
+    },
+    {
+      "evidence": "successor_proof",
+      "issued_by": "verified write (E3)",
+      "scope": "observed plus verified produced ranges",
+      "permits": "continued edits inside bound scope without re-read"
+    },
+    {
+      "evidence": "candidate_token",
+      "issued_by": "ambiguous find/resolver (E7/E6)",
+      "scope": "one exact candidate",
+      "permits": "explicit candidate selection, never automatic choice"
+    }
   ],
   "token_requirements": "Tokens are versioned self-contained integrity-bound envelopes with deterministic validation and strict maximum size, following the ADR-0030 continuation precedent; they are state carriers, never bearer authorization.",
   "limits": {
@@ -46,16 +103,72 @@
     "create-and-batch": 3
   },
   "baseline": {
-    "note": "Recorded by crates/uni-edit-cli/tests/ergonomics_baseline.rs in record mode; calls and output_bytes are host-independent, latency samples are from the recording host (Windows, debug build). The budgets object above is the frozen promotion target set used for stage audits (ADR-0054).",
+    "note": "Recorded by crates/uni-edit-cli/tests/ergonomics_baseline.rs in record mode; calls and output_bytes are host-independent, latency samples are host-specific (Windows, debug build) and the committed p50/p95 values are rounded budget placeholders checked only against the per-call ceiling. Baseline refreshed 2026-09-13 after the E3-E7 additive write fields (changed_range, successor_proof, successor_proof_omitted) landed; the separate assertions in ergonomics_baseline.rs cover the additive fields' bindings and frozen token budgets. The budgets object above is the frozen promotion target set used for stage audits (ADR-0054).",
     "workflows": [
-      {"id": "known-range-replace", "calls": 2, "output_bytes": 344, "error_bytes": 0, "p50_call_ms": 15, "p95_call_ms": 22},
-      {"id": "unknown-anchor-replace", "calls": 2, "output_bytes": 604, "error_bytes": 0, "p50_call_ms": 15, "p95_call_ms": 23},
-      {"id": "repeated-anchor-select", "calls": 3, "output_bytes": 487, "error_bytes": 396, "p50_call_ms": 17, "p95_call_ms": 34},
-      {"id": "stale-patch-recover", "calls": 3, "output_bytes": 786, "error_bytes": 210, "p50_call_ms": 13, "p95_call_ms": 22},
-      {"id": "three-edits-one-file", "calls": 4, "output_bytes": 1212, "error_bytes": 0, "p50_call_ms": 20, "p95_call_ms": 23},
-      {"id": "write-then-write", "calls": 3, "output_bytes": 715, "error_bytes": 0, "p50_call_ms": 20, "p95_call_ms": 24},
-      {"id": "version-bump", "calls": 2, "output_bytes": 461, "error_bytes": 0, "p50_call_ms": 18, "p95_call_ms": 22},
-      {"id": "create-and-batch", "calls": 3, "output_bytes": 383, "error_bytes": 0, "p50_call_ms": 18, "p95_call_ms": 27}
+      {
+        "id": "known-range-replace",
+        "calls": 2,
+        "output_bytes": 841,
+        "error_bytes": 0,
+        "p50_call_ms": 20,
+        "p95_call_ms": 30
+      },
+      {
+        "id": "unknown-anchor-replace",
+        "calls": 2,
+        "output_bytes": 706,
+        "error_bytes": 0,
+        "p50_call_ms": 20,
+        "p95_call_ms": 30
+      },
+      {
+        "id": "repeated-anchor-select",
+        "calls": 3,
+        "output_bytes": 976,
+        "error_bytes": 2677,
+        "p50_call_ms": 20,
+        "p95_call_ms": 30
+      },
+      {
+        "id": "stale-patch-recover",
+        "calls": 3,
+        "output_bytes": 786,
+        "error_bytes": 210,
+        "p50_call_ms": 20,
+        "p95_call_ms": 30
+      },
+      {
+        "id": "three-edits-one-file",
+        "calls": 4,
+        "output_bytes": 2703,
+        "error_bytes": 0,
+        "p50_call_ms": 20,
+        "p95_call_ms": 30
+      },
+      {
+        "id": "write-then-write",
+        "calls": 3,
+        "output_bytes": 1711,
+        "error_bytes": 0,
+        "p50_call_ms": 20,
+        "p95_call_ms": 30
+      },
+      {
+        "id": "version-bump",
+        "calls": 2,
+        "output_bytes": 956,
+        "error_bytes": 0,
+        "p50_call_ms": 20,
+        "p95_call_ms": 30
+      },
+      {
+        "id": "create-and-batch",
+        "calls": 3,
+        "output_bytes": 882,
+        "error_bytes": 0,
+        "p50_call_ms": 20,
+        "p95_call_ms": 30
+      }
     ]
   }
 }

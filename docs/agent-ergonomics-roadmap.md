@@ -722,7 +722,16 @@ requests can reuse formally scoped proof. E5 required stable transport and
 policy diagnostics and is now landed. E6.0–E6.1 landed under ADR-0062,
 completing destination E6. E7.0–E7.1 landed under ADR-0063 for mint/emit/
 replace-consume plus exact narrowing and `TxEdit::CandidateToken`, completing
-destination E7.
+destination E7. A repair and cross-platform acceptance round (2026-09-13,
+A79/ADR-0064) then hardened the whole surface: snapshot-span token/proof
+replacement, mapped successor scopes with explicit omission, revision-bound
+transactional old/new edits, full-strictness transactional patch compilation,
+char-boundary-safe E7 with byte-exact narrowing and full-span `within_lines`,
+revision-bound pure-insert resolve with whole-diff validation, pre-write typed
+result budget enforcement, exact-only quick replace, continuation-derived
+selection tokens, reference-path ownership checks, host-portable corpus token
+masking, refreshed E0 baseline plus typed-transport call-budget measurement,
+and four-target CI certification.
 
 Every stage requires:
 

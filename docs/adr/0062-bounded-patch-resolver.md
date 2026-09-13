@@ -83,6 +83,17 @@ window, and stale-hash cases still never write; adversarial multi-match tests
 cover identical blocks in-window. Destination E6.0–E6.1 is complete and A77 is
 done. Candidate tokens (`uect1`) remain E7.
 
+## Amendment (2026-09-13, ADR-0064)
+
+Pure-insertion hunks (no old-side context) require `expect_hash` bound to the
+current revision or exact context lines; unbound proposals fail closed with
+`patch_resolve_failed` in every mode. A committing resolve on a managed path
+requires the current revision like the strict patch path. Before success the
+whole re-located diff is re-parsed and strictly applied in its returned order
+(order, overlap, accumulated new coordinates, EOF). `resolver_window_bytes`
+measures UTF-8 line text plus terminators. Candidate entries carry bounded
+exact-text previews with explicit truncation flags.
+
 ## Alternatives considered
 
 ### Add fuzz offsets to `patch`

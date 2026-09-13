@@ -116,14 +116,12 @@ pub fn explain_file(
         loaded_profile = Some(loaded.profile);
     }
 
-    let availability =
-        quick_replace::availability_report(&rule, loaded_profile.as_ref());
+    let availability = quick_replace::availability_report(&rule, loaded_profile.as_ref());
     if availability.get("available").and_then(Value::as_bool) != Some(true)
         && rule.quick_replace
+        && let Some(action) = availability.get("reason").and_then(Value::as_str)
     {
-        if let Some(action) = availability.get("reason").and_then(Value::as_str) {
-            recommendations.push(recommendation("quick_replace_blocked", action));
-        }
+        recommendations.push(recommendation("quick_replace_blocked", action));
     }
     result.insert("quick_replace".to_string(), Value::Object(availability));
 

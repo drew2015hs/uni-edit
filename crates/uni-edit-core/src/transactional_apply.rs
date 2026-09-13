@@ -21,15 +21,26 @@ use std::path::PathBuf;
 /// One edit accepted by the E4.0–E7.1 snapshot compiler.
 #[derive(Clone, Debug)]
 pub enum TxEdit {
-    SelectionToken { token: String, text: String },
-    CandidateToken { token: String, text: String },
+    SelectionToken {
+        token: String,
+        text: String,
+    },
+    CandidateToken {
+        token: String,
+        text: String,
+    },
     UniqueReplace {
         old: String,
         new: String,
         occurrence: Option<i64>,
     },
-    SuccessorProof { proof: String, text: String },
-    Patch { patch: String },
+    SuccessorProof {
+        proof: String,
+        text: String,
+    },
+    Patch {
+        patch: String,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -41,6 +52,9 @@ struct CompiledSpan {
     #[allow(dead_code)]
     occurrence: usize,
     prior_scope: Option<LineRange>,
+    /// True when `prior_scope` is digest-verified observed content (tokens,
+    /// proofs, whole-line hunk context) rather than a containing-line bound.
+    scope_observed: bool,
     edit_index: usize,
 }
 
@@ -51,6 +65,7 @@ struct TransactionalPlan {
     match_count: usize,
     last_active_old: String,
     active_occurrence: usize,
+    edit_spans: Vec<crate::candidate::EditSpan>,
 }
 
 fn invalid_edit(message: impl Into<String>) -> UniEditError {
@@ -84,9 +99,9 @@ pub fn parse_tx_edits(edits: &[Value]) -> UeResult<Vec<TxEdit>> {
     let mut parsed = Vec::with_capacity(edits.len());
     for (offset, edit) in edits.iter().enumerate() {
         let index = offset + 1;
-        let object = edit.as_object().ok_or_else(|| {
-            invalid_edit(format!("edit #{index} must be a JSON object"))
-        })?;
+        let object = edit
+            .as_object()
+            .ok_or_else(|| invalid_edit(format!("edit #{index} must be a JSON object")))?;
         let has_token = object.contains_key("selection_token");
         let has_candidate = object.contains_key("candidate_token");
         let has_proof = object.contains_key("successor_proof");
@@ -162,7 +177,9 @@ pub fn parse_tx_edits(edits: &[Value]) -> UeResult<Vec<TxEdit>> {
 
 /// True when any edit is a patch fragment that needs top-level `expect_hash`.
 pub fn edits_require_expect_hash(edits: &[TxEdit]) -> bool {
-    edits.iter().any(|edit| matches!(edit, TxEdit::Patch { .. }))
+    edits
+        .iter()
+        .any(|edit| matches!(edit, TxEdit::Patch { .. }))
 }
 
 fn require_edit_string<'a>(
@@ -176,10 +193,7 @@ fn require_edit_string<'a>(
         .ok_or_else(|| invalid_edit(format!("edit #{index} requires string field '{key}'")))
 }
 
-fn optional_edit_occurrence(
-    object: &Map<String, Value>,
-    index: usize,
-) -> UeResult<Option<i64>> {
+fn optional_edit_occurrence(object: &Map<String, Value>, index: usize) -> UeResult<Option<i64>> {
     let Some(value) = object.get("occurrence") else {
         return Ok(None);
     };
@@ -256,8 +270,7 @@ fn compile_transactional_edits(
                         "edit #{index} selection token revision does not match the loaded snapshot"
                     )));
                 }
-                let normalized_new =
-                    structured_edit::normalize_newlines(text, &target_newline)?;
+                let normalized_new = structured_edit::normalize_newlines(text, &target_newline)?;
                 match_count += 1;
                 spans.push(CompiledSpan {
                     byte_start: validated.byte_start,
@@ -266,6 +279,7 @@ fn compile_transactional_edits(
                     new_text: normalized_new,
                     occurrence: validated.occurrence as usize,
                     prior_scope: Some(validated.prior_scope),
+                    scope_observed: true,
                     edit_index: index,
                 });
             }
@@ -289,8 +303,7 @@ fn compile_transactional_edits(
                         "edit #{index} candidate token revision does not match the loaded snapshot"
                     )));
                 }
-                let normalized_new =
-                    structured_edit::normalize_newlines(text, &target_newline)?;
+                let normalized_new = structured_edit::normalize_newlines(text, &target_newline)?;
                 match_count += 1;
                 spans.push(CompiledSpan {
                     byte_start: validated.byte_start,
@@ -299,6 +312,8 @@ fn compile_transactional_edits(
                     new_text: normalized_new,
                     occurrence: validated.occurrence as usize,
                     prior_scope: Some(validated.prior_scope),
+                    // The candidate digest binds only the exact match span.
+                    scope_observed: false,
                     edit_index: index,
                 });
             }
@@ -312,14 +327,10 @@ fn compile_transactional_edits(
                 let selected = resolve_unique_occurrence(matches.len(), *occurrence, index)?;
                 let byte_start = matches[selected];
                 let byte_end = byte_start + active_old.len();
-                let normalized_new =
-                    structured_edit::normalize_newlines(new, &target_newline)?;
-                let prior_scope = successor_proof::line_range_for_byte_span(
-                    &loaded.text,
-                    byte_start,
-                    byte_end,
-                )
-                .ok();
+                let normalized_new = structured_edit::normalize_newlines(new, &target_newline)?;
+                let prior_scope =
+                    successor_proof::line_range_for_byte_span(&loaded.text, byte_start, byte_end)
+                        .ok();
                 match_count += matches.len();
                 spans.push(CompiledSpan {
                     byte_start,
@@ -328,6 +339,9 @@ fn compile_transactional_edits(
                     new_text: normalized_new,
                     occurrence: selected + 1,
                     prior_scope,
+                    // A unique old/new match proves only the matched bytes; the
+                    // containing lines are not observed content.
+                    scope_observed: false,
                     edit_index: index,
                 });
             }
@@ -347,8 +361,7 @@ fn compile_transactional_edits(
                         )));
                     }
                 }
-                let normalized_new =
-                    structured_edit::normalize_newlines(text, &target_newline)?;
+                let normalized_new = structured_edit::normalize_newlines(text, &target_newline)?;
                 match_count += 1;
                 spans.push(CompiledSpan {
                     byte_start: validated.byte_start,
@@ -357,6 +370,7 @@ fn compile_transactional_edits(
                     new_text: normalized_new,
                     occurrence: validated.occurrence as usize,
                     prior_scope: Some(validated.prior_scope),
+                    scope_observed: true,
                     edit_index: index,
                 });
             }
@@ -397,6 +411,8 @@ fn compile_transactional_edits(
                         new_text: hunk_span.new_text,
                         occurrence: 1,
                         prior_scope,
+                        // Hunk spans are whole lines matched exactly.
+                        scope_observed: true,
                         edit_index: index,
                     });
                 }
@@ -404,20 +420,38 @@ fn compile_transactional_edits(
         }
     }
 
-    if saw_patch {
+    // Revision binding: patch and old/new edits carry no embedded evidence, so
+    // they require the top-level expect_hash from the establishing read. Any
+    // explicitly provided hash is validated even for token/proof-only edits;
+    // agreement with bound token/proof revisions is enforced below by the
+    // mixed_revision and snapshot-match checks (ADR-0060 amendment).
+    let saw_unique_replace = edits
+        .iter()
+        .any(|edit| matches!(edit, TxEdit::UniqueReplace { .. }));
+    if saw_patch || saw_unique_replace {
         candidate::check_expected_hash(
             loaded,
-            expect_hash.map(|value| Value::String(value.to_string())).as_ref(),
+            expect_hash
+                .map(|value| Value::String(value.to_string()))
+                .as_ref(),
             true,
+        )?;
+    } else if expect_hash.is_some() {
+        candidate::check_expected_hash(
+            loaded,
+            expect_hash
+                .map(|value| Value::String(value.to_string()))
+                .as_ref(),
+            false,
         )?;
     }
 
-    if let Some(revision) = expected_revision.as_ref() {
-        if revision != &loaded.profile.sha256 {
-            return Err(mixed_revision(
-                "bound edit revision does not match the loaded snapshot",
-            ));
-        }
+    if let Some(revision) = expected_revision.as_ref()
+        && revision != &loaded.profile.sha256
+    {
+        return Err(mixed_revision(
+            "bound edit revision does not match the loaded snapshot",
+        ));
     }
 
     spans.sort_by(|left, right| {
@@ -458,12 +492,23 @@ fn compile_transactional_edits(
     let envelope_old = loaded.text[envelope_start..envelope_end].to_string();
     let envelope_occurrence = occurrence_of(&loaded.text, &envelope_old, envelope_start);
 
+    let edit_spans = spans
+        .iter()
+        .map(|span| crate::candidate::EditSpan {
+            old_start: span.byte_start,
+            old_end: span.byte_end,
+            new_len: span.new_text.len(),
+            prior_scope: span.prior_scope,
+            scope_observed: span.scope_observed,
+        })
+        .collect();
     Ok(TransactionalPlan {
         spans,
         prior_scope_union,
         match_count,
         last_active_old: envelope_old,
         active_occurrence: envelope_occurrence,
+        edit_spans,
     })
 }
 
@@ -490,7 +535,10 @@ fn resolve_unique_matches(
     target_newline: &str,
 ) -> UeResult<(Vec<usize>, String)> {
     if old_text.is_empty() {
-        return Err(UniEditError::new("invalid_edit", "old text must not be empty"));
+        return Err(UniEditError::new(
+            "invalid_edit",
+            "old text must not be empty",
+        ));
     }
     let exact: Vec<usize> = haystack.match_indices(old_text).map(|(i, _)| i).collect();
     if !exact.is_empty() {
@@ -502,7 +550,10 @@ fn resolve_unique_matches(
         .map(|(i, _)| i)
         .collect();
     if matches.is_empty() {
-        return Err(UniEditError::new("target_not_found", "target text not found"));
+        return Err(UniEditError::new(
+            "target_not_found",
+            "target text not found",
+        ));
     }
     Ok((matches, normalized))
 }
@@ -516,9 +567,7 @@ fn resolve_unique_occurrence(
         None if match_count == 1 => Ok(0),
         None => Err(UniEditError::new(
             "ambiguous_match",
-            format!(
-                "edit #{index} target text matched {match_count} times; specify occurrence"
-            ),
+            format!("edit #{index} target text matched {match_count} times; specify occurrence"),
         )),
         Some(value) if value >= 1 && (value as usize) <= match_count => Ok((value as usize) - 1),
         Some(value) => Err(UniEditError::new(
@@ -533,7 +582,15 @@ fn resolve_unique_occurrence(
 fn materialize_updated_text(snapshot_text: &str, plan: &TransactionalPlan) -> UeResult<String> {
     let mut text = snapshot_text.to_string();
     let mut ordered = plan.spans.clone();
-    ordered.sort_by(|left, right| right.byte_start.cmp(&left.byte_start));
+    // Right-to-left materialization; at an identical start the wider span is
+    // applied first so a zero-width caret before that start composes after
+    // the replacement deterministically (snapshot-faithful ordering).
+    ordered.sort_by(|left, right| {
+        right
+            .byte_start
+            .cmp(&left.byte_start)
+            .then(right.byte_end.cmp(&left.byte_end))
+    });
     for span in ordered {
         if span.byte_end > text.len() || span.byte_start > span.byte_end {
             return Err(UniEditError::new(
@@ -579,6 +636,7 @@ pub fn prepare_transactional_candidate(
     )?;
     prepared.active_occurrence = plan.active_occurrence;
     prepared.prior_scope = plan.prior_scope_union;
+    prepared.edit_spans = plan.edit_spans;
     Ok(prepared)
 }
 
@@ -600,9 +658,10 @@ pub fn publish_transactional(
     config_path: Option<&PathBuf>,
     edits: &[TxEdit],
     expect_hash: Option<&str>,
+    result_budget: Option<usize>,
 ) -> UeResult<Map<String, Value>> {
     let prepared = prepare_transactional_candidate(loaded, config_path, edits, expect_hash)?;
-    crate::publication::publish_prepared(&prepared)
+    crate::publication::publish_prepared_optionally_budgeted(&prepared, result_budget)
 }
 
 #[cfg(test)]
@@ -928,11 +987,11 @@ mod tests {
                 text: "A\nB\n".into(),
             },
         ];
-        let error =
-            match prepare_transactional_candidate(loaded, None, &edits, Some(&expect_hash)) {
-                Ok(_) => panic!("expected overlapping_edit"),
-                Err(error) => error,
-            };
+        let error = match prepare_transactional_candidate(loaded, None, &edits, Some(&expect_hash))
+        {
+            Ok(_) => panic!("expected overlapping_edit"),
+            Err(error) => error,
+        };
         assert_eq!(error.code, "overlapping_edit");
         assert_eq!(fs::read_to_string(&file).unwrap(), "one\ntwo\nthree\n");
     }
@@ -957,15 +1016,9 @@ mod tests {
         let file = root.join("a.txt");
         fs::write(&file, "one\ntwo\nthree\n").unwrap();
         let loaded = crate::profile::load_file(&file, None).unwrap();
-        let caret = selection_token::mint_selection_token(
-            &loaded.path,
-            None,
-            2,
-            2,
-            "",
-            &loaded.profile,
-        )
-        .unwrap();
+        let caret =
+            selection_token::mint_selection_token(&loaded.path, None, 2, 2, "", &loaded.profile)
+                .unwrap();
         let delete_token = selection_token::mint_selection_token(
             &loaded.path,
             None,
@@ -1017,15 +1070,9 @@ mod tests {
         };
         assert_eq!(error.code, "invalid_edit");
 
-        let mint_err = selection_token::mint_selection_token(
-            &loaded.path,
-            None,
-            1,
-            2,
-            "",
-            &loaded.profile,
-        )
-        .unwrap_err();
+        let mint_err =
+            selection_token::mint_selection_token(&loaded.path, None, 1, 2, "", &loaded.profile)
+                .unwrap_err();
         assert_eq!(mint_err.code, "selection_token_stale");
         assert_eq!(fs::read_to_string(&file).unwrap(), "one\ntwo\n");
         let _ = fs::remove_dir_all(&root);
@@ -1088,7 +1135,10 @@ mod tests {
             Err(error) => error,
         };
         assert_eq!(error.code, "candidate_token_stale");
-        assert_eq!(fs::read_to_string(&file).unwrap(), "alpha changed\nbeta target\n");
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            "alpha changed\nbeta target\n"
+        );
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -1131,6 +1181,185 @@ mod tests {
             "{}",
             error.code
         );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn f02_unique_replace_requires_and_validates_expect_hash() {
+        let root = temp_dir("f02-hash");
+        let file = root.join("a.txt");
+        fs::write(&file, "old\n").unwrap();
+        let edits = vec![TxEdit::UniqueReplace {
+            old: "old".into(),
+            new: "new".into(),
+            occurrence: None,
+        }];
+
+        // Missing hash: rejected before any write.
+        let loaded = crate::profile::load_file(&file, None).unwrap();
+        let error = match prepare_transactional_candidate(loaded, None, &edits, None) {
+            Ok(_) => panic!("expected hash_required"),
+            Err(error) => error,
+        };
+        assert_eq!(error.code, "hash_required");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "old\n");
+
+        // Wrong (all-zero) hash: rejected before any write.
+        let loaded = crate::profile::load_file(&file, None).unwrap();
+        let zero = "0".repeat(64);
+        let error = match prepare_transactional_candidate(loaded, None, &edits, Some(&zero)) {
+            Ok(_) => panic!("expected hash_mismatch"),
+            Err(error) => error,
+        };
+        assert_eq!(error.code, "hash_mismatch");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "old\n");
+
+        // Stale hash after an external modification: rejected.
+        let loaded = crate::profile::load_file(&file, None).unwrap();
+        let stale = loaded.profile.sha256.clone();
+        fs::write(&file, "old\nplus\n").unwrap();
+        let loaded = crate::profile::load_file(&file, None).unwrap();
+        let error = match prepare_transactional_candidate(loaded, None, &edits, Some(&stale)) {
+            Ok(_) => panic!("expected hash_mismatch for stale revision"),
+            Err(error) => error,
+        };
+        assert_eq!(error.code, "hash_mismatch");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "old\nplus\n");
+
+        // Valid hash from the establishing read: succeeds.
+        let loaded = crate::profile::load_file(&file, None).unwrap();
+        let fresh = loaded.profile.sha256.clone();
+        let prepared = prepare_transactional_candidate(loaded, None, &edits, Some(&fresh)).unwrap();
+        assert_eq!(prepared.updated_text, "new\nplus\n");
+
+        // Explicitly provided hashes are never silently ignored for
+        // token-only edits either.
+        fs::write(&file, "one\n").unwrap();
+        let loaded = crate::profile::load_file(&file, None).unwrap();
+        let token = selection_token::mint_selection_token(
+            &loaded.path,
+            None,
+            1,
+            1,
+            "one\n",
+            &loaded.profile,
+        )
+        .unwrap();
+        let token_edits = vec![TxEdit::SelectionToken {
+            token,
+            text: "ONE\n".into(),
+        }];
+        let error = match prepare_transactional_candidate(
+            loaded,
+            None,
+            &token_edits,
+            Some(&"f".repeat(64)),
+        ) {
+            Ok(_) => panic!("expected hash_mismatch for explicit wrong hash"),
+            Err(error) => error,
+        };
+        assert_eq!(error.code, "hash_mismatch");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn f02_mixed_token_and_unique_replace_edits_commit() {
+        let root = temp_dir("f02-mixed");
+        let file = root.join("a.txt");
+        fs::write(&file, "one\ntwo\nthree\n").unwrap();
+        let loaded = crate::profile::load_file(&file, None).unwrap();
+        let revision = loaded.profile.sha256.clone();
+        let token = selection_token::mint_selection_token(
+            &loaded.path,
+            None,
+            3,
+            3,
+            "three\n",
+            &loaded.profile,
+        )
+        .unwrap();
+        let edits = vec![
+            TxEdit::UniqueReplace {
+                old: "one".into(),
+                new: "ONE".into(),
+                occurrence: None,
+            },
+            TxEdit::SelectionToken {
+                token,
+                text: "THREE\n".into(),
+            },
+        ];
+        let prepared =
+            prepare_transactional_candidate(loaded, None, &edits, Some(&revision)).unwrap();
+        assert_eq!(prepared.updated_text, "ONE\ntwo\nTHREE\n");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn f05_transactional_patch_rejects_bad_new_coordinates_like_strict_patch() {
+        let root = temp_dir("f05-coords");
+        let file = root.join("a.txt");
+        fs::write(&file, "a\nb\n").unwrap();
+        let loaded = crate::profile::load_file(&file, None).unwrap();
+        let revision = loaded.profile.sha256.clone();
+        let edits = vec![TxEdit::Patch {
+            patch: "@@ -1 +9 @@\n-a\n+X\n".into(),
+        }];
+        let error = match prepare_transactional_candidate(loaded, None, &edits, Some(&revision)) {
+            Ok(_) => panic!("expected patch_coordinate_mismatch"),
+            Err(error) => error,
+        };
+        assert_eq!(error.code, "patch_coordinate_mismatch");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "a\nb\n");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn f05_transactional_patch_rejects_eof_no_newline_misuse_like_strict_patch() {
+        let root = temp_dir("f05-eof");
+        let file = root.join("a.txt");
+        fs::write(&file, "a\nb\n").unwrap();
+        let loaded = crate::profile::load_file(&file, None).unwrap();
+        let revision = loaded.profile.sha256.clone();
+        let edits = vec![TxEdit::Patch {
+            patch: "@@ -1 +1 @@\n-a\n+X\n\\ No newline at end of file\n".into(),
+        }];
+        let error = match prepare_transactional_candidate(loaded, None, &edits, Some(&revision)) {
+            Ok(_) => panic!("expected patch_eof_mismatch"),
+            Err(error) => error,
+        };
+        assert_eq!(error.code, "patch_eof_mismatch");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "a\nb\n");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn e43_caret_and_selection_at_same_start_materialize_deterministically() {
+        // A zero-width caret before line 1 composes before the replacement of
+        // line 1: snapshot-faithful ordering yields X\nZ\nB\n, never a drift
+        // error or an ordering-dependent result.
+        let root = temp_dir("e43-caret-same-start");
+        let file = root.join("a.txt");
+        fs::write(&file, "A\nB\n").unwrap();
+        let loaded = crate::profile::load_file(&file, None).unwrap();
+        let caret =
+            selection_token::mint_selection_token(&loaded.path, None, 1, 1, "", &loaded.profile)
+                .unwrap();
+        let selection =
+            selection_token::mint_selection_token(&loaded.path, None, 1, 1, "A\n", &loaded.profile)
+                .unwrap();
+        let edits = vec![
+            TxEdit::SelectionToken {
+                token: caret,
+                text: "X\n".into(),
+            },
+            TxEdit::SelectionToken {
+                token: selection,
+                text: "Z\n".into(),
+            },
+        ];
+        let prepared = prepare_transactional_candidate(loaded, None, &edits, None).unwrap();
+        assert_eq!(prepared.updated_text, "X\nZ\nB\n");
         let _ = fs::remove_dir_all(&root);
     }
 

@@ -19,7 +19,8 @@
      "defaults": {
       "encoding": "utf-8",
       "newline": "preserve",
-      "managed": true
+      "managed": true,
+      "quick_replace": false
      },
      "rule_count": 1,
      "rules": [
@@ -28,7 +29,8 @@
        "glob": "*.cpp",
        "encoding": "gbk",
        "newline": "preserve",
-       "managed": true
+       "managed": true,
+       "quick_replace": false
       }
      ],
      "issues": []

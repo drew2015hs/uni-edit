@@ -23,7 +23,7 @@ pub const SELECTION_TOKEN_VERSION: i64 = 1;
 pub const MAX_SELECTION_TOKEN_BYTES: usize = 4096;
 const MAX_SELECTION_PAYLOAD_BYTES: usize = 3072;
 
-//// A decoded selection token in canonical form.
+/// A decoded selection token in canonical form.
 #[derive(Debug)]
 pub struct SelectionToken {
     pub path: String,
@@ -308,44 +308,54 @@ pub fn validate_selection_token_against_loaded(
 
 /// Validate a decoded token against the freshly loaded file and publish a
 /// strict replacement of the bound selection with `new_text`.
+///
+/// The replacement is spliced at the exact validated snapshot byte span; the
+/// match occurrence is never re-derived by a full-text search, which cannot
+/// represent overlapping repeated selections (ADR-0057 amendment).
 pub fn replace_with_selection_token(
     loaded: LoadedFile,
     config_path: Option<&PathBuf>,
     token_text: &str,
     new_text: &str,
+    result_budget: Option<usize>,
 ) -> UeResult<Value> {
     let validated = validate_selection_token_against_loaded(&loaded, config_path, token_text)?;
-    let (_, target_newline) =
-        crate::verify::parse_newline_policy(&loaded.rule.newline, &loaded.profile.dominant_newline)?;
+    let (_, target_newline) = crate::verify::parse_newline_policy(
+        &loaded.rule.newline,
+        &loaded.profile.dominant_newline,
+    )?;
     let normalized_new = crate::structured_edit::normalize_newlines(new_text, &target_newline)?;
-    let (updated, match_count, last_active_old) = if validated.selection_text.is_empty() {
-        // E4.3 caret insert: zero-width span; structured replace rejects empty old.
-        let mut updated = String::with_capacity(loaded.text.len() + normalized_new.len());
-        updated.push_str(&loaded.text[..validated.byte_start]);
-        updated.push_str(&normalized_new);
-        updated.push_str(&loaded.text[validated.byte_end..]);
-        (updated, 1usize, String::new())
-    } else {
-        let mut edit = serde_json::Map::new();
-        edit.insert("type".to_string(), json!("replace"));
-        edit.insert("old".to_string(), json!(validated.selection_text));
-        edit.insert("new".to_string(), json!(new_text));
-        edit.insert("occurrence".to_string(), json!(validated.occurrence));
-        let transformed = crate::structured_edit::prepare_structured_apply_text(&loaded, &[edit])?;
-        (
-            transformed.text,
-            transformed.match_count,
-            transformed.last_active_old,
-        )
-    };
-    let updated = crate::structured_edit::apply_newline_write_policy(&loaded.rule.newline, &updated)?;
-    let mut prepared =
-        crate::candidate::prepare_text_candidate(loaded, updated, 1, match_count, last_active_old)?;
+    let mut updated = String::with_capacity(
+        loaded.text.len() - validated.selection_text.len() + normalized_new.len(),
+    );
+    updated.push_str(&loaded.text[..validated.byte_start]);
+    updated.push_str(&normalized_new);
+    updated.push_str(&loaded.text[validated.byte_end..]);
+    let updated =
+        crate::structured_edit::apply_newline_write_policy(&loaded.rule.newline, &updated)?;
+    // Caret inserts report an empty active old, so they mint no successor
+    // fields; whole-line replacements report the exact replaced selection.
+    let match_count = usize::from(!validated.selection_text.is_empty()).max(1);
+    let mut prepared = crate::candidate::prepare_text_candidate(
+        loaded,
+        updated,
+        1,
+        match_count,
+        validated.selection_text.clone(),
+    )?;
     prepared.active_occurrence = validated.occurrence as usize;
     prepared.prior_scope = Some(validated.prior_scope);
-    Ok(Value::Object(crate::publication::publish_prepared(
-        &prepared,
-    )?))
+    prepared.edit_spans = vec![crate::candidate::EditSpan {
+        old_start: validated.byte_start,
+        old_end: validated.byte_end,
+        new_len: normalized_new.len(),
+        prior_scope: Some(validated.prior_scope),
+        // Selection tokens digest-bind the exact replaced whole lines.
+        scope_observed: true,
+    }];
+    Ok(Value::Object(
+        crate::publication::publish_prepared_optionally_budgeted(&prepared, result_budget)?,
+    ))
 }
 
 #[cfg(test)]
@@ -376,15 +386,7 @@ mod tests {
         fs::write(&path, "keep\nselect me\ntail\n").unwrap();
         let loaded = profile::load_file(&path, None).unwrap();
         let selection = "select me\n";
-        let token = mint_selection_token(
-            &path,
-            None,
-            2,
-            2,
-            selection,
-            &loaded.profile,
-        )
-        .unwrap();
+        let token = mint_selection_token(&path, None, 2, 2, selection, &loaded.profile).unwrap();
         let decoded = decode_selection_token(&token).unwrap();
         assert_eq!(decoded.line_start, 2);
         assert_eq!(decoded.line_end, 2);
@@ -425,8 +427,7 @@ mod tests {
         assert!(validated.selection_text.is_empty());
         assert_eq!(validated.token.digest, profile::sha256_hex(b""));
 
-        let at_eof =
-            mint_selection_token(&loaded.path, None, 3, 3, "", &loaded.profile).unwrap();
+        let at_eof = mint_selection_token(&loaded.path, None, 3, 3, "", &loaded.profile).unwrap();
         let validated = validate_selection_token_against_loaded(&loaded, None, &at_eof).unwrap();
         assert_eq!(validated.byte_start, loaded.text.len());
         assert_eq!(validated.byte_end, loaded.text.len());
@@ -437,10 +438,28 @@ mod tests {
             validate_selection_token_against_loaded(&loaded, None, &out_of_range).unwrap_err();
         assert_eq!(error.code, "selection_token_stale");
 
-        let published = replace_with_selection_token(loaded, None, &before_two, "IN\n").unwrap();
+        let published =
+            replace_with_selection_token(loaded, None, &before_two, "IN\n", None).unwrap();
         assert_eq!(published["changed"], json!(true));
         assert_eq!(published["verified"]["ok"], json!(true));
         assert_eq!(fs::read_to_string(&path).unwrap(), "one\nIN\ntwo\n");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn overlapping_repeated_selection_replaces_exact_lines() {
+        // F03 regression: the selected fragment `A\nA\n` occurs non-overlapping
+        // at lines 1 and 3, so occurrence-based re-location cannot address the
+        // selected lines 2-3 at all. The token's exact snapshot span must win.
+        let root = temp_dir("f03-overlap");
+        let path = root.join("a.txt");
+        fs::write(&path, "A\nA\nA\nA\nA\n").unwrap();
+        let loaded = profile::load_file(&path, None).unwrap();
+        let token =
+            mint_selection_token(&loaded.path, None, 2, 3, "A\nA\n", &loaded.profile).unwrap();
+        let payload = replace_with_selection_token(loaded, None, &token, "X\n", None).unwrap();
+        assert_eq!(payload["changed"], json!(true));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "A\nX\nA\nA\n");
         let _ = fs::remove_dir_all(&root);
     }
 

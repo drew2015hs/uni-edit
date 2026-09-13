@@ -293,7 +293,10 @@ fn load_config(config_path: &Path, explicit: bool) -> UeResult<Config> {
         None => &empty,
     };
     for key in defaults.keys() {
-        if !matches!(key.as_str(), "encoding" | "newline" | "managed" | "quick_replace") {
+        if !matches!(
+            key.as_str(),
+            "encoding" | "newline" | "managed" | "quick_replace"
+        ) {
             return Err(config_error(format!(
                 "unknown key(s) in [defaults]: '{key}'"
             )));

@@ -19,7 +19,7 @@
     "json": {
      "ok": false,
      "error": "ambiguous_match",
-     "message": "literal matched 2 times; specify --occurrence",
+     "message": "literal matched 2 times; specify --occurrence or a candidate_token",
      "next_action": "Refine read --find or select a reported --occurrence N, then retry.",
      "revision": "73b33ebba1bc3b18bc3be48da56ecf2e34c9a17b7c85267c2cad9519bdee8498",
      "matches": 2,
@@ -27,12 +27,30 @@
       {
        "occurrence": 1,
        "line": 2,
-       "column": 1
+       "column": 1,
+       "preview": "int value = 1;",
+       "preview_truncated": false
       },
       {
        "occurrence": 2,
        "line": 3,
-       "column": 1
+       "column": 1,
+       "preview": "int other = 2;",
+       "preview_truncated": false
+      }
+     ],
+     "candidates": [
+      {
+       "occurrence": 1,
+       "line": 2,
+       "column": 1,
+       "candidate_token": "uect1.eyJib20iOiJub25lIiwiYnl0ZV9lbmQiOjIxLCJieXRlX3N0YXJ0IjoxNywiY29sdW1uIjoxLCJkaWdlc3QiOiJlYmIzOGM5ZDhjZDRmNDQxYzUwZTA4OTRhNGQ5M2JlOWYyOGExMjE1NmIzYjRhMWI2OTU2NzQyZmE2OTQ1MDhkIiwiZW5jb2RpbmciOiJnYmsiLCJsaW5lIjoyLCJuZXdsaW5lIjoiY3JsZiIsInBhdGgiOiJfX1dTX18vYS5jcHAiLCJwb2xpY3kiOiJfX1BPTElDWV9fIiwicmV2aXNpb24iOiI3M2IzM2ViYmExYmMzYjE4YmMzYmU0OGRhNTZlY2YyZTM0YzlhMTdiN2M4NTI2N2MyY2FkOTUxOWJkZWU4NDk4IiwidiI6MX0.__SIG__"
+      },
+      {
+       "occurrence": 2,
+       "line": 3,
+       "column": 1,
+       "candidate_token": "uect1.eyJib20iOiJub25lIiwiYnl0ZV9lbmQiOjM3LCJieXRlX3N0YXJ0IjozMywiY29sdW1uIjoxLCJkaWdlc3QiOiJlYmIzOGM5ZDhjZDRmNDQxYzUwZTA4OTRhNGQ5M2JlOWYyOGExMjE1NmIzYjRhMWI2OTU2NzQyZmE2OTQ1MDhkIiwiZW5jb2RpbmciOiJnYmsiLCJsaW5lIjozLCJuZXdsaW5lIjoiY3JsZiIsInBhdGgiOiJfX1dTX18vYS5jcHAiLCJwb2xpY3kiOiJfX1BPTElDWV9fIiwicmV2aXNpb24iOiI3M2IzM2ViYmExYmMzYjE4YmMzYmU0OGRhNTZlY2YyZTM0YzlhMTdiN2M4NTI2N2MyY2FkOTUxOWJkZWU4NDk4IiwidiI6MX0.__SIG__"
       }
      ]
     }

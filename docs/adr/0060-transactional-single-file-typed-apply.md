@@ -234,6 +234,18 @@ consumable by replace and transactional apply. Destination E4.0–E4.4 is
 complete; CLI apply-spec v1/v2 wire remains deliberately unchanged; cross-file
 atomicity remains ADR-0032, not E4.
 
+## Amendment (2026-09-13, ADR-0064)
+
+`{old,new}` edits now require and validate the top-level `expect_hash`
+(missing, mistyped, empty, and stale hashes fail closed; explicit hashes are
+validated for token/proof-only edits too). `compile_hunk_spans` carries the
+full strict patch semantics (new-coordinate proof, EOF no-newline rules), so a
+patch accepted transactionally applies identically through `uni_edit_patch`.
+Materialization applies the wider span first at an identical start so
+zero-width carets compose deterministically. Verified writes whose typed
+response would exceed the frozen 65,536-byte budget are refused pre-write
+(`response_too_large`).
+
 ## Alternatives
 
 - **Overload legacy apply-spec v1 with token fields.** Rejected: unknown-field

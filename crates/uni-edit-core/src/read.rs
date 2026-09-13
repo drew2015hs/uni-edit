@@ -860,10 +860,25 @@ fn compact_match_locations(text: &str, positions: &[usize]) -> Vec<Value> {
             scan = next_line_start;
         }
         let column = text[line_start..position].chars().count() as i64 + 1;
+        // Bounded, distinguishable context for candidate selection (E7): the
+        // complete matched line without its terminator, clipped at a char
+        // boundary with an explicit truncation flag. Display-only; the
+        // candidate token still binds the exact match span.
+        let mut content_end = position;
+        while content_end < bytes.len()
+            && bytes[content_end] != b'\r'
+            && bytes[content_end] != b'\n'
+        {
+            content_end += 1;
+        }
+        let raw = &text[line_start..content_end];
+        let (preview, preview_truncated) = crate::candidate_token::bounded_preview(raw);
         locations.push(json!({
             "occurrence": offset as i64 + 1,
             "line": line_number,
             "column": column,
+            "preview": preview,
+            "preview_truncated": preview_truncated,
         }));
     }
     locations
@@ -1590,6 +1605,16 @@ fn encode_read_continuation(
     Ok(token)
 }
 
+/// Resolve the target path and explicit config bound by a continuation token
+/// without re-reading the file. The typed transport uses this to mint a
+/// selection token for a continuation observation from the token's own
+/// bindings; the observation itself is supplied by the caller's read
+/// (ADR-0030 amendment).
+pub fn continuation_source(token: &str) -> UeResult<(PathBuf, Option<PathBuf>)> {
+    let continuation = decode_read_continuation(token)?;
+    Ok((continuation.path, continuation.config_path))
+}
+
 pub(crate) fn base64url_decode(value: &str) -> UeResult<Vec<u8>> {
     if value.is_empty() || value.contains('=') {
         return Err(invalid_continuation());
@@ -1620,7 +1645,7 @@ pub(crate) fn valid_token_path_text(value: &str) -> bool {
 }
 
 #[cfg(not(windows))]
-fn valid_token_path_text(value: &str) -> bool {
+pub(crate) fn valid_token_path_text(value: &str) -> bool {
     if value.is_empty() || value.contains('\0') {
         return false;
     }

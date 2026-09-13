@@ -80,6 +80,14 @@ fail-closed oversized mint, compatibility `locations` retained. E7.1 landed
 `TxEdit::CandidateToken` is consumed by transactional apply/preview. Destination
 E7 complete; A78 done. Residual backlog remains A30 / S3.2 only; no E8.
 
+## Amendment (2026-09-13, ADR-0064)
+
+`line_column_at` floors to UTF-8 char boundaries so multi-byte spans validate
+without panicking; narrowing contexts compare raw bytes, and `within_lines`
+uses the core CR/LF/CRLF line model with full match-span containment. Find and
+resolver candidates return bounded exact-text previews (`preview`,
+`preview_truncated`) for explicit selection without extra read authority.
+
 ## Alternatives considered
 
 ### Soften ambiguous_match into auto-pick

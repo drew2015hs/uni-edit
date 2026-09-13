@@ -346,5 +346,16 @@ live status remains in the active register.
   - Complete 2026-09-13: exact find-side narrowing filters candidates without
     auto-picking; `TxEdit::CandidateToken` consumed by transactional
     apply/preview; destination E7 complete and A78 done; residual A30/S3.2 only.
+- [x] Repair round: F01-F15 hardening and conformance closure (A79, ADR-0064)
+  - Complete 2026-09-13: snapshot-span token/proof replacement, mapped successor
+    scopes with explicit omission, revision-bound transactional old/new edits,
+    full-strictness transactional patch compilation, char-boundary-safe E7 with
+    byte-exact narrowing and full-span `within_lines`, revision-bound pure-insert
+    resolve plus whole-diff validation, pre-write typed result budget
+    (`response_too_large`), exact-only quick replace, continuation-derived
+    selection tokens, reference-path ownership checks, host-portable corpus token
+    masking, refreshed E0 baseline plus typed-transport call-budget measurement,
+    and four-target CI evidence (fmt/clippy/test/golden corpus/packaging/archive
+    smoke per platform).
 
 Each checked item requires focused tests, relevant full regression, an ADR or ADR amendment, documentation/status updates, and a dedicated commit.

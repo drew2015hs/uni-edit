@@ -102,6 +102,16 @@ replay, policy drift, oversized) is covered by core unit and typed conformance
 tests. Patch/create consumption remain deferred; full-file observation reuse
 landed as ADR-0060 E4.4; typed apply consumption landed as ADR-0060 E4.1.
 
+## Amendment (2026-09-13, ADR-0064)
+
+Emitted scopes map digest-verified authoring scopes through the exact compiled
+edit spans onto the post-write revision; pre-write line numbers are never
+unioned with post-write produced line numbers. Pure deletions report an empty
+changed_range and mint no proof. Emission that overflows the envelope or is not
+one contiguous observed line range is omitted explicitly via
+`successor_proof_omitted` (reason + scope) instead of misclassifying a verified
+write as recovery. Minting reuses the caller's explicit config binding.
+
 ## Alternatives considered
 
 ### Overload `uest1` after write

@@ -48,7 +48,8 @@
      "effective": {
       "encoding": "gbk",
       "newline": "preserve",
-      "managed": true
+      "managed": true,
+      "quick_replace": false
      },
      "profile": {
       "path": "__WS__/a.cpp",
@@ -87,7 +88,13 @@
      ],
      "verification_ok": true,
      "issues": [],
-     "recommendations": []
+     "recommendations": [],
+     "quick_replace": {
+      "flag": false,
+      "available": false,
+      "blocked_by": "not_opted_in",
+      "reason": "quick replace is not opted in for this path; set quick_replace = true on an explicit low-risk rule. next_action: use uni-edit read FILE --agent (or typed uni_edit_read), then uni_edit_replace with expect_hash set to the returned revision (or a selection_token / successor_proof)."
+     }
     }
    },
    "stderr": ""

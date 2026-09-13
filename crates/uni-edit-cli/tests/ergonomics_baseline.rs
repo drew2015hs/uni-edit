@@ -664,3 +664,72 @@ fn contract_budgets_do_not_exceed_the_recorded_baseline() {
         );
     }
 }
+
+#[test]
+fn additive_write_fields_carry_valid_bound_proofs() {
+    // The refreshed baseline covers byte drift; this test pins the additive
+    // E3+ product fields themselves: presence, bindings, and the frozen
+    // token budgets from corpus/typed_contract.json.
+    let contract = load_contract();
+    let successor_budget = contract
+        .pointer("/limits/successor_proof_max_bytes")
+        .and_then(|v| v.as_u64())
+        .expect("successor budget") as usize;
+    let workspace = Workspace::new("additive-fields");
+    std::fs::write(workspace.path.join("a.txt"), lines(10)).unwrap();
+
+    let run = |args: &[&str], stdin: Option<&[u8]>| -> Value {
+        let mut command = Command::new(BINARY);
+        command
+            .current_dir(&workspace.path)
+            .args(args)
+            .stdin(if stdin.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = command.spawn().unwrap();
+        if let Some(bytes) = stdin {
+            child.stdin.as_mut().unwrap().write_all(bytes).unwrap();
+        }
+        let output = child.wait_with_output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice(&output.stdout).expect("agent JSON payload")
+    };
+
+    let read = run(&["read", "a.txt", "--lines", "1-2", "--agent"], None);
+    let revision = read["revision"].as_str().expect("revision").to_string();
+    let _ = read; // selection tokens are typed-transport additive fields.
+
+    let write = run(
+        &[
+            "replace",
+            "a.txt",
+            "--old",
+            "alpha-001",
+            "--new",
+            "beta-001",
+            "--expect-hash",
+            &revision,
+            "--agent",
+        ],
+        None,
+    );
+    assert_eq!(write["ok"], json!(true));
+    let changed_range = write.get("changed_range").expect("changed_range");
+    assert_eq!(changed_range["line_start"], json!(1));
+    assert_eq!(changed_range["line_end"], json!(1));
+    assert_eq!(changed_range["text"], json!("beta-001 payload\n"));
+    let proof = write["successor_proof"].as_str().expect("successor proof");
+    assert!(proof.starts_with("uesp1."));
+    assert!(
+        proof.len() <= successor_budget,
+        "successor proof exceeds the frozen budget"
+    );
+}

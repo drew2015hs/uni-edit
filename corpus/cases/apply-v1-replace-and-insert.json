@@ -49,7 +49,9 @@
      "ok": true,
      "changed": true,
      "revision": "ad42c3654e9ebea8679f76b1e50956729a66f019ddb072bbef5db87197301ddc",
-     "matches": 2
+     "matches": 2,
+     "changed_range": null,
+     "successor_proof": null
     }
    },
    "stderr": ""

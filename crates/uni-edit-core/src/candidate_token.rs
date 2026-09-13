@@ -23,6 +23,22 @@ pub const CANDIDATE_TOKEN_VERSION: i64 = 1;
 pub const MAX_CANDIDATE_TOKEN_BYTES: usize = 1024;
 const MAX_CANDIDATE_PAYLOAD_BYTES: usize = 768;
 pub const MAX_CANDIDATES_PER_MATCH: usize = 8;
+/// Bounded preview length for candidate selection contexts (E7).
+pub const MAX_MATCH_PREVIEW_BYTES: usize = 240;
+
+/// Clip candidate preview text at a char boundary with an explicit
+/// truncation flag. Display-only; tokens still bind exact spans.
+pub fn bounded_preview(raw: &str) -> (String, bool) {
+    if raw.len() <= MAX_MATCH_PREVIEW_BYTES {
+        (raw.to_string(), false)
+    } else {
+        let mut end = MAX_MATCH_PREVIEW_BYTES;
+        while end > 0 && !raw.is_char_boundary(end) {
+            end -= 1;
+        }
+        (raw[..end].to_string(), true)
+    }
+}
 
 /// A decoded candidate token in canonical form.
 #[derive(Debug)]
@@ -79,6 +95,7 @@ fn canonical_payload(token: &CandidateToken) -> Value {
 /// profile. `candidate_text` must equal `text[byte_start..byte_end]` and must
 /// be non-empty. `line`/`column` are 1-based start coordinates for display and
 /// binding checks.
+#[allow(clippy::too_many_arguments)]
 pub fn mint_candidate_token(
     path: &Path,
     config_path: Option<&PathBuf>,
@@ -194,7 +211,10 @@ pub fn decode_candidate_token(token: &str) -> UeResult<CandidateToken> {
     if !read::valid_digest(&token.digest) {
         return Err(invalid_token());
     }
-    if token.byte_start < 0 || token.byte_end <= token.byte_start || token.line < 1 || token.column < 1
+    if token.byte_start < 0
+        || token.byte_end <= token.byte_start
+        || token.line < 1
+        || token.column < 1
     {
         return Err(invalid_token());
     }
@@ -213,9 +233,17 @@ pub struct ValidatedCandidate {
 }
 
 /// Map a byte offset to 1-based line and column in decoded text.
+///
+/// `position` is floored to the nearest UTF-8 char boundary, so a caller that
+/// lands inside a multi-byte scalar (for example `byte_end - 1` of a span
+/// ending in a multi-byte character) is attributed to the character containing
+/// it instead of panicking on a non-boundary slice.
 pub fn line_column_at(text: &str, position: usize) -> (i64, i64) {
     let bytes = text.as_bytes();
-    let position = position.min(text.len());
+    let mut position = position.min(text.len());
+    while position > 0 && !text.is_char_boundary(position) {
+        position -= 1;
+    }
     let mut scan = 0usize;
     let mut line_number = 1i64;
     let mut line_start = 0usize;
@@ -275,7 +303,9 @@ pub fn validate_candidate_token_against_loaded(
     let byte_start = parsed.byte_start as usize;
     let byte_end = parsed.byte_end as usize;
     if byte_end > loaded.text.len() || byte_start >= byte_end {
-        return Err(stale_token("candidate span extends past the end of the file"));
+        return Err(stale_token(
+            "candidate span extends past the end of the file",
+        ));
     }
     // Reject spans that split a multi-byte UTF-8 scalar.
     if !loaded.text.is_char_boundary(byte_start) || !loaded.text.is_char_boundary(byte_end) {
@@ -317,41 +347,57 @@ pub fn validate_candidate_token_against_loaded(
 }
 
 /// Validate a candidate token and publish a strict replacement of its span.
+///
+/// The replacement is spliced at the exact validated snapshot byte span; the
+/// match occurrence is never re-derived by a full-text search, which cannot
+/// represent overlapping repeated selections (ADR-0063 amendment).
 pub fn replace_with_candidate_token(
     loaded: LoadedFile,
     config_path: Option<&PathBuf>,
     token_text: &str,
     new_text: &str,
+    result_budget: Option<usize>,
 ) -> UeResult<Value> {
     let validated = validate_candidate_token_against_loaded(&loaded, config_path, token_text)?;
-    let (_, target_newline) =
-        crate::verify::parse_newline_policy(&loaded.rule.newline, &loaded.profile.dominant_newline)?;
+    let (_, target_newline) = crate::verify::parse_newline_policy(
+        &loaded.rule.newline,
+        &loaded.profile.dominant_newline,
+    )?;
     let normalized_new = crate::structured_edit::normalize_newlines(new_text, &target_newline)?;
-    let mut edit = serde_json::Map::new();
-    edit.insert("type".to_string(), json!("replace"));
-    edit.insert("old".to_string(), json!(validated.candidate_text));
-    edit.insert("new".to_string(), json!(new_text));
-    edit.insert("occurrence".to_string(), json!(validated.occurrence));
-    let transformed = crate::structured_edit::prepare_structured_apply_text(&loaded, &[edit])?;
+    let mut updated = String::with_capacity(
+        loaded.text.len() - validated.candidate_text.len() + normalized_new.len(),
+    );
+    updated.push_str(&loaded.text[..validated.byte_start]);
+    updated.push_str(&normalized_new);
+    updated.push_str(&loaded.text[validated.byte_end..]);
     let updated =
-        crate::structured_edit::apply_newline_write_policy(&loaded.rule.newline, &transformed.text)?;
-    let _ = normalized_new; // newline normalization applied inside structured replace path
+        crate::structured_edit::apply_newline_write_policy(&loaded.rule.newline, &updated)?;
     let mut prepared = crate::candidate::prepare_text_candidate(
         loaded,
         updated,
         1,
-        transformed.match_count,
-        transformed.last_active_old,
+        1,
+        validated.candidate_text.clone(),
     )?;
     prepared.active_occurrence = validated.occurrence as usize;
     prepared.prior_scope = Some(validated.prior_scope);
-    Ok(Value::Object(crate::publication::publish_prepared(
-        &prepared,
-    )?))
+    prepared.edit_spans = vec![crate::candidate::EditSpan {
+        old_start: validated.byte_start,
+        old_end: validated.byte_end,
+        new_len: normalized_new.len(),
+        prior_scope: Some(validated.prior_scope),
+        // The token digest binds only the exact match span; containing lines
+        // are not observed content.
+        scope_observed: false,
+    }];
+    Ok(Value::Object(
+        crate::publication::publish_prepared_optionally_budgeted(&prepared, result_budget)?,
+    ))
 }
 
 /// Try to mint a token for one candidate; on size failure return None so the
 /// caller can omit the field and set truncation guidance (ADR-0063).
+#[allow(clippy::too_many_arguments)]
 pub fn try_mint_candidate_token(
     path: &Path,
     config_path: Option<&PathBuf>,
@@ -535,6 +581,49 @@ mod tests {
     }
 
     #[test]
+    fn line_column_at_floors_to_char_boundaries() {
+        // F06 regression: byte_end-1 of a multi-byte character must not panic;
+        // it attributes to the character containing that byte.
+        let text = "中\n中\n";
+        let (line, column) = line_column_at(text, 6); // inside the second 中
+        assert_eq!((line, column), (2, 1));
+        let (line, column) = line_column_at(text, 2); // inside the first 中
+        assert_eq!((line, column), (1, 1));
+    }
+
+    #[test]
+    fn multibyte_candidate_token_replaces_exact_span() {
+        // F06 regression: minting, validating, and replacing the second of two
+        // repeated multi-byte candidates previously panicked on byte_end-1.
+        let root = temp_dir("f06-cjk");
+        let path = root.join("a.txt");
+        for (original, updated) in [("中\n中\n", "X\n中\n"), ("中\n中\n", "中\nX\n")] {
+            fs::write(&path, original).unwrap();
+            let loaded = profile::load_file(&path, None).unwrap();
+            let first = loaded.text.find("中").unwrap();
+            let second = loaded.text[first + "中".len()..].find("中").unwrap() + first + "中".len();
+            let start = if updated == "中\nX\n" { second } else { first };
+            let end = start + "中".len();
+            let (line, column) = line_column_at(&loaded.text, start);
+            let token = mint_candidate_token(
+                &loaded.path,
+                None,
+                start,
+                end,
+                line,
+                column,
+                "中",
+                &loaded.profile,
+            )
+            .unwrap();
+            let payload = replace_with_candidate_token(loaded, None, &token, "X", None).unwrap();
+            assert_eq!(payload["changed"], json!(true));
+            assert_eq!(fs::read_to_string(&path).unwrap(), updated);
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn replace_with_token_updates_exact_span() {
         let root = temp_dir("replace");
         let path = root.join("a.txt");
@@ -554,7 +643,7 @@ mod tests {
             &loaded.profile,
         )
         .unwrap();
-        let payload = replace_with_candidate_token(loaded, None, &token, "TARGET").unwrap();
+        let payload = replace_with_candidate_token(loaded, None, &token, "TARGET", None).unwrap();
         assert_eq!(payload["changed"], json!(true));
         assert_eq!(payload["verified"]["ok"], json!(true));
         assert_eq!(

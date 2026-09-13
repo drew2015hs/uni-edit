@@ -134,7 +134,7 @@ def validate_binary(
         )
     except (OSError, subprocess.TimeoutExpired) as error:
         raise NativePackageError(f"could not execute native binary {binary}: {error}") from error
-    expected = f"uni-edit {version}\n".encode()
+    expected = f"{product} {version}\n".encode()
     if completed.returncode != 0 or completed.stdout != expected or completed.stderr:
         raise NativePackageError(
             "native binary version mismatch: "

@@ -20,6 +20,29 @@ pub struct PreparedCandidate {
     pub active_occurrence: usize,
     /// Optional prior selection/read span that authored this write (E3).
     pub prior_scope: Option<crate::successor_proof::LineRange>,
+    /// Exact snapshot spans this candidate replaces, compiled directly against
+    /// the immutable snapshot (E3-E7 flows). When non-empty, successor-field
+    /// derivation maps these spans instead of re-locating `last_active_old`
+    /// by full-text search, which cannot represent overlapping repeated
+    /// selections.
+    pub edit_spans: Vec<EditSpan>,
+}
+
+/// One exact snapshot replacement compiled against the loaded snapshot.
+#[derive(Clone, Debug)]
+pub struct EditSpan {
+    /// Replaced byte span in the loaded snapshot text.
+    pub old_start: usize,
+    pub old_end: usize,
+    /// Produced byte length that replaces the span (pre newline write policy).
+    pub new_len: usize,
+    /// Authoring observation scope (snapshot line range) when one exists.
+    pub prior_scope: Option<crate::successor_proof::LineRange>,
+    /// True when `prior_scope` is digest-verified observed content (whole-line
+    /// selection, successor scope, or exact hunk lines) that may be mapped onto
+    /// the post-write revision for successor-scope derivation. Containing-line
+    /// scopes derived only from a match are not observed content.
+    pub scope_observed: bool,
 }
 
 impl PreparedCandidate {
@@ -103,6 +126,7 @@ pub fn prepare_text_candidate(
         last_active_old,
         active_occurrence: 1,
         prior_scope: None,
+        edit_spans: Vec::new(),
     })
 }
 
@@ -110,7 +134,8 @@ pub fn ensure_write_safe(loaded: &LoadedFile) -> UeResult<()> {
     semantic_diff::ensure_semantic_text_safe(loaded)?;
     fs_safety::ensure_supported_metadata(&loaded.path, loaded.metadata.as_ref())
 }
-pub fn check_expected_hash(    loaded: &LoadedFile,
+pub fn check_expected_hash(
+    loaded: &LoadedFile,
     expect_hash: Option<&Value>,
     require_hash: bool,
 ) -> UeResult<()> {

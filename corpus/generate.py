@@ -24,6 +24,7 @@ from typing import cast
 sys.path.insert(0, str(Path(__file__).parent))
 from runner import (  # type: ignore[import-not-found]  # noqa: E402
     cli_command,
+    mask_token_paths,
     mask_workspace,
     missing_capabilities,
     normalized_workspace,
@@ -1297,11 +1298,17 @@ def record(case_definition: dict[str, object], cli: Path) -> dict[str, object]:
                 capture_output=True,
                 timeout=120,
             )
-            stdout_text = mask_workspace(
-                completed.stdout.decode("utf-8", errors="replace"), workspace
+            stdout_text = mask_token_paths(
+                mask_workspace(
+                    completed.stdout.decode("utf-8", errors="replace"), workspace
+                ),
+                workspace,
             )
-            stderr_text = mask_workspace(
-                completed.stderr.decode("utf-8", errors="replace"), workspace
+            stderr_text = mask_token_paths(
+                mask_workspace(
+                    completed.stderr.decode("utf-8", errors="replace"), workspace
+                ),
+                workspace,
             )
             recorded: dict[str, object] = copy.deepcopy(template)
             recorded["exit"] = completed.returncode

@@ -103,15 +103,44 @@ RUST_NATIVE_CASES = [
 ]
 
 
+# Product-only additive surfaces (E3 successor fields, E5 quick_replace
+# configuration, E7 candidates/previews) are intentionally absent from the
+# Python reference oracle (ADR-0055); it validates the shared legacy CLI
+# contract. Cases whose recorded streams carry those fields are excluded here
+# and are exercised against the native binary by the Rust corpus gate.
+REFERENCE_PRODUCT_ONLY_MARKERS = (
+    "successor_proof",
+    "changed_range",
+    "successor_proof_omitted",
+    "quick_replace",
+    "candidate_token",
+    "preview",
+)
+
+
+def case_is_reference_compatible(case_path: Path) -> bool:
+    text = case_path.read_text(encoding="utf-8")
+    return not any(marker in text for marker in REFERENCE_PRODUCT_ONLY_MARKERS)
+
+
 class CorpusTests(unittest.TestCase):
     def test_corpus_passes_against_local_cli(self) -> None:
+        cases_dir = ROOT / "corpus" / "cases"
+        reference_cases = [
+            f"{path.stem}"
+            for path in sorted(cases_dir.glob("*.json"))
+            if case_is_reference_compatible(path)
+        ]
+        command = [
+            sys.executable,
+            str(ROOT / "corpus" / "runner.py"),
+            "--cli",
+            str(ROOT / "uni-edit-reference"),
+        ]
+        for case_name in reference_cases:
+            command.extend(["--only", case_name])
         result = subprocess.run(
-            [
-                sys.executable,
-                str(ROOT / "corpus" / "runner.py"),
-                "--cli",
-                str(ROOT / "uni-edit-reference"),
-            ],
+            command,
             capture_output=True,
             text=True,
             timeout=600,

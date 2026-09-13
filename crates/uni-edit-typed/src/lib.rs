@@ -22,10 +22,10 @@ use uni_edit_cli::entry::error_next_action;
 use uni_edit_cli::patch_cli::{self, PatchArgs};
 use uni_edit_cli::replace_cli;
 use uni_edit_rs::candidate_token;
-use uni_edit_rs::selection_token;
-use uni_edit_rs::successor_proof;
 use uni_edit_rs::patch_resolver;
+use uni_edit_rs::selection_token;
 use uni_edit_rs::semantic_diff;
+use uni_edit_rs::successor_proof;
 use uni_edit_rs::{ReadArgs, UeResult, UniEditError, config, profile, read};
 
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
@@ -87,9 +87,17 @@ fn tools_call(params: Option<&Value>) -> Result<Value, Value> {
         .get("arguments")
         .and_then(Value::as_object)
         .unwrap_or(&empty);
-    let executed = dispatch_tool(name, arguments);
+    let executed = dispatch_tool(name, arguments).and_then(|(payload, exit)| {
+        // Backstop for read/preview/diagnostic results: the frozen E0 typed
+        // result budget applies to every response. Write paths enforce the
+        // budget before publication; nothing can have been written when a
+        // non-write result is rejected here.
+        let result = tool_result(payload, exit);
+        enforce_result_budget(&result)?;
+        Ok(result)
+    });
     Ok(match executed {
-        Ok((payload, exit)) => tool_result(payload, exit),
+        Ok(result) => result,
         Err(error) => tool_result(error_json(&error), 1),
     })
 }
@@ -121,8 +129,75 @@ fn error_json(error: &UniEditError) -> Value {
     Value::Object(payload)
 }
 
+/// Frozen E0 typed result budget: the full JSON-RPC response line, including
+/// the content/structuredContent duplication (corpus/typed_contract.json).
+pub const MAX_TYPED_RESULT_BYTES: usize = 65_536;
+
+fn enforce_result_budget(result: &Value) -> UeResult<()> {
+    let envelope = json!({"jsonrpc": "2.0", "id": 1, "result": result});
+    let size = uni_edit_rs::jsonu::compact_json_line(&envelope).len();
+    if size > MAX_TYPED_RESULT_BYTES {
+        return Err(UniEditError::new(
+            "response_too_large",
+            format!(
+                "typed result serializes to {size} bytes, exceeding the frozen {MAX_TYPED_RESULT_BYTES}-byte typed result budget; narrow the request (bounded reads, smaller replacements) and retry"
+            ),
+        ));
+    }
+    Ok(())
+}
+
 fn string_arg<'a>(args: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
     args.get(key).and_then(Value::as_str)
+}
+
+/// Strict boolean argument: non-boolean values fail closed instead of falling
+/// back to a default that could silently select the write path.
+fn bool_arg(args: &Map<String, Value>, key: &str) -> UeResult<Option<bool>> {
+    match args.get(key) {
+        None => Ok(None),
+        Some(value) => value.as_bool().map(Some).ok_or_else(|| {
+            UniEditError::new("invalid_arguments", format!("{key} must be a boolean"))
+        }),
+    }
+}
+
+/// Integer arguments must be JSON integers when present; wrong types fail
+/// closed rather than reading as absent.
+fn require_int_arg_if_present(args: &Map<String, Value>, key: &str) -> UeResult<()> {
+    if let Some(value) = args.get(key)
+        && value.as_i64().is_none()
+    {
+        return Err(UniEditError::new(
+            "invalid_arguments",
+            format!("{key} must be an integer"),
+        ));
+    }
+    Ok(())
+}
+
+/// Reject unknown argument keys per tool so typos and schema drift fail
+/// closed instead of being silently ignored.
+fn reject_unknown_args(args: &Map<String, Value>, allowed: &[&str]) -> UeResult<()> {
+    let unknown: Vec<&str> = args
+        .keys()
+        .filter(|key| !allowed.contains(&key.as_str()))
+        .map(String::as_str)
+        .collect();
+    if unknown.is_empty() {
+        return Ok(());
+    }
+    Err(UniEditError::new(
+        "invalid_arguments",
+        format!(
+            "unknown argument(s): {}",
+            unknown
+                .iter()
+                .map(|key| format!("'{key}'"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    ))
 }
 
 fn int_arg(args: &Map<String, Value>, key: &str) -> Option<i64> {
@@ -211,6 +286,75 @@ fn reject_relative_spec_targets(spec_text: &str) -> UeResult<()> {
 }
 
 fn dispatch_tool(name: &str, args: &Map<String, Value>) -> UeResult<(Value, u8)> {
+    let allowed: &[&str] = match name {
+        "uni_edit_read" => &[
+            "file",
+            "lines",
+            "find",
+            "occurrence",
+            "context",
+            "within_lines",
+            "after_anchor",
+            "before_anchor",
+            "enclosing",
+            "context_before",
+            "context_after",
+            "max_bytes",
+            "max_tokens",
+            "continuation",
+            "insert_before",
+            "config",
+        ],
+        "uni_edit_create" => &["file", "content", "encoding", "newline", "config"],
+        "uni_edit_replace" => &[
+            "file",
+            "old",
+            "new",
+            "expect_hash",
+            "selection_token",
+            "candidate_token",
+            "successor_proof",
+            "text",
+            "occurrence",
+            "config",
+        ],
+        "uni_edit_patch" => &[
+            "file",
+            "diff",
+            "expect_hash",
+            "dry_run",
+            "max_diff_lines",
+            "config",
+        ],
+        "uni_edit_resolve_patch" => &[
+            "file",
+            "diff",
+            "expect_hash",
+            "commit",
+            "dry_run",
+            "max_diff_lines",
+            "config",
+        ],
+        "uni_edit_apply" | "uni_edit_preview" => &[
+            "spec",
+            "file",
+            "edits",
+            "expect_hash",
+            "dry_run",
+            "max_diff_lines",
+            "config",
+        ],
+        "uni_edit_verify" | "uni_edit_diff" => &["file", "config"],
+        "uni_edit_explain" => &["file", "config"],
+        "uni_edit_doctor" => &["file", "adapter", "config"],
+        other => {
+            return Err(UniEditError::new(
+                "invalid_arguments",
+                format!("unknown tool: {other}"),
+            ));
+        }
+    };
+    reject_unknown_args(args, allowed)?;
     match name {
         "uni_edit_read" => tool_read(args),
         "uni_edit_create" => tool_create(args),
@@ -223,15 +367,16 @@ fn dispatch_tool(name: &str, args: &Map<String, Value>) -> UeResult<(Value, u8)>
         "uni_edit_explain" => cli_tool(args, "explain", diagnostic_cli::explain_output),
         "uni_edit_doctor" => cli_tool(args, "doctor", doctor_cli::doctor_output),
         "uni_edit_diff" => cli_tool(args, "diff", diff_cli::diff_output),
-        other => Err(UniEditError::new(
+        _ => Err(UniEditError::new(
             "invalid_arguments",
-            format!("unknown tool: {other}"),
+            format!("unknown tool: {name}"),
         )),
     }
 }
 
-
-fn find_narrowing_from_args(args: &Map<String, Value>) -> UeResult<uni_edit_rs::narrowing::FindNarrowing> {
+fn find_narrowing_from_args(
+    args: &Map<String, Value>,
+) -> UeResult<uni_edit_rs::narrowing::FindNarrowing> {
     let mut narrowing = uni_edit_rs::narrowing::FindNarrowing::default();
     if let Some(spec) = string_arg(args, "within_lines") {
         narrowing.within_lines = Some(uni_edit_rs::narrowing::parse_within_lines_spec(spec)?);
@@ -256,10 +401,25 @@ fn find_narrowing_from_args(args: &Map<String, Value>) -> UeResult<uni_edit_rs::
 }
 
 fn tool_read(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
+    for key in [
+        "occurrence",
+        "context",
+        "max_bytes",
+        "max_tokens",
+        "insert_before",
+    ] {
+        require_int_arg_if_present(args, key)?;
+    }
     let file = optional_absolute_path("file", string_arg(args, "file"))?;
     let config_path = optional_absolute_path("config", string_arg(args, "config"))?;
     let insert_before = int_arg(args, "insert_before");
-    if insert_before.is_some() {
+    if let Some(caret_line) = insert_before {
+        if caret_line < 1 {
+            return Err(UniEditError::new(
+                "invalid_arguments",
+                "insert_before must be a 1-based line number (or line_count+1 for EOF)",
+            ));
+        }
         if string_arg(args, "find").is_some()
             || string_arg(args, "continuation").is_some()
             || string_arg(args, "lines").is_some()
@@ -276,13 +436,6 @@ fn tool_read(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
                 "insert_before requires an absolute file path",
             )
         })?;
-        let caret_line = insert_before.unwrap();
-        if caret_line < 1 {
-            return Err(UniEditError::new(
-                "invalid_arguments",
-                "insert_before must be a 1-based line number (or line_count+1 for EOF)",
-            ));
-        }
         // Establish revision/policy via a minimal read of the first line when
         // present; empty files still load through the same profile path.
         let read_args = ReadArgs {
@@ -321,8 +474,7 @@ fn tool_read(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
             }
             Err(error) => return Err(error),
         };
-        let mut payload =
-            read::agent_read_result(&output.outcome.payload, &output.outcome.profile);
+        let mut payload = read::agent_read_result(&output.outcome.payload, &output.outcome.profile);
         let token = selection_token::mint_selection_token(
             &file,
             config_path.as_ref(),
@@ -360,7 +512,12 @@ fn tool_read(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
     };
     let output = read::read_output(read_args)?;
     let mut payload = read::agent_read_result(&output.outcome.payload, &output.outcome.profile);
-    if let Ok(Some(token)) = mint_read_token(file.as_deref(), config_path.as_ref(), &output) {
+    if let Ok(Some(token)) = mint_read_token(
+        file.as_deref(),
+        config_path.as_ref(),
+        string_arg(args, "continuation"),
+        &output,
+    ) {
         payload.insert("selection_token".to_string(), json!(token));
     }
     let mut value = Value::Object(payload);
@@ -372,20 +529,30 @@ fn tool_read(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
 
 /// Mint a selection token covering the complete selection the read actually
 /// returned: the requested line span, the matched span of a find, the
-/// returned complete lines of a truncated read, or the full file. Returns
-/// None when no complete selection can be pinned (continuation reads carry
-/// no path argument, so the caller re-reads by path anyway). Never invents a
-/// zero-width caret; those are minted only via explicit `insert_before`.
-/// E4.4: truncated observations never mint full-file authority from the
-/// raw `text` path (only returned line windows remain mintable).
+/// returned complete lines of a truncated read, the full file, or the full
+/// returned range of a continuation read. Continuation reads recover their
+/// bound path and config from the continuation token itself (ADR-0030
+/// amendment); only the returned complete lines are ever mintable — truncated
+/// or unreturned content gains no token, and zero-width carets are minted
+/// only via explicit `insert_before`. E4.4: truncated observations never mint
+/// full-file authority from the raw `text` path.
 fn mint_read_token(
     file: Option<&Path>,
     config_path: Option<&PathBuf>,
+    continuation: Option<&str>,
     output: &read::ReadOutput,
 ) -> UeResult<Option<String>> {
-    let file = match file {
-        Some(file) => file,
-        None => return Ok(None),
+    let continuation_target = match (file, continuation) {
+        (Some(_), _) => None,
+        (None, Some(token)) => Some(read::continuation_source(token)?),
+        (None, None) => return Ok(None),
+    };
+    let (file, config_path): (&Path, Option<&Path>) = match &continuation_target {
+        Some((path, bound_config)) => (path.as_path(), bound_config.as_deref()),
+        None => (
+            file.expect("file present when no continuation target"),
+            config_path.map(|value| value.as_path()),
+        ),
     };
     let payload = &output.outcome.payload;
     let truncated = payload.get("truncated").and_then(Value::as_bool) == Some(true);
@@ -452,9 +619,10 @@ fn mint_read_token(
         } else {
             return Ok(None);
         };
+    let config_path_buf = config_path.map(PathBuf::from);
     let token = selection_token::mint_selection_token(
         file,
-        config_path,
+        config_path_buf.as_ref(),
         line_start,
         line_end,
         &selection_text,
@@ -516,6 +684,7 @@ fn tool_replace(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
             config_path.as_ref(),
             token,
             new_text,
+            Some(uni_edit_rs::publication::TYPED_RESULT_BUDGET_BYTES),
         )?;
         let projected = Value::Object(replace_cli::agent_write_result(
             payload.as_object().expect("publication payload object"),
@@ -535,6 +704,7 @@ fn tool_replace(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
             config_path.as_ref(),
             token,
             new_text,
+            Some(uni_edit_rs::publication::TYPED_RESULT_BUDGET_BYTES),
         )?;
         let projected = Value::Object(replace_cli::agent_write_result(
             payload.as_object().expect("publication payload object"),
@@ -554,6 +724,7 @@ fn tool_replace(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
             config_path.as_ref(),
             proof,
             new_text,
+            Some(uni_edit_rs::publication::TYPED_RESULT_BUDGET_BYTES),
         )?;
         let projected = Value::Object(replace_cli::agent_write_result(
             payload.as_object().expect("publication payload object"),
@@ -563,6 +734,20 @@ fn tool_replace(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
             replace_cli::write_result_exit_code(
                 payload.as_object().expect("publication payload object"),
             ),
+        ));
+    }
+    // A non-string expect_hash (number, null, object) must fail closed; it
+    // must never fall through into the quick-replace path.
+    if args.contains_key("expect_hash") && string_arg(args, "expect_hash").is_none() {
+        return Err(UniEditError::new(
+            "invalid_arguments",
+            "expect_hash must be a non-empty string",
+        ));
+    }
+    if args.contains_key("occurrence") && int_arg(args, "occurrence").is_none() {
+        return Err(UniEditError::new(
+            "invalid_arguments",
+            "occurrence must be an integer",
         ));
     }
     let expect_hash = string_arg(args, "expect_hash");
@@ -577,7 +762,12 @@ fn tool_replace(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
         let old = require_string(args, "old")?;
         let new = require_string(args, "new")?;
         let loaded = profile::load_file(&file, config_path.as_ref())?;
-        let payload = uni_edit_rs::quick_replace::publish_quick_replace(loaded, old, new)?;
+        let payload = uni_edit_rs::quick_replace::publish_quick_replace(
+            loaded,
+            old,
+            new,
+            Some(uni_edit_rs::publication::TYPED_RESULT_BUDGET_BYTES),
+        )?;
         let projected = Value::Object(replace_cli::agent_write_result(&payload));
         return Ok((
             with_resolved_path(projected, &file),
@@ -608,14 +798,17 @@ fn tool_replace(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
 fn tool_patch(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
     let file = require_absolute_path("file", require_string(args, "file")?)?;
     let config_path = optional_absolute_path("config", string_arg(args, "config"))?;
+    if args.contains_key("max_diff_lines") && int_arg(args, "max_diff_lines").is_none() {
+        return Err(UniEditError::new(
+            "invalid_arguments",
+            "max_diff_lines must be an integer",
+        ));
+    }
     let patch_args = PatchArgs {
         file: Some(display_resolved(&file)),
         source: None,
         expect_hash: Some(require_string(args, "expect_hash")?.to_string()),
-        dry_run: args
-            .get("dry_run")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
+        dry_run: bool_arg(args, "dry_run")?.unwrap_or(false),
         max_diff_lines: int_arg(args, "max_diff_lines")
             .unwrap_or(semantic_diff::DEFAULT_MAX_DIFF_LINES),
         config: config_path.as_ref().map(|path| display_resolved(path)),
@@ -634,20 +827,20 @@ fn tool_resolve_patch(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
     let config_path = optional_absolute_path("config", string_arg(args, "config"))?;
     let diff = require_string(args, "diff")?;
     let expect_hash = string_arg(args, "expect_hash");
+    if args.contains_key("max_diff_lines") && int_arg(args, "max_diff_lines").is_none() {
+        return Err(UniEditError::new(
+            "invalid_arguments",
+            "max_diff_lines must be an integer",
+        ));
+    }
     let options = patch_resolver::ResolvePatchOptions {
-        commit: args
-            .get("commit")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
-        dry_run: args
-            .get("dry_run")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
+        commit: bool_arg(args, "commit")?.unwrap_or(false),
+        dry_run: bool_arg(args, "dry_run")?.unwrap_or(false),
         max_diff_lines: int_arg(args, "max_diff_lines"),
+        result_budget: Some(uni_edit_rs::publication::TYPED_RESULT_BUDGET_BYTES),
     };
     let loaded = profile::load_file(&file, config_path.as_ref())?;
-    let payload =
-        patch_resolver::resolve_patch_with(&loaded, diff, expect_hash, options)?;
+    let payload = patch_resolver::resolve_patch_with(&loaded, diff, expect_hash, options)?;
     let commit_write = options.commit && !options.dry_run;
     let exit = if commit_write {
         replace_cli::write_result_exit_code(&payload)
@@ -693,13 +886,16 @@ fn tool_apply(args: &Map<String, Value>, preview_command: bool) -> UeResult<(Val
     }
     let spec_text = require_string(args, "spec")?.to_string();
     reject_relative_spec_targets(&spec_text)?;
+    if args.contains_key("max_diff_lines") && int_arg(args, "max_diff_lines").is_none() {
+        return Err(UniEditError::new(
+            "invalid_arguments",
+            "max_diff_lines must be an integer",
+        ));
+    }
     let apply_args = ApplyArgs {
         spec: Some("-".to_string()),
         require_hash: true,
-        dry_run: args
-            .get("dry_run")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
+        dry_run: bool_arg(args, "dry_run")?.unwrap_or(false),
         max_diff_lines: int_arg(args, "max_diff_lines")
             .unwrap_or(semantic_diff::DEFAULT_MAX_DIFF_LINES),
         config: config_path.as_ref().map(|path| display_resolved(path)),
@@ -745,19 +941,28 @@ fn tool_apply_transactional(
             "the following arguments are required: edits",
         )
     })?;
-    let edits_array = edits_value.as_array().ok_or_else(|| {
-        UniEditError::new("invalid_arguments", "edits must be a JSON array")
-    })?;
+    let edits_array = edits_value
+        .as_array()
+        .ok_or_else(|| UniEditError::new("invalid_arguments", "edits must be a JSON array"))?;
     let edits = uni_edit_rs::transactional_apply::parse_tx_edits(edits_array)?;
+    // A non-string expect_hash must fail closed instead of reading as absent.
+    if args.contains_key("expect_hash") && string_arg(args, "expect_hash").is_none() {
+        return Err(UniEditError::new(
+            "invalid_arguments",
+            "expect_hash must be a non-empty string",
+        ));
+    }
+    if args.contains_key("max_diff_lines") && int_arg(args, "max_diff_lines").is_none() {
+        return Err(UniEditError::new(
+            "invalid_arguments",
+            "max_diff_lines must be an integer",
+        ));
+    }
     let expect_hash = string_arg(args, "expect_hash");
     let loaded = profile::load_file(&file, config_path.as_ref())?;
-    let dry_run = preview_command
-        || args
-            .get("dry_run")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-    let max_diff_lines = int_arg(args, "max_diff_lines")
-        .unwrap_or(semantic_diff::DEFAULT_MAX_DIFF_LINES);
+    let dry_run = preview_command || bool_arg(args, "dry_run")?.unwrap_or(false);
+    let max_diff_lines =
+        int_arg(args, "max_diff_lines").unwrap_or(semantic_diff::DEFAULT_MAX_DIFF_LINES);
     if dry_run {
         let payload = uni_edit_rs::transactional_apply::preview_transactional(
             loaded,
@@ -791,6 +996,7 @@ fn tool_apply_transactional(
         config_path.as_ref(),
         &edits,
         expect_hash,
+        Some(uni_edit_rs::publication::TYPED_RESULT_BUDGET_BYTES),
     )?;
     let projected = Value::Object(replace_cli::agent_write_result(&payload));
     Ok((
