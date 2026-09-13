@@ -92,6 +92,53 @@ pub fn publish_batch_with<I: PublicationIo>(
     }
 }
 
+/// Publish through the pre-write typed response budget check when the caller
+/// enforces the typed result budget, else through the plain batch path.
+pub fn publish_batch_optionally_budgeted(
+    batch: &PreparedBatch,
+    budget: Option<usize>,
+) -> UeResult<Map<String, Value>> {
+    if let Some(budget) = budget {
+        check_typed_batch_result_budget(batch, budget)?;
+    }
+    publish_batch(batch)
+}
+
+/// Refuse a batch whose serialized typed response would exceed the frozen
+/// result budget, before any staging or commit. The estimate simulates the
+/// success-path batch result (committed/unchanged statuses, candidate hashes,
+/// no error or recovery fields) and measures the raw payload with the same
+/// escaped duplication as the single-file estimator; the projected agent view
+/// only shrinks it, and a failure response can only add bounded status, error,
+/// and recovery text on top of this shape.
+pub fn check_typed_batch_result_budget(batch: &PreparedBatch, budget: usize) -> UeResult<()> {
+    let states = batch
+        .candidates
+        .iter()
+        .map(|candidate| {
+            let mut state = PlanState::new(candidate);
+            if candidate.changed() {
+                state.status = "committed".to_string();
+                state.result_sha256 = Some(candidate.candidate.profile.sha256.clone());
+            } else {
+                state.status = "unchanged".to_string();
+            }
+            state
+        })
+        .collect::<Vec<_>>();
+    let payload = batch_result(batch, &states, true, "committed", None, None, &[]);
+    let estimated = publication::typed_payload_estimate_bytes(&payload);
+    if estimated > budget {
+        return Err(UniEditError::new(
+            "response_too_large",
+            format!(
+                "typed batch result would serialize to about {estimated} bytes, exceeding the frozen {budget}-byte typed result budget; no files were modified. Split the batch or use the native CLI."
+            ),
+        ));
+    }
+    Ok(())
+}
+
 fn stage_all<I: PublicationIo>(
     batch: &PreparedBatch,
     states: &mut [PlanState],

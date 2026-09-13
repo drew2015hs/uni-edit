@@ -312,6 +312,81 @@ fn oversized_replacement_is_refused_before_write() {
 }
 
 #[test]
+fn legacy_spec_apply_oversized_response_is_refused_before_write() {
+    // R02: the legacy spec= apply entry must plan the typed response before
+    // publication like every budgeted write path; a response that cannot fit
+    // the frozen budget must never commit the write and then fail.
+    let mut server = Server::spawn();
+    let workspace = Workspace::new("r02-legacy-budget");
+    std::fs::write(workspace.file("a.txt"), "old\n").unwrap();
+    let (read_payload, is_error) = server.result_of(
+        "uni_edit_read",
+        json!({"file": workspace.abs("a.txt"), "lines": "1-1"}),
+    );
+    assert!(!is_error);
+    let spec = json!({
+        "file": workspace.abs("a.txt"),
+        "expect_hash": read_revision(&read_payload),
+        "edits": [{"type": "replace", "old": "old", "new": "x".repeat(70_000)}],
+    });
+    let (payload, is_error) = server.result_of(
+        "uni_edit_apply",
+        json!({"spec": serde_json::to_string(&spec).unwrap()}),
+    );
+    assert!(is_error, "oversized legacy apply response must be refused");
+    assert_eq!(payload["error"], json!("response_too_large"));
+    assert_eq!(
+        std::fs::read_to_string(workspace.file("a.txt")).unwrap(),
+        "old\n",
+        "the file must be unchanged after the budget refusal"
+    );
+}
+
+#[test]
+fn legacy_batch_apply_oversized_response_is_refused_before_write() {
+    // R02 (batch): a legacy v2 batch whose typed response cannot fit the
+    // frozen budget must be refused before any file is staged or committed.
+    let mut server = Server::spawn();
+    let workspace = Workspace::new("r02-legacy-batch");
+    let count = 120usize;
+    for index in 0..count {
+        std::fs::write(workspace.file(&format!("n{index:03}.txt")), "old\n").unwrap();
+    }
+    let (read_payload, is_error) = server.result_of(
+        "uni_edit_read",
+        json!({"file": workspace.abs("n000.txt"), "lines": "1-1"}),
+    );
+    assert!(!is_error);
+    let revision = read_revision(&read_payload);
+    let files: Vec<Value> = (0..count)
+        .map(|index| {
+            json!({
+                "file": workspace.abs(&format!("n{index:03}.txt")),
+                "expect_hash": revision,
+                "edits": [{"type": "replace", "old": "old", "new": "new"}],
+            })
+        })
+        .collect();
+    let spec = json!({"version": 2, "files": files});
+    let (payload, is_error) = server.result_of(
+        "uni_edit_apply",
+        json!({"spec": serde_json::to_string(&spec).unwrap()}),
+    );
+    assert!(is_error, "oversized batch response must be refused");
+    assert_eq!(payload["error"], json!("response_too_large"));
+    assert_eq!(
+        std::fs::read_to_string(workspace.file("n000.txt")).unwrap(),
+        "old\n",
+        "the first file must be unchanged after the budget refusal"
+    );
+    assert_eq!(
+        std::fs::read_to_string(workspace.file(&format!("n{:03}.txt", count - 1))).unwrap(),
+        "old\n",
+        "the last file must be unchanged after the budget refusal"
+    );
+}
+
+#[test]
 fn f02_unique_replace_without_revision_is_refused_over_stdio() {
     let mut server = Server::spawn();
     let workspace = Workspace::new("f02-stdio");

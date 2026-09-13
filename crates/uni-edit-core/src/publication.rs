@@ -508,17 +508,26 @@ pub fn typed_result_estimate_bytes(
             payload.insert(key.clone(), value.clone());
         }
     }
-    let payload_json =
-        String::from_utf8_lossy(&crate::jsonu::compact_json_line(&Value::Object(payload)))
-            .into_owned();
+    Ok(typed_payload_estimate_bytes(&payload))
+}
+
+/// Measure a response payload the way the typed envelope carries it: the
+/// payload JSON embedded as an escaped string and duplicated for
+/// structuredContent and content[0].text, plus the envelope overhead. Shared
+/// by the single-file and batch pre-write budget checks.
+pub fn typed_payload_estimate_bytes(payload: &Map<String, Value>) -> usize {
+    let payload_json = String::from_utf8_lossy(&crate::jsonu::compact_json_line(&Value::Object(
+        payload.clone(),
+    )))
+    .into_owned();
     // Embedding the payload JSON as a string escapes it once; the envelope
     // carries that escaped form twice (structuredContent and content text).
     let escaped_bytes = serde_json::to_string(&payload_json)
         .map(|value| value.len())
         .unwrap_or(usize::MAX);
-    Ok(escaped_bytes
+    escaped_bytes
         .saturating_mul(2)
-        .saturating_add(TYPED_ENVELOPE_OVERHEAD_BYTES))
+        .saturating_add(TYPED_ENVELOPE_OVERHEAD_BYTES)
 }
 
 /// Project a publication payload into the additive agent/typed write view:

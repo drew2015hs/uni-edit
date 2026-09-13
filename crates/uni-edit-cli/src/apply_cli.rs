@@ -65,6 +65,20 @@ pub fn apply_output_prepared(
     preview_command: bool,
     prepared: PreparedApply,
 ) -> UeResult<CommandOutput> {
+    apply_output_prepared_with_budget(args, preview_command, prepared, None)
+}
+
+/// Same pipeline with an optional pre-write typed response budget. Typed
+/// callers pass `TYPED_RESULT_BUDGET_BYTES` so single and batch writes are
+/// planned against the budget before the first publication step; a response
+/// that cannot fit can then never turn a committed operation into an
+/// ordinary failure.
+pub fn apply_output_prepared_with_budget(
+    args: ApplyArgs,
+    preview_command: bool,
+    prepared: PreparedApply,
+    budget: Option<usize>,
+) -> UeResult<CommandOutput> {
     if args.max_diff_lines < 1 {
         return Err(UniEditError::new(
             "invalid_arguments",
@@ -76,9 +90,13 @@ pub fn apply_output_prepared(
         PreparedApply::Single(candidate) if preview => {
             candidate.preview_payload(args.max_diff_lines)?
         }
-        PreparedApply::Single(candidate) => publication::publish_prepared(&candidate)?,
+        PreparedApply::Single(candidate) => {
+            publication::publish_prepared_optionally_budgeted(&candidate, budget)?
+        }
         PreparedApply::Batch(batch) if preview => batch.preview_payload(args.max_diff_lines)?,
-        PreparedApply::Batch(batch) => batch_publication::publish_batch(&batch)?,
+        PreparedApply::Batch(batch) => {
+            batch_publication::publish_batch_optionally_budgeted(&batch, budget)?
+        }
     };
     let batch = payload.get("batch").and_then(Value::as_bool) == Some(true);
     let exit = if preview {

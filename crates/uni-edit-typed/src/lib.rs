@@ -242,10 +242,21 @@ fn require_absolute_path(label: &str, value: &str) -> UeResult<PathBuf> {
     Ok(config::resolve_lexical(path))
 }
 
-fn optional_absolute_path(label: &str, value: Option<&str>) -> UeResult<Option<PathBuf>> {
+/// Strict optional path argument: a non-string value fails closed instead of
+/// silently reading as absent, so a mistyped `config` or `file` can never be
+/// ignored on the typed surface.
+fn optional_absolute_path(label: &str, value: Option<&Value>) -> UeResult<Option<PathBuf>> {
     match value {
         None => Ok(None),
-        Some(value) => Ok(Some(require_absolute_path(label, value)?)),
+        Some(value) => {
+            let text = value.as_str().ok_or_else(|| {
+                UniEditError::new(
+                    "invalid_arguments",
+                    format!("{label} must be a non-empty absolute path"),
+                )
+            })?;
+            Ok(Some(require_absolute_path(label, text)?))
+        }
     }
 }
 
@@ -417,8 +428,8 @@ fn tool_read(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
     ] {
         require_int_arg_if_present(args, key)?;
     }
-    let file = optional_absolute_path("file", string_arg(args, "file"))?;
-    let config_path = optional_absolute_path("config", string_arg(args, "config"))?;
+    let file = optional_absolute_path("file", args.get("file"))?;
+    let config_path = optional_absolute_path("config", args.get("config"))?;
     let insert_before = int_arg(args, "insert_before");
     if let Some(caret_line) = insert_before {
         if caret_line < 1 {
@@ -640,7 +651,7 @@ fn mint_read_token(
 
 fn tool_create(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
     let file = require_absolute_path("file", require_string(args, "file")?)?;
-    let config_path = optional_absolute_path("config", string_arg(args, "config"))?;
+    let config_path = optional_absolute_path("config", args.get("config"))?;
     let mut argv = vec!["create".to_string()];
     if let Some(config) = config_path.as_ref() {
         argv.push("--config".to_string());
@@ -664,7 +675,32 @@ fn tool_create(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
 
 fn tool_replace(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
     let file = require_absolute_path("file", require_string(args, "file")?)?;
-    let config_path = optional_absolute_path("config", string_arg(args, "config"))?;
+    let config_path = optional_absolute_path("config", args.get("config"))?;
+    // Mode dispatch needs typed arguments: a mistyped token, hash, payload,
+    // or occurrence must fail closed before any edit mode is chosen instead
+    // of silently reading as absent and selecting a different mode.
+    for key in [
+        "old",
+        "new",
+        "text",
+        "expect_hash",
+        "selection_token",
+        "candidate_token",
+        "successor_proof",
+    ] {
+        if args.contains_key(key) && string_arg(args, key).is_none() {
+            return Err(UniEditError::new(
+                "invalid_arguments",
+                format!("{key} must be a string"),
+            ));
+        }
+    }
+    if args.contains_key("occurrence") && int_arg(args, "occurrence").is_none() {
+        return Err(UniEditError::new(
+            "invalid_arguments",
+            "occurrence must be an integer",
+        ));
+    }
     if let Some(token) = string_arg(args, "candidate_token") {
         // Exclusive mode: file + candidate_token + text only.
         for key in [
@@ -704,6 +740,23 @@ fn tool_replace(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
         ));
     }
     if let Some(token) = string_arg(args, "selection_token") {
+        for key in [
+            "candidate_token",
+            "successor_proof",
+            "expect_hash",
+            "old",
+            "new",
+            "occurrence",
+        ] {
+            if args.contains_key(key) {
+                return Err(UniEditError::new(
+                    "invalid_arguments",
+                    format!(
+                        "selection_token replace is exclusive and cannot be combined with {key}"
+                    ),
+                ));
+            }
+        }
         let new_text = require_string(args, "text")?;
         let loaded = profile::load_file(&file, config_path.as_ref())?;
         let payload = selection_token::replace_with_selection_token(
@@ -724,6 +777,23 @@ fn tool_replace(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
         ));
     }
     if let Some(proof) = string_arg(args, "successor_proof") {
+        for key in [
+            "candidate_token",
+            "selection_token",
+            "expect_hash",
+            "old",
+            "new",
+            "occurrence",
+        ] {
+            if args.contains_key(key) {
+                return Err(UniEditError::new(
+                    "invalid_arguments",
+                    format!(
+                        "successor_proof replace is exclusive and cannot be combined with {key}"
+                    ),
+                ));
+            }
+        }
         let new_text = require_string(args, "text")?;
         let loaded = profile::load_file(&file, config_path.as_ref())?;
         let payload = successor_proof::replace_with_successor_proof(
@@ -743,18 +813,11 @@ fn tool_replace(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
             ),
         ));
     }
-    // A non-string expect_hash (number, null, object) must fail closed; it
-    // must never fall through into the quick-replace path.
-    if args.contains_key("expect_hash") && string_arg(args, "expect_hash").is_none() {
+    // text is the token/proof payload; the old/new modes must not mix it in.
+    if args.contains_key("text") {
         return Err(UniEditError::new(
             "invalid_arguments",
-            "expect_hash must be a non-empty string",
-        ));
-    }
-    if args.contains_key("occurrence") && int_arg(args, "occurrence").is_none() {
-        return Err(UniEditError::new(
-            "invalid_arguments",
-            "occurrence must be an integer",
+            "text is only valid with selection_token, candidate_token, or successor_proof",
         ));
     }
     let expect_hash = string_arg(args, "expect_hash");
@@ -807,7 +870,7 @@ fn tool_replace(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
 
 fn tool_patch(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
     let file = require_absolute_path("file", require_string(args, "file")?)?;
-    let config_path = optional_absolute_path("config", string_arg(args, "config"))?;
+    let config_path = optional_absolute_path("config", args.get("config"))?;
     if args.contains_key("max_diff_lines") && int_arg(args, "max_diff_lines").is_none() {
         return Err(UniEditError::new(
             "invalid_arguments",
@@ -835,7 +898,7 @@ fn tool_patch(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
 
 fn tool_resolve_patch(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
     let file = require_absolute_path("file", require_string(args, "file")?)?;
-    let config_path = optional_absolute_path("config", string_arg(args, "config"))?;
+    let config_path = optional_absolute_path("config", args.get("config"))?;
     let diff = require_string(args, "diff")?;
     let expect_hash = string_arg(args, "expect_hash");
     if args.contains_key("max_diff_lines") && int_arg(args, "max_diff_lines").is_none() {
@@ -882,7 +945,7 @@ fn tool_resolve_patch(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
 }
 
 fn tool_apply(args: &Map<String, Value>, preview_command: bool) -> UeResult<(Value, u8)> {
-    let config_path = optional_absolute_path("config", string_arg(args, "config"))?;
+    let config_path = optional_absolute_path("config", args.get("config"))?;
     let has_spec = string_arg(args, "spec").is_some();
     let has_file = string_arg(args, "file").is_some();
     let has_edits = args.get("edits").is_some();
@@ -928,10 +991,11 @@ fn tool_apply(args: &Map<String, Value>, preview_command: bool) -> UeResult<(Val
             .first()
             .map(|candidate| candidate.loaded.path.clone()),
     };
-    let (payload, exit) = into_result(apply_cli::apply_output_prepared(
+    let (payload, exit) = into_result(apply_cli::apply_output_prepared_with_budget(
         apply_args,
         preview_command,
         prepared,
+        Some(uni_edit_rs::publication::TYPED_RESULT_BUDGET_BYTES),
     ))?;
     if let Some(path) = resolved.as_ref() {
         Ok((with_resolved_path(payload, path), exit))
@@ -1021,8 +1085,8 @@ fn cli_tool(
     command: &str,
     run: fn(&[String]) -> UeResult<uni_edit_cli::CommandOutput>,
 ) -> UeResult<(Value, u8)> {
-    let file = optional_absolute_path("file", string_arg(args, "file"))?;
-    let config_path = optional_absolute_path("config", string_arg(args, "config"))?;
+    let file = optional_absolute_path("file", args.get("file"))?;
+    let config_path = optional_absolute_path("config", args.get("config"))?;
     let mut argv = vec![command.to_string()];
     if let Some(config) = config_path.as_ref() {
         argv.push("--config".to_string());

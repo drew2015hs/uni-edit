@@ -504,6 +504,94 @@ managed = true
 }
 
 #[test]
+fn replace_modes_fail_closed_on_mistyped_or_mixed_arguments() {
+    // R03: mode dispatch must validate argument types and exclusivity before
+    // any operation; a caller-supplied condition may never be silently
+    // dropped so a request the caller expected to be refused still writes.
+    let workspace = Workspace::new("replace-arg-modes");
+    std::fs::write(workspace.path.join("a.txt"), "old\n").unwrap();
+    let (token, revision) = read_token(&workspace, "a.txt", "1-1");
+    let before = std::fs::read(workspace.path.join("a.txt")).unwrap();
+
+    // A selection token excludes every other edit mode, even a hash that
+    // currently matches the file: mixing is refused, not reconciled.
+    let (payload, is_error) = workspace.call(
+        "uni_edit_replace",
+        json!({
+            "file": wp(&workspace, "a.txt"),
+            "selection_token": token,
+            "text": "new\n",
+            "expect_hash": revision,
+        }),
+    );
+    assert!(is_error, "{payload}");
+    assert_eq!(payload["error"], json!("invalid_arguments"));
+    assert_eq!(std::fs::read(workspace.path.join("a.txt")).unwrap(), before);
+
+    // ... and a stray successor proof.
+    let (payload, is_error) = workspace.call(
+        "uni_edit_replace",
+        json!({
+            "file": wp(&workspace, "a.txt"),
+            "selection_token": token,
+            "text": "new\n",
+            "successor_proof": "uesp1.invalid.invalid",
+        }),
+    );
+    assert!(is_error, "{payload}");
+    assert_eq!(payload["error"], json!("invalid_arguments"));
+    assert_eq!(std::fs::read(workspace.path.join("a.txt")).unwrap(), before);
+
+    // A non-string config must fail closed instead of reading as absent and
+    // falling back to discovery.
+    let (payload, is_error) = workspace.call(
+        "uni_edit_replace",
+        json!({
+            "file": wp(&workspace, "a.txt"),
+            "old": "old",
+            "new": "new",
+            "expect_hash": revision,
+            "config": 42,
+        }),
+    );
+    assert!(is_error, "{payload}");
+    assert_eq!(payload["error"], json!("invalid_arguments"));
+    assert_eq!(std::fs::read(workspace.path.join("a.txt")).unwrap(), before);
+
+    // A non-string candidate token must fail closed instead of falling into
+    // the ordinary old/new replace.
+    let (payload, is_error) = workspace.call(
+        "uni_edit_replace",
+        json!({
+            "file": wp(&workspace, "a.txt"),
+            "old": "old",
+            "new": "new",
+            "expect_hash": revision,
+            "candidate_token": 42,
+        }),
+    );
+    assert!(is_error, "{payload}");
+    assert_eq!(payload["error"], json!("invalid_arguments"));
+    assert_eq!(std::fs::read(workspace.path.join("a.txt")).unwrap(), before);
+
+    // The unchanged file still accepts the plain revision-bound replace.
+    let (payload, is_error) = workspace.call(
+        "uni_edit_replace",
+        json!({
+            "file": wp(&workspace, "a.txt"),
+            "old": "old",
+            "new": "new",
+            "expect_hash": revision,
+        }),
+    );
+    assert!(!is_error, "{payload}");
+    assert_eq!(
+        std::fs::read(workspace.path.join("a.txt")).unwrap(),
+        b"new\n"
+    );
+}
+
+#[test]
 fn relative_paths_are_rejected_on_typed_surface() {
     let workspace = Workspace::new("absolute-only");
     std::fs::write(
