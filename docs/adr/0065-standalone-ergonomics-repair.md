@@ -91,9 +91,10 @@ exactly, so both numbers come from one binary):
 The CLI's `agent_patch_preview` projection is promoted to a shared function.
 Typed `resolve_patch` dry-run responses keep `profile_changes`, `diff`,
 `resolved_diff`, `evidence`, `candidate_revision`, and resolver-specific
-fields, and drop the full `before_profile` / `profile` maps. CLI
-`resolve-patch --json` keeps the full payload; `--agent` uses the projection,
-matching `patch`. No new verbosity switch is added.
+fields, and drop the full `before_profile` / `profile` maps.
+`resolve_patch` exists only on the typed surface. Its dry-run uses the same
+projection as CLI `patch --agent`; the full profile payload remains available
+through CLI `patch --json`. No new verbosity switch is added.
 
 Measured on Windows x86_64 (debug stdio harness, one-line resolved preview,
 `@@ -2 +2 @@` over a three-line file): 5254 bytes before, 2306 bytes after
