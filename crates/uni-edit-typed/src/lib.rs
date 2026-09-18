@@ -109,14 +109,99 @@ fn tools_call(params: Option<&Value>) -> Result<Value, Value> {
     })
 }
 
+/// Hard cap for the one-line content summary (A80/P4); the summary is
+/// display text for legacy clients, never a data channel.
+const MAX_CONTENT_SUMMARY_BYTES: usize = 195;
+
 fn tool_result(payload: Value, exit: u8) -> Value {
-    let text =
-        String::from_utf8_lossy(&uni_edit_rs::jsonu::compact_json_line(&payload)).to_string();
+    let text = if legacy_content_text() {
+        String::from_utf8_lossy(&uni_edit_rs::jsonu::compact_json_line(&payload)).to_string()
+    } else {
+        content_summary(&payload)
+    };
     json!({
         "content": [{"type": "text", "text": text}],
         "structuredContent": payload,
         "isError": exit != 0,
     })
+}
+
+/// Legacy opt-out (A80/P4): `UNI_EDIT_TYPED_LEGACY_TEXT=1` restores the full
+/// payload JSON copy in `content[0].text` for clients that predate
+/// structuredContent support. Default off.
+fn legacy_content_text() -> bool {
+    std::env::var_os("UNI_EDIT_TYPED_LEGACY_TEXT").is_some_and(|value| value == "1")
+}
+
+/// One-line summary derived from the payload: modern clients read
+/// `structuredContent`, so `content[0].text` carries only the fields needed
+/// to chain calls. Missing fields are omitted; the line never contains
+/// newlines, braces, or more than `MAX_CONTENT_SUMMARY_BYTES` bytes.
+fn content_summary(payload: &Value) -> String {
+    let Some(object) = payload.as_object() else {
+        return "ok".to_string();
+    };
+    if object.get("ok").and_then(Value::as_bool) == Some(false)
+        && object.get("error").and_then(Value::as_str).is_some()
+    {
+        let code = object
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        let message = object
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        return truncate_summary(&format!("error={code} {message}"));
+    }
+    let mut parts = vec!["ok".to_string()];
+    if let Some(revision) = object.get("revision").and_then(Value::as_str) {
+        parts.push(format!("revision={}", &revision[..revision.len().min(12)]));
+    }
+    if let Some(changed) = object.get("changed").and_then(Value::as_bool) {
+        parts.push(format!("changed={changed}"));
+    }
+    if let Some(path) = object.get("resolved_path").and_then(Value::as_str) {
+        parts.push(format!("path={}", strip_verbatim_prefix(path)));
+    }
+    if let Some(lines) = object.get("lines").and_then(Value::as_array) {
+        parts.push(format!("lines={}", lines.len()));
+    }
+    if let Some(candidate) = object.get("candidate_revision").and_then(Value::as_str) {
+        parts.push(format!(
+            "candidate_revision={}",
+            &candidate[..candidate.len().min(12)]
+        ));
+    }
+    if object.contains_key("successor_proof_omitted") {
+        parts.push("successor_proof=omitted".to_string());
+    } else if object
+        .get("successor_proof")
+        .and_then(Value::as_str)
+        .is_some()
+    {
+        parts.push("successor_proof=present".to_string());
+    }
+    truncate_summary(&parts.join(" "))
+}
+
+fn truncate_summary(text: &str) -> String {
+    if text.len() <= MAX_CONTENT_SUMMARY_BYTES {
+        return text.to_string();
+    }
+    let mut end = MAX_CONTENT_SUMMARY_BYTES;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_string()
+}
+
+/// Windows lexical resolution can yield `\\?\`-prefixed verbatim paths; the
+/// summary is display text and shows the plain form.
+fn strip_verbatim_prefix(path: &str) -> &str {
+    path.strip_prefix(r"\\?\UNC\")
+        .or_else(|| path.strip_prefix(r"\\?\"))
+        .unwrap_or(path)
 }
 
 fn error_json(error: &UniEditError) -> Value {
@@ -143,8 +228,10 @@ fn error_json(error: &UniEditError) -> Value {
     Value::Object(payload)
 }
 
-/// Frozen E0 typed result budget: the full JSON-RPC response line, including
-/// the content/structuredContent duplication (corpus/typed_contract.json).
+/// Frozen E0 typed result budget: the full JSON-RPC response line
+/// (corpus/typed_contract.json). Since A80/P4 the line carries the payload
+/// once plus a one-line summary (or a legacy full copy under
+/// UNI_EDIT_TYPED_LEGACY_TEXT=1), so the same budget strictly widened.
 pub const MAX_TYPED_RESULT_BYTES: usize = 65_536;
 
 fn enforce_result_budget(result: &Value) -> UeResult<()> {

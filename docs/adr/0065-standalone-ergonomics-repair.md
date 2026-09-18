@@ -77,11 +77,14 @@ previous full-JSON copy for clients that depend on it. The
 whole response line.
 
 Measured on Windows x86_64 (debug stdio harness, 20-line read, LF file,
-same workspace; escaped per-response byte metering):
+same workspace; the legacy env flag reproduces the pre-change framing
+exactly, so both numbers come from one binary):
 
-- Before: read 20 lines `content+structuredContent` per-response bytes =
-  2 x payload + framing (recorded below when P4 lands).
-- After: one payload plus a summary line (recorded below when P4 lands).
+- Before (UNI_EDIT_TYPED_LEGACY_TEXT=1, byte-identical to the old default):
+  4309 response-line bytes; the payload JSON appears twice.
+- After (default summary): 2205 response-line bytes (-48.9%);
+  `content[0].text` is the single line `ok revision=<12 hex> path=<plain
+  path without the \\?\ verbatim prefix> lines=20`.
 
 ### resolve_patch previews use the agent projection (A80/P5)
 

@@ -87,6 +87,7 @@
     "candidate_token_max_bytes": 1024,
     "successor_proof_max_bytes": 512,
     "typed_result_max_bytes": 65536,
+    "content_text": "one-line summary derived from structuredContent (A80); the full JSON copy in content[0].text is restored only by UNI_EDIT_TYPED_LEGACY_TEXT=1",
     "max_candidates_per_match": 8,
     "resolver_window_lines": 10,
     "resolver_window_bytes": 8192,

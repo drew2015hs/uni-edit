@@ -22,7 +22,15 @@ struct Server {
 
 impl Server {
     fn spawn() -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_uni-edit-mcp"))
+        Self::spawn_with_env(&[])
+    }
+
+    fn spawn_with_env(extra_env: &[(&str, &str)]) -> Self {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_uni-edit-mcp"));
+        for (key, value) in extra_env {
+            command.env(key, value);
+        }
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -760,4 +768,100 @@ fn run_workflow(workflow: &str) -> (usize, u128, usize) {
         other => panic!("unknown workflow {other}"),
     }
     (server.calls, server.max_call_ms, server.max_response_bytes)
+}
+
+#[test]
+fn content_text_is_a_one_line_summary_and_legacy_text_restores_the_json() {
+    // A80/P4: modern clients read structuredContent, so content[0].text is a
+    // one-line summary; UNI_EDIT_TYPED_LEGACY_TEXT=1 restores the full copy.
+    let mut server = Server::spawn();
+    let workspace = Workspace::new("content-summary");
+    std::fs::write(workspace.file("a.txt"), "alpha\nbeta\ngamma\n").unwrap();
+
+    fn content_text(response: &Value) -> String {
+        response["result"]["content"][0]["text"]
+            .as_str()
+            .expect("content text")
+            .to_string()
+    }
+    fn assert_summary(text: &str) {
+        assert!(!text.contains('{'), "summary must be brace-free: {text}");
+        assert!(!text.contains('\n'), "summary must be one line: {text:?}");
+        assert!(!text.contains('\r'), "summary must be one line: {text:?}");
+        assert!(
+            text.len() < 200,
+            "summary too long ({}): {text}",
+            text.len()
+        );
+    }
+
+    let response = server.call(
+        "uni_edit_read",
+        json!({"file": workspace.abs("a.txt"), "lines": "1-3"}),
+    );
+    let revision = response["result"]["structuredContent"]["revision"]
+        .as_str()
+        .expect("read revision")
+        .to_string();
+    let text = content_text(&response);
+    assert_summary(&text);
+    assert!(text.starts_with("ok revision="), "{text}");
+    assert!(text.contains("lines=3"), "{text}");
+    assert!(text.contains("path="), "{text}");
+    assert!(
+        !text.contains(r"\\?\"),
+        "verbatim prefix must not leak: {text}"
+    );
+
+    let response = server.call(
+        "uni_edit_replace",
+        json!({
+            "file": workspace.abs("a.txt"),
+            "old": "beta",
+            "new": "BETA",
+            "expect_hash": revision
+        }),
+    );
+    let text = content_text(&response);
+    assert_summary(&text);
+    assert!(text.contains("changed=true"), "{text}");
+    assert!(text.contains("successor_proof="), "{text}");
+
+    let response = server.call(
+        "uni_edit_create",
+        json!({"file": workspace.abs("summary-new.txt"), "content": "created\n"}),
+    );
+    let text = content_text(&response);
+    assert_summary(&text);
+    assert!(text.contains("revision="), "{text}");
+
+    let revision = response["result"]["structuredContent"]["revision"]
+        .as_str()
+        .expect("create revision")
+        .to_string();
+    let response = server.call(
+        "uni_edit_replace",
+        json!({
+            "file": workspace.abs("summary-new.txt"),
+            "old": "missing",
+            "new": "found",
+            "expect_hash": revision
+        }),
+    );
+    let text = content_text(&response);
+    assert_summary(&text);
+    assert!(text.starts_with("error=target_not_found "), "{text}");
+
+    // Legacy opt-out: the content text is exactly the payload JSON again.
+    let mut legacy = Server::spawn_with_env(&[("UNI_EDIT_TYPED_LEGACY_TEXT", "1")]);
+    let response = legacy.call(
+        "uni_edit_read",
+        json!({"file": workspace.abs("a.txt"), "lines": "1-3"}),
+    );
+    let text = content_text(&response);
+    let structured = response["result"]["structuredContent"].clone();
+    assert_eq!(
+        serde_json::from_str::<Value>(&text).expect("legacy text is the payload JSON"),
+        structured
+    );
 }
