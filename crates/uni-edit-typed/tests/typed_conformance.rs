@@ -2105,6 +2105,28 @@ fn e71_apply_overlapping_candidate_tokens_fail_closed() {
     assert_eq!(std::fs::read(workspace.path.join("a.txt")).unwrap(), before);
 }
 
+#[test]
+fn create_succeeds_without_workspace_config() {
+    // The report's failing entry point: uni_edit_create in a directory with
+    // no .uni-edit.toml must succeed, not fail concurrent_modification.
+    let serial = TEMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let path = std::env::temp_dir().join(format!("uni-edit-typed-noconfig-{serial}"));
+    let _ = std::fs::remove_dir_all(&path);
+    std::fs::create_dir_all(&path).unwrap();
+    let workspace = Workspace { path };
+
+    let (payload, is_error) = workspace.call(
+        "uni_edit_create",
+        json!({"file": wp(&workspace, "typed-new.txt"), "content": "created without config\n"}),
+    );
+    assert!(!is_error, "{payload}");
+    assert_eq!(payload["ok"], json!(true));
+    assert_eq!(
+        std::fs::read(workspace.path.join("typed-new.txt")).unwrap(),
+        b"created without config\n"
+    );
+}
+
 fn base64url_encode(data: &[u8]) -> String {
     use base64::Engine;
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(data)

@@ -250,3 +250,110 @@ fn ordinary_real_io_remains_usable_after_fault_wrappers() {
     create_exclusive_verified_with(&path, b"ok\n", &mut io, |_| Ok(())).unwrap();
     assert_eq!(fs::read(path).unwrap(), b"ok\n");
 }
+
+struct ConfigRewritingIo {
+    inner: RealCreationIo,
+    config_path: PathBuf,
+    reloaded: bool,
+}
+
+impl ConfigRewritingIo {
+    fn new(config_path: PathBuf) -> Self {
+        Self {
+            inner: RealCreationIo::default(),
+            config_path,
+            reloaded: false,
+        }
+    }
+}
+
+impl CreationIo for ConfigRewritingIo {
+    type Handle = File;
+
+    fn open_exclusive(&mut self, path: &Path) -> UeResult<Self::Handle> {
+        self.inner.open_exclusive(path)
+    }
+
+    fn write_chunk(
+        &mut self,
+        path: &Path,
+        handle: &mut Self::Handle,
+        data: &[u8],
+    ) -> UeResult<usize> {
+        self.inner.write_chunk(path, handle, data)
+    }
+
+    fn sync_data(&mut self, path: &Path, handle: &mut Self::Handle) -> UeResult<()> {
+        self.inner.sync_data(path, handle)
+    }
+
+    fn snapshot_handle(
+        &mut self,
+        path: &Path,
+        handle: &Self::Handle,
+    ) -> UeResult<MetadataSnapshot> {
+        self.inner.snapshot_handle(path, handle)
+    }
+
+    fn close_handle(&mut self, path: &Path, handle: Self::Handle) -> UeResult<()> {
+        self.inner.close_handle(path, handle)
+    }
+
+    fn reload(&mut self, path: &Path) -> UeResult<FileSnapshot> {
+        // Rewrite the active configuration between the exclusive write and
+        // the validate callback, mimicking an external editor touching
+        // .uni-edit.toml while create is in flight.
+        if !self.reloaded {
+            self.reloaded = true;
+            fs::write(
+                &self.config_path,
+                "[defaults]\nencoding = \"utf-8\"\nnewline = \"crlf\"\nmanaged = true\n",
+            )
+            .unwrap();
+        }
+        self.inner.reload(path)
+    }
+
+    fn cleanup_owned(
+        &mut self,
+        path: &Path,
+        expected_raw: &[u8],
+        expected_metadata: Option<&MetadataSnapshot>,
+    ) -> UeResult<bool> {
+        self.inner
+            .cleanup_owned(path, expected_raw, expected_metadata)
+    }
+}
+
+#[test]
+fn stale_config_during_create_still_fails_and_rolls_back() {
+    // Regression guard for the A80 root-cause fix: making discover_config
+    // stable for absent targets must not disable the concurrent-config
+    // guard. A real config rewrite mid-create still fails closed and the
+    // created file is removed.
+    let workspace = Workspace::new();
+    let config_path = workspace.path.join(".uni-edit.toml");
+    fs::write(
+        &config_path,
+        "[defaults]\nencoding = \"utf-8\"\nnewline = \"preserve\"\nmanaged = true\n",
+    )
+    .unwrap();
+    let target = workspace.path.join("fresh.txt");
+    let data = b"hello\n";
+
+    let (loaded_config, rule) = uni_edit_rs::profile::resolve_config_rule(&target, None).unwrap();
+    let candidate =
+        uni_edit_rs::profile::load_raw_file(target.clone(), data.to_vec(), loaded_config, rule)
+            .unwrap();
+
+    let mut io = ConfigRewritingIo::new(config_path);
+    let error = create_exclusive_verified_with(&target, data, &mut io, |_| {
+        uni_edit_rs::publication::assert_configuration_unchanged(&candidate)
+    })
+    .unwrap_err();
+    assert_eq!(error.code, "concurrent_modification");
+    assert!(
+        !target.exists(),
+        "rolled-back create must remove the target"
+    );
+}

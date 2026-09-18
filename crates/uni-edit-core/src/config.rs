@@ -221,10 +221,15 @@ pub fn discover_config(start_path: &Path, explicit: Option<&PathBuf>) -> UeResul
     if let Some(explicit_path) = explicit {
         return load_config(&resolve_lexical(explicit_path), true);
     }
-    let mut current = resolve_lexical(start_path);
-    if current.is_file() {
-        current = current.parent().map(Path::to_path_buf).unwrap_or(current);
-    }
+    let resolved = resolve_lexical(start_path);
+    let current = if resolved.is_dir() {
+        resolved.clone()
+    } else {
+        resolved
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| resolved.clone())
+    };
     let mut cursor = Some(current.clone());
     while let Some(directory) = cursor {
         let candidate = directory.join(".uni-edit.toml");
@@ -579,4 +584,36 @@ fn rule_reachability_issues(config: &Config) -> Vec<Value> {
         }
     }
     issues
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn discover_config_root_dir_is_stable_across_target_creation() {
+        let root = std::env::temp_dir().join(format!(
+            "uni-edit-discover-stability-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let target = root.join("new.txt");
+
+        let before_create = discover_config(&target, None).unwrap();
+        assert!(before_create.config_path.is_none());
+        std::fs::write(&target, b"hello\n").unwrap();
+        let after_create = discover_config(&target, None).unwrap();
+
+        assert_eq!(
+            resolve_lexical(&before_create.root_dir),
+            resolve_lexical(&after_create.root_dir)
+        );
+        assert_eq!(
+            resolve_lexical(&before_create.root_dir),
+            resolve_lexical(&root)
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
