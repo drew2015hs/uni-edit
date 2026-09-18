@@ -18,7 +18,7 @@ use uni_edit_cli::create_cli;
 use uni_edit_cli::diagnostic_cli;
 use uni_edit_cli::diff_cli;
 use uni_edit_cli::doctor_cli;
-use uni_edit_cli::entry::error_next_action;
+use uni_edit_cli::entry::{NextActionContext, Surface, error_next_action};
 use uni_edit_cli::patch_cli::{self, PatchArgs};
 use uni_edit_cli::replace_cli;
 use uni_edit_rs::candidate_token;
@@ -126,7 +126,14 @@ fn error_json(error: &UniEditError) -> Value {
     payload.insert("message".to_string(), json!(error.message.clone()));
     payload.insert(
         "next_action".to_string(),
-        json!(error_next_action(&error.code, false, false)),
+        json!(error_next_action(
+            &error.code,
+            NextActionContext {
+                surface: Surface::Typed,
+                find_read: false,
+                continuation_read: false,
+            }
+        )),
     );
     for (key, value) in &error.details {
         if !payload.contains_key(key) {

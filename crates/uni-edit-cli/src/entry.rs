@@ -553,7 +553,221 @@ pub fn emit_payload(payload: &Value, agent: bool, json_mode: bool) {
     println!("{}", serde_json::to_string_pretty(payload).unwrap());
 }
 
-pub fn error_next_action(code: &str, find_read: bool, continuation_read: bool) -> String {
+/// Which caller surface an error response is rendered for: recovery wording
+/// names CLI flags on the CLI and typed tool/argument names on the typed MCP
+/// surface, because a model cannot execute `--agent` or `--json` inside a
+/// tools/call (A80).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Surface {
+    Cli,
+    Typed,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NextActionContext {
+    pub surface: Surface,
+    pub find_read: bool,
+    pub continuation_read: bool,
+}
+
+pub fn error_next_action(code: &str, context: NextActionContext) -> String {
+    match context.surface {
+        Surface::Cli => cli_next_action(code, context),
+        Surface::Typed => typed_next_action(code),
+    }
+}
+
+/// Every error code with dedicated recovery wording. Tests iterate this
+/// table so a new code cannot ship without a typed-surface wording review.
+pub fn next_action_error_codes() -> &'static [&'static str] {
+    &[
+        "hash_required",
+        "hash_mismatch",
+        "concurrent_modification",
+        "ambiguous_match",
+        "occurrence_out_of_range",
+        "span_mismatch",
+        "span_out_of_range",
+        "target_not_found",
+        "read_budget_exceeded",
+        "continuation_too_large",
+        "invalid_continuation",
+        "unsupported_continuation_version",
+        "continuation_path_mismatch",
+        "continuation_policy_mismatch",
+        "continuation_scope_mismatch",
+        "stale_continuation",
+        "overlapping_edit",
+        "duplicate_edit_range",
+        "mixed_revision",
+        "invalid_arguments",
+        "invalid_edit",
+        "invalid_spec",
+        "unsupported_edit",
+        "relative_path_rejected",
+        "config_not_found",
+        "invalid_config",
+        "path_outside_root",
+        "path_exists",
+        "parent_not_found",
+        "policy_conflict",
+        "content_read_failed",
+        "input_bom_not_allowed",
+        "create_recovery_required",
+        "proposal_exists",
+        "patch_read_failed",
+        "patch_resolve_window_exceeded",
+        "patch_resolve_failed",
+        "invalid_patch",
+        "unsupported_patch_operation",
+        "patch_context_mismatch",
+        "patch_coordinate_mismatch",
+        "patch_no_change",
+        "patch_eof_mismatch",
+        "patch_overlap",
+        "patch_too_large",
+        "ambiguous_encoding",
+        "uncertain_encoding",
+        "quick_replace_not_allowed",
+        "not_git_repository",
+    ]
+}
+
+fn typed_next_action(code: &str) -> String {
+    if matches!(code, "hash_required" | "hash_mismatch") {
+        return "Call uni_edit_read on this file, then retry with expect_hash set to the returned revision."
+            .to_string();
+    }
+    if code == "concurrent_modification" {
+        return "The active .uni-edit.toml changed during the operation. Confirm the configuration, then re-read (existing file) or retry create (new file)."
+            .to_string();
+    }
+    if code == "ambiguous_match" {
+        return "Choose one of the reported locations and retry with occurrence set.".to_string();
+    }
+    if code == "occurrence_out_of_range" {
+        return "Choose a reported occurrence between 1 and matches, then retry.".to_string();
+    }
+    if matches!(code, "span_mismatch" | "span_out_of_range") {
+        return "Call uni_edit_read on this file and mint a fresh selection token for the current revision."
+            .to_string();
+    }
+    if code == "target_not_found" {
+        return "old text must match the file byte-for-byte including indentation; re-read the exact lines with uni_edit_read and copy them verbatim."
+            .to_string();
+    }
+    if code == "read_budget_exceeded" {
+        return "Retry the read with higher max_bytes or max_tokens so the required response fits."
+            .to_string();
+    }
+    if matches!(
+        code,
+        "continuation_too_large"
+            | "invalid_continuation"
+            | "unsupported_continuation_version"
+            | "continuation_path_mismatch"
+            | "continuation_policy_mismatch"
+            | "continuation_scope_mismatch"
+            | "stale_continuation"
+    ) {
+        return "Start a fresh bounded uni_edit_read for the target and continue from its new revision and token."
+            .to_string();
+    }
+    if matches!(
+        code,
+        "overlapping_edit" | "duplicate_edit_range" | "mixed_revision"
+    ) {
+        return "Call uni_edit_read once, choose non-overlapping spans on that same revision, then retry the transactional apply."
+            .to_string();
+    }
+    if matches!(
+        code,
+        "invalid_arguments" | "invalid_edit" | "invalid_spec" | "unsupported_edit"
+    ) {
+        return "Check the tool arguments against the reported schema issue, then retry."
+            .to_string();
+    }
+    if code == "relative_path_rejected" {
+        return "Pass an absolute filesystem path for file/config (or every apply-spec target); relative paths are rejected on the typed MCP surface."
+            .to_string();
+    }
+    if code == "config_not_found" {
+        return "Run `uni-edit init --scan` in a shell to generate a configuration proposal; the typed surface cannot initialize configuration."
+            .to_string();
+    }
+    if code == "invalid_config" {
+        return "Fix the reported .uni-edit.toml issue, then retry; uni-edit config check in a shell prints the same diagnostics."
+            .to_string();
+    }
+    if code == "not_git_repository" {
+        return "This directory is not a git repository; diff and verify --changed are unavailable. Use uni_edit_read to confirm the current content."
+            .to_string();
+    }
+    if code == "quick_replace_not_allowed" {
+        return "Call uni_edit_read on this file, then uni_edit_replace with expect_hash set to the returned revision (or a selection_token / successor_proof)."
+            .to_string();
+    }
+    if code == "path_outside_root" {
+        return "Use a path inside the configured repository root or select the intended config."
+            .to_string();
+    }
+    if code == "path_exists" {
+        return "Choose an absent path for create, or call uni_edit_read on the existing file and use a verified write tool."
+            .to_string();
+    }
+    if code == "parent_not_found" {
+        return "Create or select the intended parent directory, then retry create.".to_string();
+    }
+    if code == "policy_conflict" {
+        return "Use the configured encoding/newline, or update the explicit path rule before retrying."
+            .to_string();
+    }
+    if code == "content_read_failed" {
+        return "Provide readable UTF-8 content for the content argument, then retry.".to_string();
+    }
+    if code == "input_bom_not_allowed" {
+        return "Remove the input BOM and select the output BOM through the encoding policy."
+            .to_string();
+    }
+    if code == "create_recovery_required" {
+        return "Inspect the retained target before deciding whether to keep, move, or remove it."
+            .to_string();
+    }
+    if code == "proposal_exists" {
+        return "Review the existing proposal or choose a different output path.".to_string();
+    }
+    if code == "patch_read_failed" {
+        return "Pass the unified diff as the diff argument string, then retry.".to_string();
+    }
+    if matches!(
+        code,
+        "patch_resolve_window_exceeded" | "patch_resolve_failed"
+    ) {
+        return "Call uni_edit_read to re-anchor the changed lines, then regenerate a strict unified diff for the current revision."
+            .to_string();
+    }
+    if matches!(
+        code,
+        "invalid_patch"
+            | "unsupported_patch_operation"
+            | "patch_context_mismatch"
+            | "patch_coordinate_mismatch"
+            | "patch_no_change"
+            | "patch_eof_mismatch"
+            | "patch_overlap"
+            | "patch_too_large"
+    ) {
+        return "Regenerate one strict unified diff for this exact revision, then retry without fuzz."
+            .to_string();
+    }
+    if matches!(code, "ambiguous_encoding" | "uncertain_encoding") {
+        return "Set an explicit encoding rule; for existing files review the prior read's encoding_evidence, then retry."
+            .to_string();
+    }
+    "Inspect the error and message fields; no automatic recovery applies.".to_string()
+}
+
+fn cli_next_action(code: &str, context: NextActionContext) -> String {
     if matches!(
         code,
         "hash_required" | "hash_mismatch" | "concurrent_modification"
@@ -561,10 +775,10 @@ pub fn error_next_action(code: &str, find_read: bool, continuation_read: bool) -
         return "Re-read the target with read --agent, then retry with its new revision."
             .to_string();
     }
-    if find_read && matches!(code, "ambiguous_match" | "occurrence_out_of_range") {
+    if context.find_read && matches!(code, "ambiguous_match" | "occurrence_out_of_range") {
         return "Refine read --find or select a reported --occurrence N, then retry.".to_string();
     }
-    if find_read && code == "target_not_found" {
+    if context.find_read && code == "target_not_found" {
         return "Check the exact case-sensitive literal and retry read --find with a broader anchor."
             .to_string();
     }
@@ -579,11 +793,11 @@ pub fn error_next_action(code: &str, find_read: bool, continuation_read: bool) -
         return "Read a wider focused range with --agent, make the anchor unique, and retry."
             .to_string();
     }
-    if continuation_read && code == "read_budget_exceeded" {
+    if context.continuation_read && code == "read_budget_exceeded" {
         return "Start a fresh ordinary read for the reported line with deliberately higher structured-output limits."
             .to_string();
     }
-    if find_read && code == "read_budget_exceeded" {
+    if context.find_read && code == "read_budget_exceeded" {
         return "Re-run read --find with deliberately higher reported --max-bytes or --max-tokens so the complete matched line span fits."
             .to_string();
     }
@@ -685,6 +899,10 @@ pub fn error_next_action(code: &str, find_read: bool, continuation_read: bool) -
         return "Set an explicit encoding rule; for existing files review the prior read's encoding_evidence, then retry."
             .to_string();
     }
+    if code == "quick_replace_not_allowed" {
+        return "Use read --agent first, then replace with --expect-hash (or a selection token); quick replace stays opt-in per rule."
+            .to_string();
+    }
     "Retry with --json and inspect the reported file profile or verification issue.".to_string()
 }
 
@@ -702,7 +920,14 @@ pub fn emit_cli_error(error: &UniEditError, argv: &[String]) {
     payload.insert("message".to_string(), json!(error.message));
     payload.insert(
         "next_action".to_string(),
-        json!(error_next_action(&error.code, find_read, continuation_read)),
+        json!(error_next_action(
+            &error.code,
+            NextActionContext {
+                surface: Surface::Cli,
+                find_read,
+                continuation_read,
+            }
+        )),
     );
     for (key, value) in &error.details {
         if !payload.contains_key(key) {
@@ -720,5 +945,68 @@ pub fn emit_cli_error(error: &UniEditError, argv: &[String]) {
         );
     } else {
         eprintln!("{}: {}", error.code, error.message);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn typed_action(code: &str) -> String {
+        error_next_action(
+            code,
+            NextActionContext {
+                surface: Surface::Typed,
+                find_read: false,
+                continuation_read: false,
+            },
+        )
+    }
+
+    fn cli_action(code: &str) -> String {
+        error_next_action(
+            code,
+            NextActionContext {
+                surface: Surface::Cli,
+                find_read: false,
+                continuation_read: false,
+            },
+        )
+    }
+
+    #[test]
+    fn typed_next_action_never_embeds_cli_flags() {
+        for code in next_action_error_codes() {
+            let action = typed_action(code);
+            assert!(!action.is_empty(), "{code}: typed wording missing");
+            for flag in ["--agent", "--json", "--help", "--occurrence"] {
+                assert!(
+                    !action.contains(flag),
+                    "{code}: typed wording leaks CLI flag {flag}: {action}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn unknown_codes_use_the_typed_fallback_without_json_hint() {
+        let action = typed_action("selection_token_stale");
+        assert_eq!(
+            action,
+            "Inspect the error and message fields; no automatic recovery applies."
+        );
+        assert!(!action.contains("--json"));
+    }
+
+    #[test]
+    fn cli_wording_keeps_its_corpus_frozen_flags() {
+        assert_eq!(
+            cli_action("hash_mismatch"),
+            "Re-read the target with read --agent, then retry with its new revision."
+        );
+        assert_eq!(
+            cli_action("quick_replace_not_allowed"),
+            "Use read --agent first, then replace with --expect-hash (or a selection token); quick replace stays opt-in per rule."
+        );
     }
 }

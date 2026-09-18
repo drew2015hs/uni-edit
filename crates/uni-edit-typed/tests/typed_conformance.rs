@@ -2127,6 +2127,97 @@ fn create_succeeds_without_workspace_config() {
     );
 }
 
+#[test]
+fn typed_next_action_uses_typed_wording_for_common_errors() {
+    let workspace = Workspace::new("next-action");
+    std::fs::write(workspace.path.join("a.txt"), "alpha\nbeta\nalpha\n").unwrap();
+    let revision = workspace
+        .call(
+            "uni_edit_read",
+            json!({"file": wp(&workspace, "a.txt"), "lines": "1-3"}),
+        )
+        .0["revision"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    std::fs::write(workspace.path.join("a.txt"), "changed\nbeta\nalpha\n").unwrap();
+
+    let (payload, is_error) = workspace.call(
+        "uni_edit_replace",
+        json!({
+            "file": wp(&workspace, "a.txt"),
+            "old": "changed",
+            "new": "CHANGED",
+            "expect_hash": revision
+        }),
+    );
+    assert!(is_error, "{payload}");
+    assert_eq!(payload["error"], json!("hash_mismatch"));
+    assert_eq!(
+        payload["next_action"],
+        json!(
+            "Call uni_edit_read on this file, then retry with expect_hash set to the returned revision."
+        )
+    );
+
+    std::fs::write(workspace.path.join("a.txt"), "data\ndata\ndata\n").unwrap();
+    let revision = workspace
+        .call(
+            "uni_edit_read",
+            json!({"file": wp(&workspace, "a.txt"), "lines": "1-3"}),
+        )
+        .0["revision"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (payload, is_error) = workspace.call(
+        "uni_edit_replace",
+        json!({
+            "file": wp(&workspace, "a.txt"),
+            "old": "data",
+            "new": "DATA",
+            "expect_hash": revision
+        }),
+    );
+    assert!(is_error, "{payload}");
+    assert_eq!(payload["error"], json!("ambiguous_match"));
+    assert_eq!(
+        payload["next_action"],
+        json!("Choose one of the reported locations and retry with occurrence set.")
+    );
+
+    let (payload, is_error) = workspace.call(
+        "uni_edit_replace",
+        json!({
+            "file": wp(&workspace, "a.txt"),
+            "old": "missing ",
+            "new": "found",
+            "expect_hash": revision
+        }),
+    );
+    assert!(is_error, "{payload}");
+    assert_eq!(payload["error"], json!("target_not_found"));
+    assert_eq!(
+        payload["next_action"],
+        json!(
+            "old text must match the file byte-for-byte including indentation; re-read the exact lines with uni_edit_read and copy them verbatim."
+        )
+    );
+
+    // The temp workspace is not a git repository; the typed diff tool must
+    // explain that with typed wording, not the generic CLI fallback.
+    let (payload, is_error) =
+        workspace.call("uni_edit_diff", json!({"file": wp(&workspace, "a.txt")}));
+    assert!(is_error, "{payload}");
+    assert_eq!(payload["error"], json!("not_git_repository"));
+    assert_eq!(
+        payload["next_action"],
+        json!(
+            "This directory is not a git repository; diff and verify --changed are unavailable. Use uni_edit_read to confirm the current content."
+        )
+    );
+}
+
 fn base64url_encode(data: &[u8]) -> String {
     use base64::Engine;
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(data)
