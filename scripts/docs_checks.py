@@ -22,7 +22,7 @@ ALLOWED_ISSUE_STATUSES = {"accepted", "done", "in_progress", "open"}
 EXPECTED_OPEN_ISSUES = {
     "A30",
 }
-EXPECTED_IN_PROGRESS_ISSUES: set[str] = set()
+EXPECTED_IN_PROGRESS_ISSUES: set[str] = {"A80"}
 CURRENT_DOCS = (
     Path("README.md"),
     Path("CONTEXT.md"),
@@ -210,7 +210,7 @@ def check_active_register(root: Path) -> list[str]:
     register_text = (root / ACTIVE_REGISTER).read_text(encoding="utf-8")
     rows = list(ISSUE_ROW.finditer(register_text))
     statuses = {match.group("issue"): match.group("status") for match in rows}
-    expected_issues = {f"A{number:02d}" for number in range(1, 80)}
+    expected_issues = {f"A{number:02d}" for number in range(1, 81)}
     if set(statuses) != expected_issues:
         missing = sorted(expected_issues - set(statuses))
         extra = sorted(set(statuses) - expected_issues)
