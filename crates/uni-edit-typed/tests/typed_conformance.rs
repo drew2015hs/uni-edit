@@ -2257,6 +2257,65 @@ fn replace_ambiguity_locations_stay_inside_the_typed_budget() {
     );
 }
 
+#[test]
+fn e61_dry_run_uses_the_agent_projection_without_full_profiles() {
+    let workspace = Workspace::new("e61-projection");
+    std::fs::write(workspace.path.join("a.txt"), "alpha\nINSERTED\nbeta\n").unwrap();
+    let before = std::fs::read(workspace.path.join("a.txt")).unwrap();
+    let revision = workspace
+        .call(
+            "uni_edit_read",
+            json!({"file": wp(&workspace, "a.txt"), "lines": "1-3"}),
+        )
+        .0["revision"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let diff = "@@ -2 +2 @@\n-beta\n+BETA\n";
+
+    let (payload, is_error) = workspace.call(
+        "uni_edit_resolve_patch",
+        json!({
+            "file": wp(&workspace, "a.txt"),
+            "diff": diff,
+            "expect_hash": revision,
+            "commit": true,
+            "dry_run": true
+        }),
+    );
+    assert!(!is_error, "{payload}");
+    assert_eq!(payload["preview"], json!(true));
+    assert!(payload.get("before_profile").is_none(), "{payload}");
+    assert!(payload.get("profile").is_none(), "{payload}");
+    assert!(payload.get("profile_changes").is_some(), "{payload}");
+    assert!(payload.get("resolved_diff").is_some(), "{payload}");
+    assert!(payload.get("evidence").is_some(), "{payload}");
+    let candidate_revision = payload["candidate_revision"].as_str().unwrap().to_string();
+    assert_eq!(std::fs::read(workspace.path.join("a.txt")).unwrap(), before);
+
+    // Committing the same resolution lands exactly on the previewed
+    // candidate revision.
+    let (committed, is_error) = workspace.call(
+        "uni_edit_resolve_patch",
+        json!({
+            "file": wp(&workspace, "a.txt"),
+            "diff": diff,
+            "expect_hash": revision,
+            "commit": true
+        }),
+    );
+    assert!(!is_error, "{committed}");
+    assert_eq!(committed["revision"], json!(candidate_revision));
+    assert!(
+        committed.get("before_profile").is_none(),
+        "commit projection stays lean: {committed}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(workspace.path.join("a.txt")).unwrap(),
+        "alpha\nINSERTED\nBETA\n"
+    );
+}
+
 fn base64url_encode(data: &[u8]) -> String {
     use base64::Engine;
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(data)

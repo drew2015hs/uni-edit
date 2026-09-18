@@ -343,7 +343,7 @@ fn agent_patch_write(payload: &Map<String, Value>) -> Map<String, Value> {
     result
 }
 
-fn agent_patch_preview(payload: &Map<String, Value>) -> Map<String, Value> {
+pub fn agent_patch_preview(payload: &Map<String, Value>) -> Map<String, Value> {
     let mut result = Map::new();
     copy_field(&mut result, payload, "ok", "ok");
     result.insert("preview".to_string(), json!(true));

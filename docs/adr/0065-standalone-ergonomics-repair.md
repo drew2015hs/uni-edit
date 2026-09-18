@@ -92,8 +92,11 @@ fields, and drop the full `before_profile` / `profile` maps. CLI
 `resolve-patch --json` keeps the full payload; `--agent` uses the projection,
 matching `patch`. No new verbosity switch is added.
 
-Measured on Windows x86_64 (debug stdio harness, one-line resolved preview;
-recorded below when P5 lands).
+Measured on Windows x86_64 (debug stdio harness, one-line resolved preview,
+`@@ -2 +2 @@` over a three-line file): 5254 bytes before, 2306 bytes after
+(-56%). The remaining bulk is the resolver-required `evidence`, the
+`resolved_diff`/`diff` pair, and the absolute `resolved_path` echo, so the
+sub-1-KB estimate from the report holds only on workspaces with short paths.
 
 ## Consequences
 

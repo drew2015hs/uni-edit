@@ -945,6 +945,26 @@ fn tool_resolve_patch(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
             }
         }
         projected
+    } else if options.dry_run {
+        // Dry-run previews use the same lean agent projection as patch
+        // --dry-run: profile_changes and the diff, never the full
+        // before/after profile maps (A80/P5).
+        let mut projected = patch_cli::agent_patch_preview(&payload);
+        for key in [
+            "resolved_diff",
+            "evidence",
+            "resolve_revision",
+            "hunk_count",
+            "added_lines",
+            "removed_lines",
+            "context_lines",
+            "patch_headers",
+        ] {
+            if let Some(value) = payload.get(key) {
+                projected.insert(key.to_string(), value.clone());
+            }
+        }
+        projected
     } else {
         payload
     };
