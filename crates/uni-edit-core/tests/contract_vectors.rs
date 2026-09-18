@@ -100,6 +100,7 @@ fn structured_edit_vectors_match_the_language_independent_contract() {
             case["target_newline"].as_str().unwrap(),
             case["encoding"].as_str().unwrap(),
             case["bom"].as_str().unwrap(),
+            "",
         );
 
         if let Some(expected_error) = case.get("error").and_then(Value::as_str) {

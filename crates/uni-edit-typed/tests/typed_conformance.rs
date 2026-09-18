@@ -2218,6 +2218,45 @@ fn typed_next_action_uses_typed_wording_for_common_errors() {
     );
 }
 
+#[test]
+fn replace_ambiguity_locations_stay_inside_the_typed_budget() {
+    // Worst case for the shared location report: more matches than the
+    // cap, each on a long line, so every preview saturates.
+    let workspace = Workspace::new("ambig-budget");
+    let line = format!("{} data\n", "x".repeat(180));
+    let body = line.repeat(9);
+    std::fs::write(workspace.path.join("a.txt"), &body).unwrap();
+    let revision = workspace
+        .call(
+            "uni_edit_read",
+            json!({"file": wp(&workspace, "a.txt"), "lines": "1-9"}),
+        )
+        .0["revision"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let (payload, is_error) = workspace.call(
+        "uni_edit_replace",
+        json!({
+            "file": wp(&workspace, "a.txt"),
+            "old": "data",
+            "new": "DATA",
+            "expect_hash": revision
+        }),
+    );
+    assert!(is_error, "{payload}");
+    assert_eq!(payload["error"], json!("ambiguous_match"));
+    assert_eq!(payload["matches"], json!(9));
+    let locations = payload["locations"].as_array().unwrap();
+    assert_eq!(locations.len(), 8);
+    assert_eq!(payload["locations_truncated"], json!(true));
+    assert!(
+        payload.get("candidate_token").is_none(),
+        "replace-side ambiguity must not mint candidate tokens"
+    );
+}
+
 fn base64url_encode(data: &[u8]) -> String {
     use base64::Engine;
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(data)

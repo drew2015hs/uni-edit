@@ -134,18 +134,24 @@ pub fn publish_quick_replace(
         .collect();
     match matches.len() {
         0 => {
-            return Err(UniEditError::new(
+            return Err(UniEditError::with_details(
                 "target_not_found",
                 "quick replace requires a unique exact match; normalized newline matching is not available on this path",
+                crate::match_report::miss_details(old, loaded.text.len(), &loaded.profile.sha256),
             ));
         }
         1 => {}
         _ => {
-            return Err(UniEditError::new(
+            return Err(UniEditError::with_details(
                 "ambiguous_match",
                 format!(
                     "quick replace target matched {} times; a unique exact match is required",
                     matches.len()
+                ),
+                crate::match_report::ambiguity_details(
+                    &loaded.text,
+                    &matches,
+                    &loaded.profile.sha256,
                 ),
             ));
         }

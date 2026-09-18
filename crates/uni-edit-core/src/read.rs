@@ -3,6 +3,7 @@
 
 use crate::config::{self, Config, Rule};
 use crate::jsonu;
+use crate::match_report::{MAX_FIND_MATCH_LOCATIONS, compact_match_locations};
 use crate::profile::{self, FileProfile, LoadedFile};
 use crate::{ReadArgs, UeResult, UniEditError};
 use base64::Engine as _;
@@ -18,7 +19,6 @@ const DEFAULT_FIND_CONTEXT_LINES: i64 = 4;
 const MAX_READ_INTEGER: i64 = i64::MAX;
 const MAX_FIND_CONTEXT_LINES: i64 = 50;
 const MAX_FIND_LITERAL_BYTES: usize = 16 * 1024;
-const MAX_FIND_MATCH_LOCATIONS: usize = 8;
 const MAX_CONTINUATION_TOKEN_BYTES: usize = 16 * 1024;
 const MAX_CONTINUATION_PAYLOAD_BYTES: usize = 12 * 1024;
 const CONTINUATION_PREFIX: &str = "uec2";
@@ -830,58 +830,6 @@ fn count_literal_matches(text: &str, literal: &str) -> usize {
         start += relative + literal.len();
     }
     count
-}
-
-fn compact_match_locations(text: &str, positions: &[usize]) -> Vec<Value> {
-    let bytes = text.as_bytes();
-    let mut locations = Vec::new();
-    let mut scan = 0usize;
-    let mut line_number = 1i64;
-    let mut line_start = 0usize;
-    for (offset, &position) in positions.iter().enumerate() {
-        while scan < position {
-            let byte = bytes[scan];
-            if byte != b'\r' && byte != b'\n' {
-                scan += 1;
-                continue;
-            }
-            let next_line_start =
-                if byte == b'\r' && scan + 1 < bytes.len() && bytes[scan + 1] == b'\n' {
-                    scan + 2
-                } else {
-                    scan + 1
-                };
-            if next_line_start > position {
-                scan = position;
-                break;
-            }
-            line_number += 1;
-            line_start = next_line_start;
-            scan = next_line_start;
-        }
-        let column = text[line_start..position].chars().count() as i64 + 1;
-        // Bounded, distinguishable context for candidate selection (E7): the
-        // complete matched line without its terminator, clipped at a char
-        // boundary with an explicit truncation flag. Display-only; the
-        // candidate token still binds the exact match span.
-        let mut content_end = position;
-        while content_end < bytes.len()
-            && bytes[content_end] != b'\r'
-            && bytes[content_end] != b'\n'
-        {
-            content_end += 1;
-        }
-        let raw = &text[line_start..content_end];
-        let (preview, preview_truncated) = crate::candidate_token::bounded_preview(raw);
-        locations.push(json!({
-            "occurrence": offset as i64 + 1,
-            "line": line_number,
-            "column": column,
-            "preview": preview,
-            "preview_truncated": preview_truncated,
-        }));
-    }
-    locations
 }
 
 struct CandidateListing {

@@ -49,6 +49,7 @@ pub fn prepare_structured_apply_text(
             &target_newline,
             &loaded.profile.encoding,
             write_bom,
+            &loaded.profile.sha256,
         )?;
         text = outcome.text;
         total_matches += outcome.match_count;
@@ -69,6 +70,7 @@ pub fn apply_structured_edit(
     target_newline: &str,
     encoding: &str,
     bom: &str,
+    revision: &str,
 ) -> UeResult<EditOutcome> {
     validate_edit_schema(edit, index)?;
     let edit_type = edit_type(edit, index)?;
@@ -81,6 +83,7 @@ pub fn apply_structured_edit(
             required_string_any(edit, &REPLACE_NEW, index)?,
             target_newline,
             occurrence,
+            revision,
         ),
         "insert_before" | "insert_after" => apply_insert(
             haystack,
@@ -89,6 +92,7 @@ pub fn apply_structured_edit(
             edit_type == "insert_before",
             target_newline,
             occurrence,
+            revision,
         ),
         "replace_span" => apply_replace_span(
             haystack,
@@ -286,9 +290,11 @@ fn apply_replace(
     new_text: &str,
     target_newline: &str,
     occurrence: Option<i128>,
+    revision: &str,
 ) -> UeResult<EditOutcome> {
-    let (matches, active_old) = find_matching_text(haystack, old_text, target_newline, "old text")?;
-    let selected = resolve_occurrence(matches.len(), occurrence)?;
+    let (matches, active_old) =
+        find_matching_text(haystack, old_text, target_newline, "old text", revision)?;
+    let selected = resolve_occurrence(haystack, &matches, occurrence, revision)?;
     let position = matches[selected];
     let normalized_new = normalize_newlines(new_text, target_newline)?;
     let mut updated =
@@ -310,10 +316,16 @@ fn apply_insert(
     before: bool,
     target_newline: &str,
     occurrence: Option<i128>,
+    revision: &str,
 ) -> UeResult<EditOutcome> {
-    let (matches, active_anchor) =
-        find_matching_text(haystack, anchor_text, target_newline, "anchor text")?;
-    let selected = resolve_occurrence(matches.len(), occurrence)?;
+    let (matches, active_anchor) = find_matching_text(
+        haystack,
+        anchor_text,
+        target_newline,
+        "anchor text",
+        revision,
+    )?;
+    let selected = resolve_occurrence(haystack, &matches, occurrence, revision)?;
     let anchor_position = matches[selected];
     let position = if before {
         anchor_position
@@ -421,6 +433,7 @@ fn find_matching_text(
     text: &str,
     target_newline: &str,
     label: &str,
+    revision: &str,
 ) -> UeResult<(Vec<usize>, String)> {
     if text.is_empty() {
         return Err(UniEditError::new(
@@ -437,9 +450,10 @@ fn find_matching_text(
     if !matches.is_empty() {
         return Ok((matches, normalized));
     }
-    Err(UniEditError::new(
+    Err(UniEditError::with_details(
         "target_not_found",
         "target text not found",
+        crate::match_report::miss_details(text, haystack.len(), revision),
     ))
 }
 
@@ -450,12 +464,19 @@ fn find_occurrences(haystack: &str, needle: &str) -> Vec<usize> {
         .collect()
 }
 
-fn resolve_occurrence(match_count: usize, occurrence: Option<i128>) -> UeResult<usize> {
+fn resolve_occurrence(
+    haystack: &str,
+    matches: &[usize],
+    occurrence: Option<i128>,
+    revision: &str,
+) -> UeResult<usize> {
+    let match_count = matches.len();
     match occurrence {
         None if match_count == 1 => Ok(0),
-        None => Err(UniEditError::new(
+        None => Err(UniEditError::with_details(
             "ambiguous_match",
             format!("target text matched {match_count} times; specify occurrence"),
+            crate::match_report::ambiguity_details(haystack, matches, revision),
         )),
         Some(value) if value >= 1 && value <= match_count as i128 => Ok(value as usize - 1),
         Some(value) => Err(UniEditError::new(
@@ -682,7 +703,8 @@ mod tests {
     #[test]
     fn non_overlapping_occurrences_and_unicode_scalar_spans_match_python() {
         let replace = edit(json!({"old": "aa", "new": "X", "occurrence": 2}));
-        let result = apply_structured_edit("aaaaa", &replace, 1, "lf", "utf-8", "none").unwrap();
+        let result =
+            apply_structured_edit("aaaaa", &replace, 1, "lf", "utf-8", "none", "").unwrap();
         assert_eq!(result.text, "aaXa");
         assert_eq!(result.match_count, 2);
 
@@ -693,7 +715,7 @@ mod tests {
             "old": "😀",
             "new": "X"
         }));
-        let result = apply_structured_edit("a😀b", &span, 1, "lf", "utf-8", "none").unwrap();
+        let result = apply_structured_edit("a😀b", &span, 1, "lf", "utf-8", "none", "").unwrap();
         assert_eq!(result.text, "aXb");
     }
 
@@ -706,11 +728,12 @@ mod tests {
             "old_hex": "f",
             "new": "x"
         }));
-        let error = apply_structured_edit("a", &invalid_hex, 1, "lf", "utf-8", "none").unwrap_err();
+        let error =
+            apply_structured_edit("a", &invalid_hex, 1, "lf", "utf-8", "none", "").unwrap_err();
         assert_eq!(error.code, "invalid_spec");
 
         let unencodable = edit(json!({"old": "a", "new": "😀"}));
-        let outcome = apply_structured_edit("a", &unencodable, 1, "lf", "gbk", "none").unwrap();
+        let outcome = apply_structured_edit("a", &unencodable, 1, "lf", "gbk", "none", "").unwrap();
         let error = verify::encode_text(&outcome.text, "gbk", "none").unwrap_err();
         assert_eq!(error.code, "encode_failed");
     }

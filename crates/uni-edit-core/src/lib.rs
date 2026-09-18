@@ -16,6 +16,7 @@ pub mod git;
 pub mod help;
 pub mod hook;
 pub mod jsonu;
+pub mod match_report;
 pub mod narrowing;
 pub mod onboarding;
 pub mod patch_resolver;

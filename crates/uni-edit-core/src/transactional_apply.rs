@@ -329,9 +329,19 @@ fn compile_transactional_edits(
                 new,
                 occurrence,
             } => {
-                let (matches, active_old) =
-                    resolve_unique_matches(&loaded.text, old, &target_newline)?;
-                let selected = resolve_unique_occurrence(matches.len(), *occurrence, index)?;
+                let (matches, active_old) = resolve_unique_matches(
+                    &loaded.text,
+                    old,
+                    &target_newline,
+                    &loaded.profile.sha256,
+                )?;
+                let selected = resolve_unique_occurrence(
+                    &loaded.text,
+                    &matches,
+                    *occurrence,
+                    index,
+                    &loaded.profile.sha256,
+                )?;
                 let byte_start = matches[selected];
                 let byte_end = byte_start + active_old.len();
                 let normalized_new = structured_edit::normalize_newlines(new, &target_newline)?;
@@ -540,6 +550,7 @@ fn resolve_unique_matches(
     haystack: &str,
     old_text: &str,
     target_newline: &str,
+    revision: &str,
 ) -> UeResult<(Vec<usize>, String)> {
     if old_text.is_empty() {
         return Err(UniEditError::new(
@@ -557,24 +568,29 @@ fn resolve_unique_matches(
         .map(|(i, _)| i)
         .collect();
     if matches.is_empty() {
-        return Err(UniEditError::new(
+        return Err(UniEditError::with_details(
             "target_not_found",
             "target text not found",
+            crate::match_report::miss_details(old_text, haystack.len(), revision),
         ));
     }
     Ok((matches, normalized))
 }
 
 fn resolve_unique_occurrence(
-    match_count: usize,
+    haystack: &str,
+    matches: &[usize],
     occurrence: Option<i64>,
     index: usize,
+    revision: &str,
 ) -> UeResult<usize> {
+    let match_count = matches.len();
     match occurrence {
         None if match_count == 1 => Ok(0),
-        None => Err(UniEditError::new(
+        None => Err(UniEditError::with_details(
             "ambiguous_match",
             format!("edit #{index} target text matched {match_count} times; specify occurrence"),
+            crate::match_report::ambiguity_details(haystack, matches, revision),
         )),
         Some(value) if value >= 1 && (value as usize) <= match_count => Ok((value as usize) - 1),
         Some(value) => Err(UniEditError::new(

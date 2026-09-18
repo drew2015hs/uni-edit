@@ -47,7 +47,25 @@
      "ok": false,
      "error": "ambiguous_match",
      "message": "target text matched 2 times; specify occurrence",
-     "next_action": "Read a wider focused range with --agent, make the anchor unique, and retry."
+     "next_action": "Read a wider focused range with --agent, make the anchor unique, and retry.",
+     "revision": "824dc26a6c8bcc8760042fc9c3d5bd70800a6c9fef87d7ba8d32cf0c96f092d1",
+     "matches": 2,
+     "locations": [
+      {
+       "occurrence": 1,
+       "line": 1,
+       "column": 1,
+       "preview": "dup",
+       "preview_truncated": false
+      },
+      {
+       "occurrence": 2,
+       "line": 2,
+       "column": 1,
+       "preview": "dup",
+       "preview_truncated": false
+      }
+     ]
     }
    }
   }

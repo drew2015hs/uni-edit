@@ -1,0 +1,93 @@
+{
+ "name": "replace-ambiguous-reports-locations",
+ "files": {
+  ".uni-edit.toml": "W2RlZmF1bHRzXQplbmNvZGluZyA9ICJ1dGYtOCIKbmV3bGluZSA9ICJwcmVzZXJ2ZSIKbWFuYWdlZCA9IHRydWUK",
+  "a.txt": "eAp0YXJnZXQKeQp0YXJnZXQKego="
+ },
+ "steps": [
+  {
+   "argv": [
+    "read",
+    "a.txt",
+    "--lines",
+    "1-5",
+    "--agent"
+   ],
+   "exit": 0,
+   "stdout": {
+    "json": {
+     "revision": "77dcdfbd8ca09854ee06c4e57810a2245402c3fe965120ef158efdd8d5ab3179",
+     "risks": [],
+     "lines": [
+      {
+       "number": 1,
+       "text": "x\n"
+      },
+      {
+       "number": 2,
+       "text": "target\n"
+      },
+      {
+       "number": 3,
+       "text": "y\n"
+      },
+      {
+       "number": 4,
+       "text": "target\n"
+      },
+      {
+       "number": 5,
+       "text": "z\n"
+      }
+     ]
+    }
+   },
+   "stderr": ""
+  },
+  {
+   "argv": [
+    "replace",
+    "a.txt",
+    "--old",
+    "target",
+    "--new",
+    "TARGET",
+    "--expect-hash",
+    "{step0.revision}",
+    "--agent"
+   ],
+   "exit": 1,
+   "stdout": "",
+   "stderr": {
+    "json": {
+     "ok": "__ANY__",
+     "error": "ambiguous_match",
+     "message": "__ANY__",
+     "next_action": "__ANY__",
+     "revision": "__ANY__",
+     "matches": 2,
+     "locations": [
+      {
+       "occurrence": "__ANY__",
+       "line": 2,
+       "column": "__ANY__",
+       "preview": "__ANY__",
+       "preview_truncated": "__ANY__"
+      },
+      {
+       "occurrence": "__ANY__",
+       "line": 4,
+       "column": "__ANY__",
+       "preview": "__ANY__",
+       "preview_truncated": "__ANY__"
+      }
+     ]
+    }
+   }
+  }
+ ],
+ "expect_files": {
+  "a.txt": "eAp0YXJnZXQKeQp0YXJnZXQKego="
+ },
+ "expect_missing": []
+}
