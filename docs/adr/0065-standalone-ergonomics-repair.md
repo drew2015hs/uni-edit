@@ -112,3 +112,9 @@ sub-1-KB estimate from the report holds only on workspaces with short paths.
   clients have an explicit opt-out.
 - The `--json` full / `agent` lean projection contract is now uniform across
   `patch`, `apply`, and `resolve_patch`.
+
+## Verification status
+
+All checks (fmt, clippy, tests, corpus, docs) passed on Windows x86_64 only.
+The self-hosted remote has no CI runner for `.github/workflows`, so the
+Linux and macOS targets remain unverified for A80 until run by hand.
