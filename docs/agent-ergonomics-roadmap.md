@@ -766,3 +766,23 @@ This roadmap is complete only when:
 - repeated matches require explicit candidate selection and are never guessed;
 - all existing encoding, BOM, newline, path, metadata, revision, recovery, and
   post-write verification claims remain certified across supported platforms.
+
+## E8 候选（待讨论，未排期）
+
+以下条目来自 2026-09-18 的 standalone 实测报告（A80），只登记不动代码：
+
+- `diff` 在非 git 目录与会话首次读取快照比较的降级方案。动机：非 git
+  工作区现在直接 `not_git_repository`，模型只能整文件重读。风险：会话快照
+  的语义与生命周期需要先定义，且可能与 revision 模型产生第二真相源。
+- `target_not_found` 的最近邻建议。动机：多缩进、大小写差一类的失误可以
+  一次报错就纠正。风险：相似度阈值与响应预算没有现成契约，容易把噪声当
+  建议放大误改风险。
+- `successor_proof` 与 `selection_token` 瘦身（服务端短引用或压缩）。动机：
+  这两串 token 在长路径工作区占据可观的响应预算。风险：短引用需要服务端
+  状态或额外撤销机制，与无状态 stdio 设计冲突。
+- resolver 窗口可配置或全局搜索模式。动机：偏移超过 10 行的陈旧补丁目前
+  只能重写。风险：放宽 ADR-0062 的有界窗口会放大误匹配面，动摇"有界证据"
+  的安全论证。
+- 面向 MCP 的 `init` 工具，让无配置目录不必回到 shell。动机：
+  `config_not_found` 时模型现在无法自愈。风险：配置生成包含扫描与人工审阅
+  流程，自动化初始化可能与「提案—审阅」工作流冲突。

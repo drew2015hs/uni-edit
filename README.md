@@ -206,8 +206,9 @@ EOF
 | `replace` | 单处文本替换 | 多处匹配默认失败；内联 `--old`/`--new` 只适合单行短片段 |
 | `patch` | 严格 unified diff | 零 fuzz；命令行 FILE 是唯一目标，补丁头不参与寻址 |
 | `apply` / `preview` | 结构化编辑 / 干跑 | v1 单文件多编辑；v2 同根多文件批量，全量预检后逐文件原子提交 |
-| `diff` | 与 Git 基线比较 | 双方都经策略解码，换行/BOM/编码变化以画像变更呈现 |
-| `verify` | 字节健康检查 | `--changed` 对比 checkout 过滤后的 HEAD/index 画像 |
+| `diff` | 与 Git 基线比较 | 需要 Git；非 Git 目录报 `not_git_repository`。双方都经策略解码，换行/BOM/编码变化以画像变更呈现 |
+| `verify` | 字节健康检查 | `verify FILE` 只做单文件画像校验（编码/换行/BOM 是否符合规则），不需要 Git；`verify --changed` 才依赖 Git，对比 checkout 过滤后的 HEAD/index 画像，非 Git 目录报 `not_git_repository` |
+| `uni_edit_resolve_patch`（typed 工具） | 有界补丁修复 | 只能修行号偏移不超过 `RESOLVER_WINDOW_LINES = 10` 行、窗口不超过 `RESOLVER_WINDOW_BYTES = 8192` 字节的补丁；删除行与上下文行必须与文件内容整行逐字相等，内容记错一个字符就救不了。内容不确定时先用 `uni_edit_read` 的 `find` 定向读取，再重写 hunk |
 | `init --scan` | 生成策略提案 | 只为检测到的风险文件写精确规则，其余留人工审阅注释 |
 | `config check` | 校验配置 | 严格 schema + 不可达规则检测 |
 | `explain` | 解释单路径决策 | 根、规则、画像、风险、建议 |

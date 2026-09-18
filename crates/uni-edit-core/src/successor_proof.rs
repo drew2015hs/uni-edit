@@ -769,7 +769,7 @@ pub fn attach_successor_fields(
                             "successor_proof_omitted".to_string(),
                             json!({
                                 "reason": "non_line_aligned_observed_scope",
-                                "message": "observed region is not line aligned; re-read to continue editing",
+                                "message": "continue with expect_hash set to the returned revision; a successor proof is not available for this edit shape",
                             }),
                         );
                         return Ok(());

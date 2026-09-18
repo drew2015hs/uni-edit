@@ -417,6 +417,10 @@ emit_pre_tool_deny "Use ./uni-edit instead of Edit/Write for this path."
 - **Bash**：仅在写操作后执行 `uni-edit verify --changed --json`（`create`/`replace`/`patch`/`apply` 或 shell 写模式）；`patch --dry-run` 与其他只读 Bash（`inspect`/`read`/`ls` 等）跳过。
 - 失败时通过 `additionalContext` 将 issues 反馈给模型。
 
+两条 verify 语义不同：`verify FILE` 只做单文件画像校验（编码、换行、BOM 是否
+符合规则），不依赖 Git；`verify --changed` 与 `diff` 依赖 Git，在非 Git 目录以
+`not_git_repository` 失败，而不是静默退化成别的比较。
+
 ---
 
 ## 方案 C：MCP 原生工具（已落地，路径契约见 ADR-0058）
@@ -445,6 +449,10 @@ spec 内的每个目标路径**必须是绝对路径**。相对路径以
 - MCP 工具同样**不更新** `readFileState`。
 - 受管文件**不应**再走 Edit/Write；MCP + 方案 A 是正确组合。
 - CLI 相对路径语义保持不变；绝对路径要求仅约束 typed MCP 表面。
+- 行内片段替换（起止都不在行首行尾）后不签发 `successor_proof`，响应带
+  `successor_proof_omitted.reason = non_line_aligned_observed_scope`。这不是
+  「必须重读」：直接用返回的 `revision` 作为下一次编辑的 `expect_hash` 即可，
+  只是不能免读链式编辑。
 
 ---
 

@@ -117,7 +117,7 @@
       {
         "id": "unknown-anchor-replace",
         "calls": 2,
-        "output_bytes": 854,
+        "output_bytes": 900,
         "error_bytes": 0,
         "p50_call_ms": 20,
         "p95_call_ms": 30
@@ -126,7 +126,7 @@
         "id": "repeated-anchor-select",
         "calls": 3,
         "output_bytes": 1007,
-        "error_bytes": 2677,
+        "error_bytes": 2669,
         "p50_call_ms": 20,
         "p95_call_ms": 30
       },
