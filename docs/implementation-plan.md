@@ -357,5 +357,18 @@ live status remains in the active register.
     masking, refreshed E0 baseline plus typed-transport call-budget measurement,
     and four-target CI evidence (fmt/clippy/test/golden corpus/packaging/archive
     smoke per platform).
+- [x] Standalone ergonomics repair (A80, ADR-0065)
+  - Complete 2026-09-18: config-less create fixed at the `discover_config` root
+    with a rollback-guard regression; replace ambiguity and miss errors carry
+    the shared bounded location report (`matches`, `locations`,
+    `locations_truncated`, `revision`, `searched_bytes`, whitespace hint)
+    across the structured, quick-replace, and transactional paths;
+    `error_next_action` split into Cli/Typed surfaces with a traversing
+    no-CLI-flags test; typed `content[0].text` reduced to a one-line summary
+    behind `UNI_EDIT_TYPED_LEGACY_TEXT` with the frozen result budget
+    unchanged (20-line read 4309 -> 2205 bytes); typed `resolve_patch`
+    dry-run projected through the shared agent patch preview (5254 -> 2306
+    bytes); verify/resolver/successor-proof documentation clarified and E8
+    candidates filed on the roadmap.
 
 Each checked item requires focused tests, relevant full regression, an ADR or ADR amendment, documentation/status updates, and a dedicated commit.
