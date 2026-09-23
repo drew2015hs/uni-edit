@@ -94,9 +94,17 @@ pub fn dispatch(argv: &[String]) -> UeResult<u8> {
             println!("uni-edit {}", env!("CARGO_PKG_VERSION"));
             Ok(0)
         }
+        // Whole-code audit round 2: the cutover-era wording claimed the Rust
+        // core lacked the command, which is no longer true for anything the
+        // typed MCP surface exposes. Name the surface split where it exists
+        // and otherwise say plainly that the command is unknown.
+        "resolve_patch" => Err(UniEditError::new(
+            "invalid_arguments",
+            "resolve_patch is exposed on the typed MCP surface (uni_edit_resolve_patch); the CLI does not offer it yet",
+        )),
         _ => Err(UniEditError::new(
             "invalid_arguments",
-            format!("command not supported by the Rust core yet: {command}"),
+            format!("unknown command: {command}; run uni-edit --help to list commands"),
         )),
     }
 }
