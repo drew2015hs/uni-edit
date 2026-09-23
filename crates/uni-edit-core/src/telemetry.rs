@@ -125,7 +125,7 @@ impl TelemetryLog {
             event.insert(key, value);
         }
         let mut line = serde_json::to_string(&Value::Object(event))
-            .map_err(|error| std::io::Error::other(error))?;
+            .map_err(std::io::Error::other)?;
         line.push('\n');
         self.writer.write_all(line.as_bytes())?;
         self.bytes_written += line.len() as u64;
