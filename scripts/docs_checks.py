@@ -22,7 +22,7 @@ ALLOWED_ISSUE_STATUSES = {"accepted", "done", "in_progress", "open"}
 EXPECTED_OPEN_ISSUES = {
     "A30",
 }
-EXPECTED_IN_PROGRESS_ISSUES: set[str] = {"A83"}
+EXPECTED_IN_PROGRESS_ISSUES: set[str] = set()
 CURRENT_DOCS = (
     Path("README.md"),
     Path("CONTEXT.md"),
