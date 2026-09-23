@@ -61,3 +61,42 @@ defect that no server-side log names.
   `edits` parameters, and the full listing passes an independent strict
   lint (types, required-vs-properties, property-name pattern, description
   lengths, unknown keywords).
+- Field confirmation 2026-09-23: after the operations below, VS Code chat
+  requests with the uni-edit tools enabled succeeded again.
+
+## Post-incident notes: replacing the binary is not enough (2026-09-23)
+
+Shipping the fixed binary did not immediately clear the outage. Two
+independent host-side staleness layers kept serving the old schema:
+
+1. **Live processes keep the old image.** Replacing the exe only changes
+   the directory entry; already-running server processes keep executing
+   the old bytes (on Windows the renamed old file keeps serving its
+   processes). Toggling a host's enable checkbox does not restart the
+   process. Every host that had the server running (VS Code, Cursor,
+   Qoder CN, and a CLI agent each held one) needed its server process
+   restarted once after the swap.
+2. **VS Code caches tool schemas on disk.** VS Code persists MCP tool
+   definitions, schemas included, in global storage
+   (`User/globalStorage/state.vscdb`, key `mcpToolCache`). The cache is
+   keyed by the server config (command/path), not by binary content, so
+   a replaced binary does not invalidate it. Fresh windows then reuse
+   the cached schema without ever starting the server (the per-window
+   server log stays empty), and every chat request validates the stale
+   schema. `chat/selectedTools` having the tools enabled makes each
+   request hit this path.
+
+**Resolution that worked (no data loss, no database surgery):** in VS
+Code run "MCP: List Servers" -> uni-edit -> Restart (equivalently
+"MCP: Restart Server"). That starts the real binary, re-fetches
+`tools/list`, and refreshes `mcpToolCache`; chat requests then pass
+validation. A host that still serves a stale cache after a restart can
+be cleared by fully exiting the host and deleting the `mcpToolCache`
+row from `state.vscdb` (it is a pure cache and is rebuilt on the next
+connect).
+
+**Operational rule going forward:** after replacing the installed
+`uni-edit-mcp` binary, restart each host's server instance once, and
+expect several hosts (editor MCP configs, Copilot CLI
+`~/.copilot/mcp-config.json`, other agent CLIs) to each hold their own
+process and cache.
