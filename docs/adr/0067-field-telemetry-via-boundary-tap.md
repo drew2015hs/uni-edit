@@ -41,8 +41,13 @@ dispatch, fire-and-forget, and errors are swallowed.
 
 Activation is `UNI_EDIT_TELEMETRY=ndjson:<dir>` (plus optional
 `UNI_EDIT_AGENT_ID` for model-level labeling that `clientInfo` cannot
-provide). Unset or unparsable means fully disabled; no config file
-discovery is involved. Events append to
+provide). Bare forms `1`, `true`, or `ndjson` activate the platform state
+directory (`%LOCALAPPDATA%\uni-edit\telemetry` on Windows,
+`~/.local/state/uni-edit` elsewhere), so opting in never requires
+inventing a path (amendment 2026-09-23). Unset or unparsable means fully
+disabled; no config file discovery is involved. `uni_edit_doctor` reports
+the side-channel state (`active`, `dir`, `events`) as a status object
+that never warns or fails. Events append to
 `<dir>/mcp-<pid>-<epoch-seconds>.ndjson`, one compact JSON object per
 line, capped at 32 MiB per process file.
 

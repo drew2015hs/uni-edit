@@ -124,8 +124,8 @@ impl TelemetryLog {
         for (key, value) in fields {
             event.insert(key, value);
         }
-        let mut line = serde_json::to_string(&Value::Object(event))
-            .map_err(std::io::Error::other)?;
+        let mut line =
+            serde_json::to_string(&Value::Object(event)).map_err(std::io::Error::other)?;
         line.push('\n');
         self.writer.write_all(line.as_bytes())?;
         self.bytes_written += line.len() as u64;
@@ -139,6 +139,11 @@ impl TelemetryLog {
     pub fn bytes_written(&self) -> u64 {
         self.bytes_written
     }
+
+    /// Events accepted into the log so far (the monotonic sequence).
+    pub fn events_written(&self) -> u64 {
+        self.seq
+    }
 }
 
 fn epoch() -> std::time::Duration {
@@ -147,13 +152,51 @@ fn epoch() -> std::time::Duration {
         .unwrap_or_default()
 }
 
-/// Parse `ndjson:<dir>` activation values; anything else disables telemetry.
+/// Parse activation values. `ndjson:<dir>` targets an explicit
+/// directory; bare `1`, `true`, or `ndjson` activate the platform state
+/// directory so opting in never requires inventing a path. Anything else
+/// disables telemetry.
 pub fn parse_activation(value: &str) -> Option<PathBuf> {
-    let dir = value.strip_prefix("ndjson:")?;
-    if dir.is_empty() {
-        return None;
+    let value = value.trim();
+    if let Some(dir) = value.strip_prefix("ndjson:") {
+        let dir = dir.trim();
+        return (!dir.is_empty()).then(|| PathBuf::from(dir));
     }
-    Some(PathBuf::from(dir))
+    match value {
+        "1" | "true" | "ndjson" => Some(default_state_dir()),
+        _ => None,
+    }
+}
+
+/// Platform state directory used by bare activation forms:
+/// `%LOCALAPPDATA%\uni-edit\telemetry` on Windows, `$XDG_STATE_HOME/uni-edit`
+/// or `~/.local/state/uni-edit` elsewhere.
+pub fn default_state_dir() -> PathBuf {
+    default_state_dir_from(
+        std::env::var_os("LOCALAPPDATA"),
+        std::env::var_os("XDG_STATE_HOME"),
+        std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")),
+    )
+}
+
+fn default_state_dir_from(
+    local_appdata: Option<std::ffi::OsString>,
+    xdg_state: Option<std::ffi::OsString>,
+    home: Option<std::ffi::OsString>,
+) -> PathBuf {
+    if let Some(local) = local_appdata.filter(|value| !value.is_empty()) {
+        return PathBuf::from(local).join("uni-edit").join("telemetry");
+    }
+    if let Some(state) = xdg_state.filter(|value| !value.is_empty()) {
+        return PathBuf::from(state).join("uni-edit");
+    }
+    if let Some(home) = home.filter(|value| !value.is_empty()) {
+        return PathBuf::from(home)
+            .join(".local")
+            .join("state")
+            .join("uni-edit");
+    }
+    std::env::temp_dir().join("uni-edit-telemetry")
 }
 
 /// SHA-256 digest prefix for a token string, so proof lifecycle can be
@@ -198,6 +241,31 @@ fn log_slot() -> &'static Mutex<Option<TelemetryLog>> {
 pub fn enabled() -> bool {
     let _ = log_slot();
     !CLOSED.load(Ordering::Relaxed)
+}
+
+/// Diagnostic summary for doctor: activation state, the directory events
+/// are landing in, and how many this process has written. Being off is a
+/// normal state and never a failure.
+pub fn status_json() -> Map<String, Value> {
+    let mut status = Map::new();
+    status.insert("active".to_string(), json!(enabled()));
+    if !enabled() {
+        return status;
+    }
+    let guard = match log_slot().lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    if let Some(log) = guard.as_ref() {
+        let dir = log
+            .path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| log.path.clone());
+        status.insert("dir".to_string(), json!(dir.to_string_lossy()));
+        status.insert("events".to_string(), json!(log.events_written()));
+    }
+    status
 }
 
 /// Record the MCP handshake: surface, client identity, manual label.
@@ -323,12 +391,57 @@ mod tests {
     }
 
     #[test]
-    fn parse_activation_accepts_only_ndjson_form() {
+    fn parse_activation_accepts_directory_and_bare_forms() {
         assert!(parse_activation("ndjson:/tmp/logs").is_some());
         assert!(parse_activation("ndjson:C:/logs").is_some());
         assert!(parse_activation("ndjson:").is_none());
         assert!(parse_activation("/tmp/logs").is_none());
         assert!(parse_activation("").is_none());
+        assert!(parse_activation("json:/tmp").is_none());
+        assert!(parse_activation("yes").is_none());
+    }
+
+    #[test]
+    fn bare_activation_targets_the_platform_state_dir() {
+        for value in ["1", "true", "ndjson"] {
+            assert_eq!(
+                parse_activation(value).expect("bare forms activate"),
+                default_state_dir()
+            );
+        }
+    }
+
+    #[test]
+    fn default_state_dir_prefers_platform_conventions() {
+        use std::ffi::OsString;
+        let windows = default_state_dir_from(
+            Some(OsString::from("C:/Users/u/AppData/Local")),
+            Some(OsString::from("/xdg")),
+            Some(OsString::from("/home/u")),
+        );
+        assert_eq!(
+            windows,
+            PathBuf::from("C:/Users/u/AppData/Local")
+                .join("uni-edit")
+                .join("telemetry")
+        );
+        let linux = default_state_dir_from(
+            None,
+            Some(OsString::from("/xdg")),
+            Some(OsString::from("/home/u")),
+        );
+        assert_eq!(linux, PathBuf::from("/xdg").join("uni-edit"));
+        let fallback = default_state_dir_from(None, None, Some(OsString::from("/home/u")));
+        assert_eq!(
+            fallback,
+            PathBuf::from("/home/u")
+                .join(".local")
+                .join("state")
+                .join("uni-edit")
+        );
+        let empty_is_ignored =
+            default_state_dir_from(Some(OsString::new()), None, Some(OsString::from("/home/u")));
+        assert_eq!(empty_is_ignored, fallback);
     }
 
     #[test]

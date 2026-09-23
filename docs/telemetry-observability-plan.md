@@ -21,9 +21,15 @@ Two instrumentation points in `crates/uni-edit-typed/src/lib.rs`:
   bytes, risk labels.
 
 Writer: `crates/uni-edit-core/src/telemetry.rs` — process-global
-mutex-guarded append to `UNI_EDIT_TELEMETRY=ndjson:<dir>` target file
+mutex-guarded append to the `UNI_EDIT_TELEMETRY` target file
 `mcp-<pid>-<epoch>.ndjson`, 32 MiB cap, silent self-disable on I/O error,
-flush attempt at stdio loop exit.
+flush attempt at stdio loop exit. Activation forms: `ndjson:<dir>` for an
+explicit directory, or bare `1` / `true` / `ndjson` for the platform state
+directory (`%LOCALAPPDATA%\uni-edit\telemetry` on Windows,
+`~/.local/state/uni-edit` elsewhere). `uni_edit_doctor` surfaces the
+status (`active`, `dir`, `events`) so activation is verifiable in one
+call; per-host env snippets live in `docs/claude-code-integration.md`
+(Telemetry section, applies to every MCP host).
 
 ### Analyzer
 

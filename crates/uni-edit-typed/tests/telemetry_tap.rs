@@ -160,6 +160,16 @@ fn boundary_tap_records_the_full_conversation_content_free() {
     assert!(error, "stale replace must fail");
     assert_eq!(stale["error"], "hash_mismatch");
 
+    // Doctor surfaces the side-channel state as a status object.
+    let (doctor_payload, error) = server.call("uni_edit_doctor", json!({"file": target_arg}));
+    assert!(!error, "doctor runs: {doctor_payload}");
+    assert_eq!(doctor_payload["telemetry"]["active"], true);
+    assert!(
+        doctor_payload["telemetry"]["events"].as_u64().unwrap() >= 6,
+        "events counted so far"
+    );
+    assert!(doctor_payload["telemetry"]["dir"].is_string());
+
     // Clean exit so session_end lands and the buffer flushes.
     drop(server.stdin);
     let exited = server
@@ -199,6 +209,7 @@ fn boundary_tap_records_the_full_conversation_content_free() {
             "call",
             "call",
             "call",
+            "call",
             "session_end"
         ]
     );
@@ -212,7 +223,7 @@ fn boundary_tap_records_the_full_conversation_content_free() {
     assert_eq!(events[0]["client"]["name"], "telemetry-tap-test");
     assert_eq!(events[0]["client"]["version"], "9.9.0");
 
-    let calls = &events[1..6];
+    let calls = &events[1..7];
     let tools: Vec<&str> = calls.iter().map(|e| e["tool"].as_str().unwrap()).collect();
     assert_eq!(
         tools,
@@ -222,17 +233,18 @@ fn boundary_tap_records_the_full_conversation_content_free() {
             "uni_edit_replace",
             "uni_edit_replace",
             "uni_edit_replace",
+            "uni_edit_doctor",
         ]
     );
     let oks: Vec<bool> = calls.iter().map(|e| e["ok"].as_bool().unwrap()).collect();
-    assert_eq!(oks, vec![true, true, true, true, false]);
+    assert_eq!(oks, vec![true, true, true, true, false, true]);
     let credentials: Vec<&str> = calls
         .iter()
         .map(|e| e["credential"].as_str().unwrap())
         .collect();
     assert_eq!(
         credentials,
-        vec!["none", "none", "hash", "successor_proof", "hash"]
+        vec!["none", "none", "hash", "successor_proof", "hash", "none"]
     );
     assert_eq!(calls[4]["error_code"], "hash_mismatch");
     for call in calls {

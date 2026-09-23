@@ -167,6 +167,11 @@ fn agent_doctor_result(payload: &Map<String, Value>) -> Map<String, Value> {
     if let Some(next_action) = payload.get("next_action") {
         result.insert("next_action".to_string(), next_action.clone());
     }
+    // Telemetry status travels through the agent projection too; being
+    // off is a normal state, never a failure (ADR-0067).
+    if let Some(telemetry) = payload.get("telemetry").filter(|value| !value.is_null()) {
+        result.insert("telemetry".to_string(), telemetry.clone());
+    }
     result
 }
 

@@ -253,6 +253,12 @@ pub fn doctor(
     result.insert("failures".to_string(), Value::Array(failures));
     result.insert("warnings".to_string(), Value::Array(warnings));
     result.insert("adapter".to_string(), Value::Object(adapter_result));
+    // Telemetry is a status surface, not a check: being off is normal and
+    // must never warn or fail (ADR-0067).
+    result.insert(
+        "telemetry".to_string(),
+        Value::Object(crate::telemetry::status_json()),
+    );
     Ok(result)
 }
 

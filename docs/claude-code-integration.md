@@ -454,6 +454,43 @@ spec 内的每个目标路径**必须是绝对路径**。相对路径以
   「必须重读」：直接用返回的 `revision` 作为下一次编辑的 `expect_hash` 即可，
   只是不能免读链式编辑。
 
+### 遥测（适用于所有 MCP 宿主，ADR-0067）
+
+给 MCP server 进程加一个环境变量即可开启旁路遥测（协议响应零变化，
+事件不含任何文件内容）：
+
+```json
+{
+  "mcpServers": {
+    "uni-edit": {
+      "command": "uni-edit-mcp",
+      "env": {"UNI_EDIT_TELEMETRY": "1"}
+    }
+  }
+}
+```
+
+- `UNI_EDIT_TELEMETRY=1`（或 `true` / `ndjson`）写入平台默认目录：
+  Windows `%LOCALAPPDATA%\uni-edit\telemetry\`，Linux/macOS
+  `~/.local/state/uni-edit/`；
+- `UNI_EDIT_TELEMETRY=ndjson:<绝对目录>` 指定自定义目录，多宿主可共用；
+- 可选 `UNI_EDIT_AGENT_ID=<模型/宿主标注>` 补充 `clientInfo` 分不出的维度；
+- VS Code 的 `mcp.json`、ZCode 的 MCP 配置同样支持 env 字段，写法一致。
+
+验证与读数（改完 env 需重启对应宿主的 server 实例）：
+
+```bash
+# 状态一眼可见：active / dir / events
+# （MCP: uni_edit_doctor；CLI: uni-edit doctor --json）
+python scripts/telemetry_report.py "%LOCALAPPDATA%/uni-edit/telemetry"      # Windows
+python scripts/telemetry_report.py ~/.local/state/uni-edit                  # Linux/macOS
+```
+
+报告分三节：proof 经济学（利用率、链式占比、机械重读、字节占比——E8 瘦身
+决策的供数）、工具健康度（延迟分位、错误分布、恢复成功率）、agent 记分卡
+（按宿主分组的观察性对比，默认匿名）。详见
+`docs/telemetry-observability-plan.md`。
+
 ---
 
 ## 方案 D：补齐 Plugin 元数据
