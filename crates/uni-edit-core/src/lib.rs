@@ -29,6 +29,7 @@ pub mod selection_token;
 pub mod semantic_diff;
 pub mod structured_edit;
 pub mod successor_proof;
+pub mod telemetry;
 pub mod transactional_apply;
 pub mod unified_diff;
 pub mod verify;
