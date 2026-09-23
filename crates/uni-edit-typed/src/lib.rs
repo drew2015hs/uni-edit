@@ -49,11 +49,14 @@ pub fn handle_line(line: &str) -> Option<String> {
         .filter(|value| !value.is_null())?;
     let method = message.get("method").and_then(Value::as_str)?;
     let response = match method {
-        "initialize" => Ok(json!({
-            "protocolVersion": PROTOCOL_VERSION,
-            "capabilities": {"tools": {}},
-            "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
-        })),
+        "initialize" => {
+            record_session_start(message.get("params"));
+            Ok(json!({
+                "protocolVersion": PROTOCOL_VERSION,
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
+            }))
+        }
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({"tools": tool_definitions()})),
         "tools/call" => tools_call(message.get("params")),
@@ -94,6 +97,7 @@ fn tools_call(params: Option<&Value>) -> Result<Value, Value> {
         .get("arguments")
         .and_then(Value::as_object)
         .unwrap_or(&empty);
+    let started = std::time::Instant::now();
     let executed = dispatch_tool(name, arguments).and_then(|(payload, exit)| {
         // Backstop for read/preview/diagnostic results: the frozen E0 typed
         // result budget applies to every response. Write paths enforce the
@@ -103,10 +107,113 @@ fn tools_call(params: Option<&Value>) -> Result<Value, Value> {
         enforce_result_budget(&result)?;
         Ok(result)
     });
-    Ok(match executed {
+    let result = match executed {
         Ok(result) => result,
         Err(error) => tool_result(error_json(&error), 1),
-    })
+    };
+    record_call(name, arguments, &result, started.elapsed().as_millis());
+    Ok(result)
+}
+
+/// Boundary-tap telemetry (ADR-0067): the MCP handshake identity, read
+/// from the `clientInfo` the host already sends; never part of any
+/// response.
+fn record_session_start(params: Option<&Value>) {
+    if !uni_edit_rs::telemetry::enabled() {
+        return;
+    }
+    let client = params
+        .and_then(|params| params.get("clientInfo"))
+        .and_then(Value::as_object)
+        .and_then(|info| {
+            let name = info.get("name")?.as_str()?;
+            let version = info.get("version").and_then(Value::as_str).unwrap_or("");
+            Some((name, version))
+        });
+    uni_edit_rs::telemetry::session_start("mcp", client);
+}
+
+/// Boundary-tap telemetry (ADR-0067): one content-free event per tool
+/// call, extracted from the final result envelope after dispatch. The
+/// whitelist keeps file text, anchors, raw token envelopes, and error
+/// message strings out of the log.
+fn record_call(
+    name: &str,
+    arguments: &Map<String, Value>,
+    result: &Value,
+    duration_ms: u128,
+) {
+    if !uni_edit_rs::telemetry::enabled() {
+        return;
+    }
+    let empty = Map::new();
+    let payload = result
+        .get("structuredContent")
+        .and_then(Value::as_object)
+        .unwrap_or(&empty);
+    let credential = if arguments.contains_key("successor_proof") {
+        uni_edit_rs::telemetry::Credential::SuccessorProof
+    } else if arguments.contains_key("candidate_token") {
+        uni_edit_rs::telemetry::Credential::CandidateToken
+    } else if arguments.contains_key("selection_token") {
+        uni_edit_rs::telemetry::Credential::SelectionToken
+    } else if arguments.contains_key("expect_hash") {
+        uni_edit_rs::telemetry::Credential::Hash
+    } else {
+        uni_edit_rs::telemetry::Credential::None
+    };
+    let proof_consumed = ["successor_proof", "candidate_token", "selection_token"]
+        .into_iter()
+        .find_map(|key| arguments.get(key).and_then(Value::as_str));
+    let proof_emitted = payload
+        .get("successor_proof")
+        .or_else(|| payload.get("selection_token"))
+        .and_then(Value::as_str);
+    let changed_span = payload
+        .get("changed_range")
+        .and_then(Value::as_object)
+        .and_then(|range| {
+            let start = range.get("line_start")?.as_u64()?;
+            let end = range.get("line_end")?.as_u64()?;
+            Some((start as u32, end as u32))
+        });
+    let risks: Vec<String> = payload
+        .get("risks")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let response_bytes =
+        uni_edit_rs::jsonu::compact_json_line(&Value::Object(payload.clone())).len();
+    uni_edit_rs::telemetry::tool_call(uni_edit_rs::telemetry::ToolCallEvent {
+        tool: name,
+        // The envelope flag is authoritative: success payloads like reads
+        // carry no `ok` field at all.
+        ok: result
+            .get("isError")
+            .and_then(Value::as_bool)
+            .map(|is_error| !is_error)
+            .unwrap_or(false),
+        error_code: payload.get("error").and_then(Value::as_str),
+        duration_ms,
+        path: payload.get("resolved_path").and_then(Value::as_str),
+        revision: payload.get("revision").and_then(Value::as_str),
+        credential,
+        proof_consumed,
+        proof_emitted,
+        changed_span,
+        truncated: payload.get("truncated").and_then(Value::as_bool) == Some(true),
+        continuation: payload
+            .get("continuation")
+            .is_some_and(|value| !value.is_null()),
+        response_bytes,
+        risks: &risks,
+    });
 }
 
 /// Hard cap for the one-line content summary (A80/P4); the summary is

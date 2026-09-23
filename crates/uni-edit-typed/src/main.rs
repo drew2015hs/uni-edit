@@ -25,4 +25,6 @@ fn main() {
             break;
         }
     }
+    uni_edit_rs::telemetry::session_end();
+    uni_edit_rs::telemetry::shutdown();
 }
