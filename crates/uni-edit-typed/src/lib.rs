@@ -201,11 +201,15 @@ fn record_call(
             .unwrap_or(false),
         error_code: payload.get("error").and_then(Value::as_str),
         duration_ms,
-        path: payload.get("resolved_path").and_then(Value::as_str),
+        path: payload
+            .get("resolved_path")
+            .and_then(Value::as_str)
+            .or_else(|| arguments.get("file").and_then(Value::as_str)),
         revision: payload.get("revision").and_then(Value::as_str),
         credential,
         proof_consumed,
         proof_emitted,
+        proof_emitted_bytes: proof_emitted.map(str::len),
         changed_span,
         truncated: payload.get("truncated").and_then(Value::as_bool) == Some(true),
         continuation: payload

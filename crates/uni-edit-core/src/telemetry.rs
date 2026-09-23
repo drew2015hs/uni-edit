@@ -18,6 +18,7 @@
 use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -73,6 +74,8 @@ pub struct ToolCallEvent<'a> {
     pub proof_consumed: Option<&'a str>,
     /// Raw proof token published in the response; digested before logging.
     pub proof_emitted: Option<&'a str>,
+    /// Byte length of the emitted token, for response-budget share math.
+    pub proof_emitted_bytes: Option<usize>,
     pub changed_span: Option<(u32, u32)>,
     pub truncated: bool,
     pub continuation: bool,
@@ -173,41 +176,32 @@ pub fn agent_label() -> Option<String> {
     })
 }
 
-enum Global {
-    Disabled,
-    Active(Mutex<Option<TelemetryLog>>),
-}
-
-static GLOBAL: OnceLock<Global> = OnceLock::new();
-
-fn global() -> &'static Global {
-    GLOBAL.get_or_init(|| match activation_from_env() {
-        Some(log) => Global::Active(Mutex::new(Some(log))),
-        None => Global::Disabled,
-    })
-}
+static LOG: OnceLock<Mutex<Option<TelemetryLog>>> = OnceLock::new();
+static CLOSED: AtomicBool = AtomicBool::new(false);
 
 fn activation_from_env() -> Option<TelemetryLog> {
     let value = std::env::var(ENV_ACTIVATION).ok()?;
     TelemetryLog::open(&parse_activation(&value)?).ok()
 }
 
-/// Lock the active log, initializing lazily on first use. Any failure
-/// permanently disables telemetry for the process.
-fn with_log<T>(apply: impl FnOnce(&mut TelemetryLog) -> T) -> Option<T> {
-    match global() {
-        Global::Disabled => None,
-        Global::Active(lock) => {
-            let mut guard = match lock.lock() {
-                Ok(guard) => guard,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            if guard.is_none() {
-                *guard = activation_from_env();
-            }
-            guard.as_mut().map(apply)
+/// Resolve the process-global log slot, initializing exactly once from
+/// the environment. A missing or unparsable activation, or an unopenable
+/// directory, closes the channel permanently (ADR-0067).
+fn log_slot() -> &'static Mutex<Option<TelemetryLog>> {
+    LOG.get_or_init(|| match activation_from_env() {
+        Some(log) => Mutex::new(Some(log)),
+        None => {
+            CLOSED.store(true, Ordering::Relaxed);
+            Mutex::new(None)
         }
-    }
+    })
+}
+
+/// Whether the side channel is usable in this process. Surfaces check
+/// this before doing any extraction work on tool results.
+pub fn enabled() -> bool {
+    let _ = log_slot();
+    !CLOSED.load(Ordering::Relaxed)
 }
 
 /// Record the MCP handshake: surface, client identity, manual label.
@@ -253,6 +247,9 @@ pub fn tool_call(event: ToolCallEvent) {
     if let Some(emitted) = event.proof_emitted.map(digest_prefix) {
         fields.insert("proof_emitted".to_string(), json!(emitted));
     }
+    if let Some(bytes) = event.proof_emitted_bytes {
+        fields.insert("proof_bytes".to_string(), json!(bytes));
+    }
     if let Some((start, end)) = event.changed_span {
         fields.insert(
             "changed_span".to_string(),
@@ -273,16 +270,40 @@ pub fn tool_call(event: ToolCallEvent) {
 }
 
 fn record(kind: &str, fields: Map<String, Value>) {
-    // Any write failure closes the channel permanently and silently; an
-    // event lost to the cap is likewise not an error (ADR-0067).
-    with_log(|log| {
-        let _ = log.write_event(kind, fields);
-    });
+    if CLOSED.load(Ordering::Relaxed) {
+        return;
+    }
+    let mut guard = match log_slot().lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    let Some(log) = guard.as_mut() else {
+        CLOSED.store(true, Ordering::Relaxed);
+        return;
+    };
+    match log.write_event(kind, fields) {
+        Ok(true) => {}
+        // The byte cap and any I/O failure close the channel permanently
+        // and silently; a lost event is never an error (ADR-0067).
+        Ok(false) | Err(_) => {
+            *guard = None;
+            CLOSED.store(true, Ordering::Relaxed);
+        }
+    }
 }
 
 /// Flush on clean process exit; never fails the caller.
 pub fn shutdown() {
-    with_log(|log| log.flush());
+    if CLOSED.load(Ordering::Relaxed) {
+        return;
+    }
+    let mut guard = match log_slot().lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    if let Some(log) = guard.as_mut() {
+        log.flush();
+    }
 }
 
 fn clip(value: &str) -> &str {

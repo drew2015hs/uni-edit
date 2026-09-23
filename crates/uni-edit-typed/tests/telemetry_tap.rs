@@ -238,7 +238,11 @@ fn boundary_tap_records_the_full_conversation_content_free() {
     for call in &calls[..4] {
         assert!(call["path"].is_string(), "resolved path on success");
     }
-    assert!(calls[4].get("path").is_none(), "error payload has no path");
+    assert_eq!(
+        calls[4]["path"],
+        json!(target_arg),
+        "error events fall back to the requested path"
+    );
     // Proof lifecycle: the digest emitted by the hash-bound write is the
     // digest the chained write presented.
     let emitted = calls[2]["proof_emitted"].as_str().expect("emitted digest");
@@ -247,7 +251,12 @@ fn boundary_tap_records_the_full_conversation_content_free() {
         .expect("consumed digest");
     assert_eq!(emitted, consumed);
     assert_eq!(emitted.len(), 12);
+    assert!(
+        calls[2]["proof_bytes"].as_u64().unwrap() > 200,
+        "successor proof byte length recorded"
+    );
     assert!(calls[1]["proof_emitted"].is_string(), "read token digest");
+    assert!(calls[1]["proof_bytes"].as_u64().unwrap() > 0);
     assert!(calls[2]["rev"].is_string(), "revision recorded");
 
     let _ = std::fs::remove_dir_all(&logs);
