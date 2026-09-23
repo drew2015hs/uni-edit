@@ -86,6 +86,9 @@ pub struct ToolCallEvent<'a> {
     pub risks: &'a [String],
     /// Step count for batch tool calls (A83); logged as `steps` when present.
     pub step_count: Option<usize>,
+    /// Write-step count (replace/patch/create) inside a batch call, so the
+    /// offline analyzer can count batch writes and server-side chaining.
+    pub write_steps: Option<usize>,
 }
 
 /// One open telemetry log file: append-only NDJSON with a byte cap.
@@ -340,6 +343,9 @@ pub fn tool_call(event: ToolCallEvent) {
     }
     if let Some(steps) = event.step_count {
         fields.insert("steps".to_string(), json!(steps));
+    }
+    if let Some(write_steps) = event.write_steps {
+        fields.insert("write_steps".to_string(), json!(write_steps));
     }
     record("call", fields);
 }

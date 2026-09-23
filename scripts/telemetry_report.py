@@ -40,6 +40,7 @@ WRITE_TOOLS = {
     "uni_edit_patch",
     "uni_edit_resolve_patch",
     "uni_edit_apply",
+    "uni_edit_batch",
 }
 READ_TOOLS = {"uni_edit_read"}
 RECOVERY_WINDOW = 3
@@ -168,15 +169,28 @@ def analyze(events: list[dict]) -> dict:
             if not ok:
                 invalid_presentations += 1
         if tool in WRITE_TOOLS:
-            write_attempts += 1
-            if ok:
-                writes_ok += 1
-                stats["writes_ok"] += 1
-                if credential in TOKEN_CREDENTIALS:
-                    chained_writes += 1
-                    stats["chained_writes"] += 1
-                if path and revision:
-                    last_write_by_pid_path[(pid, path)] = (revision, call.get("seq", 0))
+            # A read-only batch (write_steps == 0) is not a write attempt.
+            if tool != "uni_edit_batch" or call.get("write_steps", 1) > 0:
+                write_attempts += 1
+                if ok:
+                    writes_ok += 1
+                    stats["writes_ok"] += 1
+                    # Server-side batch threading avoids the mechanical
+                    # re-read by construction, so a successful batch with at
+                    # least one write step counts as chained; legacy events
+                    # without write_steps are approximated by any successful
+                    # batch call.
+                    batch_chained = tool == "uni_edit_batch" and call.get(
+                        "write_steps", 1
+                    ) > 0
+                    if credential in TOKEN_CREDENTIALS or batch_chained:
+                        chained_writes += 1
+                        stats["chained_writes"] += 1
+                    if path and revision:
+                        last_write_by_pid_path[(pid, path)] = (
+                            revision,
+                            call.get("seq", 0),
+                        )
         if tool in READ_TOOLS and ok and path and revision:
             reads_ok += 1
             previous = last_write_by_pid_path.get((pid, path))
@@ -354,6 +368,8 @@ def self_test() -> None:
                credential="hash", proof_emitted="cc33", proof_bytes=410, resp_bytes=1600),
         _event("call", seq=8, pid=1, tool="uni_edit_replace", ok=True, dur_ms=6, path="/w/b.txt", rev="r5",
                credential="hash", proof_omitted="non_line_aligned_observed_scope", resp_bytes=700),
+        _event("call", seq=9, pid=1, tool="uni_edit_batch", ok=True, dur_ms=11,
+               credential="none", steps=3, write_steps=1, resp_bytes=446),
         _event("session_start", seq=1, pid=2, surface="mcp", client={"name": "beta", "version": "2.0"}),
         _event("call", seq=2, pid=2, tool="uni_edit_read", ok=True, dur_ms=9, path="/w/c.txt", rev="r5",
                credential="none", proof_emitted="dd44", proof_bytes=320, resp_bytes=1100, truncated=True),
@@ -363,11 +379,11 @@ def self_test() -> None:
                credential="selection_token", proof_consumed="dd44", resp_bytes=700),
     ]
     report = analyze(events)
-    assert report["calls"] == 10, report["calls"]
+    assert report["calls"] == 11, report["calls"]
     assert report["proofs_emitted"] == 4
     assert report["proofs_consumed"] == 2
-    assert report["writes_ok"] == 5
-    assert report["chained_writes"] == 2
+    assert report["writes_ok"] == 6
+    assert report["chained_writes"] == 3
     assert report["proof_omitted_reasons"] == {"non_line_aligned_observed_scope": 1}
     assert report["mechanical_rereads"] == 1
     assert report["stale_rejections"] == 1
@@ -378,9 +394,9 @@ def self_test() -> None:
     assert report["recovered"] == 2 and report["recoverable"] == 2
     assert set(report["clients"]) == {"alpha 1.0", "beta 2.0"}
     alpha = report["clients"]["alpha 1.0"]
-    assert alpha["calls"] == 7 and alpha["ok"] == 6
-    low, high = wilson(6, 7)
-    assert low < 6 / 7 < high
+    assert alpha["calls"] == 8 and alpha["ok"] == 7
+    low, high = wilson(7, 8)
+    assert low < 7 / 8 < high
     assert "proof omission reasons" in render(report)
     text = render(report)
     assert "client-" in text and "alpha" not in text, "aliasing by default"

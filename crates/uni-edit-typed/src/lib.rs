@@ -191,6 +191,21 @@ fn record_call(name: &str, arguments: &Map<String, Value>, result: &Value, durat
         .get("steps")
         .and_then(Value::as_array)
         .map(|steps| steps.len());
+    let write_steps = arguments
+        .get("steps")
+        .and_then(Value::as_array)
+        .map(|steps| {
+            steps
+                .iter()
+                .filter(|step| {
+                    step.as_object().is_some_and(|object| {
+                        object
+                            .keys()
+                            .any(|key| key == "replace" || key == "patch" || key == "create")
+                    })
+                })
+                .count()
+        });
     uni_edit_rs::telemetry::tool_call(uni_edit_rs::telemetry::ToolCallEvent {
         tool: name,
         // The envelope flag is authoritative: success payloads like reads
@@ -224,6 +239,7 @@ fn record_call(name: &str, arguments: &Map<String, Value>, result: &Value, durat
         response_bytes,
         risks: &risks,
         step_count,
+        write_steps,
     });
 }
 

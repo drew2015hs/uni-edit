@@ -414,6 +414,11 @@ fn t5_telemetry_records_one_batch_call_with_step_count() {
     assert_eq!(calls.len(), 1, "exactly one call event");
     assert_eq!(calls[0]["tool"], json!("uni_edit_batch"));
     assert_eq!(calls[0]["steps"], json!(3));
+    assert_eq!(
+        calls[0]["write_steps"],
+        json!(1),
+        "one replace step among read/replace/verify"
+    );
     assert_eq!(calls[0]["ok"], json!(true));
     let _ = std::fs::remove_dir_all(&logs);
     let _ = std::fs::remove_dir_all(&work);
