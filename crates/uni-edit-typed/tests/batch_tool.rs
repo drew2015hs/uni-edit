@@ -472,9 +472,94 @@ fn t6_oversized_envelope_is_rejected_before_any_write() {
     let (after, error) = server.call("uni_edit_read", json!({"file": target_arg, "lines": "1-1"}));
     assert!(!error, "post-read must succeed: {after}");
     assert_eq!(after["revision"], json!(revision), "file must be unchanged");
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+/// T7 (audit round 3): a write step referencing a read of a DIFFERENT file
+/// fails closed on the proof's path binding; nothing is written and the
+/// untouched target keeps its exact bytes.
+#[test]
+fn t7_cross_file_reference_fails_closed_without_writes() {
+    let work = workspace("t7");
+    let source = work.join("source.txt");
+    let target = work.join("target.txt");
+    std::fs::write(&source, "alpha-marker\nbeta-marker\n").unwrap();
+    std::fs::write(&target, "other-content\n").unwrap();
+    let source_arg = path_argument(&source);
+    let target_arg = path_argument(&target);
+
+    let mut server = Server::spawn();
+    server.initialize();
+    let (payload, error) = server.call(
+        "uni_edit_batch",
+        json!({"steps": [
+            {"id": "r1", "read": {"file": source_arg, "lines": "1-1"}},
+            {"id": "w1", "replace": {"file": target_arg, "old": "other-content",
+             "new": "crossed\n", "revision_of": "r1"}},
+        ]}),
+    );
+    assert!(error, "cross-file reference must fail");
+    assert_eq!(payload["ok"], json!(false));
+    assert_eq!(payload["error"], json!("successor_proof_stale"));
+    assert!(
+        payload["message"]
+            .as_str()
+            .unwrap()
+            .contains("different path"),
+        "path binding must be the reported cause: {}",
+        payload["message"]
+    );
+    assert_eq!(payload["completed_steps"], json!(["r1"]));
+    assert_eq!(payload["recovery_required"], json!([]));
+    assert_eq!(
+        std::fs::read(&target).unwrap(),
+        b"other-content\n".to_vec(),
+        "target bytes must be untouched"
+    );
+    server.shut_down();
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+/// T8 (audit round 3): authority from a find read covers the matched span,
+/// not its context lines - an anchor in a context line is out of scope while
+/// an anchor inside the match stays in scope.
+#[test]
+fn t8_find_context_lines_grant_no_authority() {
+    let work = workspace("t8");
+    let target = work.join("t.txt");
+    std::fs::write(&target, "match-here\ncontext-one\ncontext-two\n").unwrap();
+    let target_arg = path_argument(&target);
+
+    let mut server = Server::spawn();
+    server.initialize();
+    let (payload, error) = server.call(
+        "uni_edit_batch",
+        json!({"steps": [
+            {"id": "r1", "read": {"file": target_arg, "find": "match-here", "context": 2}},
+            {"id": "w1", "replace": {"file": target_arg, "old": "context-two",
+             "new": "edited\n", "revision_of": "r1"}},
+        ]}),
+    );
+    assert!(error, "context-line anchor must be out of scope");
+    assert_eq!(payload["error"], json!("successor_proof_out_of_scope"));
     assert_eq!(
         std::fs::read_to_string(&target).unwrap(),
-        "alpha-marker\nbeta-two\n"
+        "match-here\ncontext-one\ncontext-two\n",
+        "out-of-scope anchor must not write"
+    );
+
+    let (payload, error) = server.call(
+        "uni_edit_batch",
+        json!({"steps": [
+            {"id": "r2", "read": {"file": target_arg, "find": "match-here", "context": 2}},
+            {"id": "w2", "replace": {"file": target_arg, "old": "match-here",
+             "new": "matched", "revision_of": "r2"}},
+        ]}),
+    );
+    assert!(!error, "in-scope anchor must succeed: {payload}");
+    assert_eq!(
+        std::fs::read_to_string(&target).unwrap(),
+        "matched\ncontext-one\ncontext-two\n"
     );
     server.shut_down();
     let _ = std::fs::remove_dir_all(&work);
