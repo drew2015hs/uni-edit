@@ -168,6 +168,39 @@ fn handshake_tools_list_and_error_framing_follow_jsonrpc() {
 }
 
 #[test]
+fn tools_list_array_schemas_declare_items() {
+    // VS Code compiles tool schemas strictly: one array-typed parameter
+    // without items aborts every chat request while the server itself stays
+    // healthy (ADR-0066). Guard the whole listing, not past offenders.
+    let listing = json!({"jsonrpc":"2.0","id":2,"method":"tools/list"});
+    let response: Value =
+        serde_json::from_str(&handle_line(&listing.to_string()).unwrap()).unwrap();
+    let tools = response["result"]["tools"].as_array().unwrap();
+    fn assert_arrays_have_items(node: &Value, path: &str) {
+        if let Some(object) = node.as_object() {
+            if object.get("type").and_then(Value::as_str) == Some("array") {
+                assert!(
+                    object.contains_key("items"),
+                    "array schema without items at {path}"
+                );
+            }
+            for (key, value) in object {
+                assert_arrays_have_items(value, &format!("{path}.{key}"));
+            }
+        } else if let Some(items) = node.as_array() {
+            for (index, value) in items.iter().enumerate() {
+                assert_arrays_have_items(value, &format!("{path}[{index}]"));
+            }
+        }
+    }
+    for tool in tools {
+        let name = tool["name"].as_str().unwrap();
+        assert_eq!(tool["inputSchema"]["type"], "object", "{name} top level");
+        assert_arrays_have_items(&tool["inputSchema"], name);
+    }
+}
+
+#[test]
 fn read_create_replace_patch_apply_match_cli_presentations() {
     let workspace = Workspace::new("parity");
     std::fs::write(

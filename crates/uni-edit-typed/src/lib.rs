@@ -1339,7 +1339,7 @@ fn tool_definitions() -> Value {
                 "properties": {
                     "spec": {"type": "string"},
                     "file": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."},
-                    "edits": {"type": "array", "description": "E4–E7.1 snapshot edits: selection_token+text, candidate_token+text, successor_proof+text, patch, and/or old+new[,occurrence]."},
+                    "edits": {"type": "array", "items": {"type": "object"}, "description": "E4–E7.1 snapshot edits: selection_token+text, candidate_token+text, successor_proof+text, patch, and/or old+new[,occurrence]."},
                     "expect_hash": {"type": "string", "description": "Required when any edit is a patch fragment; must equal the establishing read revision."},
                     "dry_run": {"type": "boolean"},
                     "max_diff_lines": {"type": "integer"},
@@ -1355,7 +1355,7 @@ fn tool_definitions() -> Value {
                 "properties": {
                     "spec": {"type": "string"},
                     "file": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."},
-                    "edits": {"type": "array", "description": "E4–E7.1 snapshot edits: selection_token+text, candidate_token+text, successor_proof+text, patch, and/or old+new[,occurrence]."},
+                    "edits": {"type": "array", "items": {"type": "object"}, "description": "E4–E7.1 snapshot edits: selection_token+text, candidate_token+text, successor_proof+text, patch, and/or old+new[,occurrence]."},
                     "expect_hash": {"type": "string", "description": "Required when any edit is a patch fragment; must equal the establishing read revision."},
                     "max_diff_lines": {"type": "integer"},
                     "config": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."}
