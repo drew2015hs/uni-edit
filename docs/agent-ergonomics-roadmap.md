@@ -789,3 +789,7 @@ This roadmap is complete only when:
 - 面向 MCP 的 `init` 工具，让无配置目录不必回到 shell。动机：
   `config_not_found` 时模型现在无法自愈。风险：配置生成包含扫描与人工审阅
   流程，自动化初始化可能与「提案—审阅」工作流冲突。
+- 服务端复合调用（已立项，A83 / ADR-0068）：声明式 `uni_edit_batch` 以步骤间引用在服务端内部
+  传递修订凭证，中间读结果与令牌不进模型上下文。动机：原生宿主上链式编辑的凭证往返
+  成本实测显著，PTC 实验证实服务端组合可消除该成本但现有宿主均无 PTC。规格与验收见
+  `docs/batch-editing-plan.md`。
