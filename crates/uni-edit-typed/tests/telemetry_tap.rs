@@ -147,6 +147,27 @@ fn boundary_tap_records_the_full_conversation_content_free() {
         }),
     );
     assert!(!error, "proof-chained replace must succeed: {chained}");
+    let chained_revision = chained["revision"]
+        .as_str()
+        .expect("chained revision")
+        .to_string();
+
+    // An inline fragment (neither end on a line boundary) succeeds but
+    // mints no successor proof; the omission reason is the metric.
+    let (inline, error) = server.call(
+        "uni_edit_replace",
+        json!({
+            "file": target_arg,
+            "old": "lta-mar",
+            "new": "lta-prim",
+            "expect_hash": chained_revision,
+        }),
+    );
+    assert!(!error, "inline replace must succeed: {inline}");
+    assert_eq!(
+        inline["successor_proof_omitted"]["reason"],
+        "non_line_aligned_observed_scope"
+    );
 
     let (stale, error) = server.call(
         "uni_edit_replace",
@@ -192,7 +213,7 @@ fn boundary_tap_records_the_full_conversation_content_free() {
     );
     let raw = std::fs::read_to_string(&log_files[0]).expect("read log");
     assert!(
-        !raw.contains("alpha-marker") && !raw.contains("delta-marker"),
+        !raw.contains("alpha-marker") && !raw.contains("delta-marker") && !raw.contains("lta-prim"),
         "file text must never reach the telemetry log"
     );
     let events: Vec<Map<String, Value>> = raw
@@ -204,6 +225,7 @@ fn boundary_tap_records_the_full_conversation_content_free() {
         kinds,
         vec![
             "session_start",
+            "call",
             "call",
             "call",
             "call",
@@ -223,7 +245,7 @@ fn boundary_tap_records_the_full_conversation_content_free() {
     assert_eq!(events[0]["client"]["name"], "telemetry-tap-test");
     assert_eq!(events[0]["client"]["version"], "9.9.0");
 
-    let calls = &events[1..7];
+    let calls = &events[1..8];
     let tools: Vec<&str> = calls.iter().map(|e| e["tool"].as_str().unwrap()).collect();
     assert_eq!(
         tools,
@@ -233,29 +255,46 @@ fn boundary_tap_records_the_full_conversation_content_free() {
             "uni_edit_replace",
             "uni_edit_replace",
             "uni_edit_replace",
+            "uni_edit_replace",
             "uni_edit_doctor",
         ]
     );
     let oks: Vec<bool> = calls.iter().map(|e| e["ok"].as_bool().unwrap()).collect();
-    assert_eq!(oks, vec![true, true, true, true, false, true]);
+    assert_eq!(oks, vec![true, true, true, true, true, false, true]);
     let credentials: Vec<&str> = calls
         .iter()
         .map(|e| e["credential"].as_str().unwrap())
         .collect();
     assert_eq!(
         credentials,
-        vec!["none", "none", "hash", "successor_proof", "hash", "none"]
+        vec![
+            "none",
+            "none",
+            "hash",
+            "successor_proof",
+            "hash",
+            "hash",
+            "none",
+        ]
     );
-    assert_eq!(calls[4]["error_code"], "hash_mismatch");
+    assert_eq!(calls[5]["error_code"], "hash_mismatch");
     for call in calls {
         assert!(call["resp_bytes"].as_u64().unwrap() > 0);
         assert!(call["dur_ms"].as_u64().is_some());
     }
-    for call in &calls[..4] {
+    for call in &calls[..6] {
         assert!(call["path"].is_string(), "resolved path on success");
     }
+    assert!(
+        calls[4]["proof_omitted"] == "non_line_aligned_observed_scope",
+        "inline omission reason recorded"
+    );
+    assert!(
+        calls[2].get("proof_omitted").is_none(),
+        "proof-minting write has no omission reason"
+    );
     assert_eq!(
-        calls[4]["path"],
+        calls[5]["path"],
         json!(target_arg),
         "error events fall back to the requested path"
     );

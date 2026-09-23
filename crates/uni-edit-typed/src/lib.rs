@@ -205,6 +205,11 @@ fn record_call(name: &str, arguments: &Map<String, Value>, result: &Value, durat
         proof_consumed,
         proof_emitted,
         proof_emitted_bytes: proof_emitted.map(str::len),
+        proof_omitted_reason: payload
+            .get("successor_proof_omitted")
+            .and_then(Value::as_object)
+            .and_then(|omission| omission.get("reason"))
+            .and_then(Value::as_str),
         changed_span,
         truncated: payload.get("truncated").and_then(Value::as_bool) == Some(true),
         continuation: payload

@@ -43,6 +43,9 @@ directories. Three report sections:
      preceding write on that path
    - invalid presentation rate: failed calls that presented a credential
    - proof byte share: token bytes / total response bytes
+   - proof omission reasons: the `successor_proof_omitted.reason`
+     distribution (dogfooding says inline fragments dominate; this
+     decides the scope-widening E8 candidate)
 2. **Tool health**
    - latency percentiles per tool, error-code distribution, recovery
      success (did the call after an error follow `next_action` shape and

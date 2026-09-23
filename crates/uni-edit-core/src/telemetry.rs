@@ -76,6 +76,9 @@ pub struct ToolCallEvent<'a> {
     pub proof_emitted: Option<&'a str>,
     /// Byte length of the emitted token, for response-budget share math.
     pub proof_emitted_bytes: Option<usize>,
+    /// Reason a verified write minted no successor proof (the
+    /// `successor_proof_omitted.reason` code, never its message).
+    pub proof_omitted_reason: Option<&'a str>,
     pub changed_span: Option<(u32, u32)>,
     pub truncated: bool,
     pub continuation: bool,
@@ -313,6 +316,9 @@ pub fn tool_call(event: ToolCallEvent) {
     }
     if let Some(bytes) = event.proof_emitted_bytes {
         fields.insert("proof_bytes".to_string(), json!(bytes));
+    }
+    if let Some(reason) = event.proof_omitted_reason {
+        fields.insert("proof_omitted".to_string(), json!(reason));
     }
     if let Some((start, end)) = event.changed_span {
         fields.insert(

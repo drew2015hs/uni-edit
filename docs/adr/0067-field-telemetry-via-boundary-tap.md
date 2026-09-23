@@ -55,7 +55,11 @@ The content-free whitelist: paths, revisions, line numbers, byte counts,
 durations, tool names, error **codes** (never messages), risk labels,
 token **digests** (SHA-256 prefix of `selection_token` / `successor_proof`
 / `candidate_token` values, for lifecycle matching), and argument
-presence flags for credential modes. Never logged: file text, `old` /
+presence flags for credential modes, and proof-omission reason codes
+(the `successor_proof_omitted.reason` value, never its message; amendment
+2026-09-23 - dogfooding showed inline-fragment writes omit proofs almost
+exclusively, and that distribution decides the E8 scope-widening candidate).
+Never logged: file text, `old` /
 `new` fragments, `find` anchors, raw token envelopes, error message
 strings, continuation tokens.
 
