@@ -185,6 +185,12 @@ fn record_call(name: &str, arguments: &Map<String, Value>, result: &Value, durat
         .unwrap_or_default();
     let response_bytes =
         uni_edit_rs::jsonu::compact_json_line(&Value::Object(payload.clone())).len();
+    // A83: a batch call records its additive step count; everything else in
+    // the event stays content-free as before.
+    let step_count = arguments
+        .get("steps")
+        .and_then(Value::as_array)
+        .map(|steps| steps.len());
     uni_edit_rs::telemetry::tool_call(uni_edit_rs::telemetry::ToolCallEvent {
         tool: name,
         // The envelope flag is authoritative: success payloads like reads
@@ -217,6 +223,7 @@ fn record_call(name: &str, arguments: &Map<String, Value>, result: &Value, durat
             .is_some_and(|value| !value.is_null()),
         response_bytes,
         risks: &risks,
+        step_count,
     });
 }
 
@@ -567,6 +574,7 @@ fn dispatch_tool(name: &str, args: &Map<String, Value>) -> UeResult<(Value, u8)>
             "max_diff_lines",
             "config",
         ],
+        "uni_edit_batch" => &["steps", "mint_proof", "config"],
         "uni_edit_verify" | "uni_edit_diff" => &["file", "config"],
         "uni_edit_explain" => &["file", "config"],
         "uni_edit_doctor" => &["file", "adapter", "config"],
@@ -586,6 +594,7 @@ fn dispatch_tool(name: &str, args: &Map<String, Value>) -> UeResult<(Value, u8)>
         "uni_edit_resolve_patch" => tool_resolve_patch(args),
         "uni_edit_apply" => tool_apply(args, false),
         "uni_edit_preview" => tool_apply(args, true),
+        "uni_edit_batch" => tool_batch(args),
         "uni_edit_verify" => cli_tool(args, "verify", diagnostic_cli::verify_output),
         "uni_edit_explain" => cli_tool(args, "explain", diagnostic_cli::explain_output),
         "uni_edit_doctor" => cli_tool(args, "doctor", doctor_cli::doctor_output),
@@ -1305,6 +1314,22 @@ fn tool_apply_transactional(
     ))
 }
 
+/// A83/ADR-0068: server-side batch execution. The whole spec is validated
+/// before anything executes; the core executor threads revision credentials
+/// between steps in process and returns one curated section-5 envelope.
+fn tool_batch(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
+    let config_path = optional_absolute_path("config", args.get("config"))?;
+    let mint_proof = bool_arg(args, "mint_proof")?.unwrap_or(false);
+    let steps = args.get("steps").ok_or_else(|| {
+        UniEditError::new(
+            "invalid_arguments",
+            "the following arguments are required: steps",
+        )
+    })?;
+    let spec = uni_edit_rs::batch::validate_steps(steps)?;
+    uni_edit_rs::batch::execute(&spec, config_path.as_ref(), mint_proof)
+}
+
 fn cli_tool(
     args: &Map<String, Value>,
     command: &str,
@@ -1505,6 +1530,19 @@ fn tool_definitions() -> Value {
                 "type": "object",
                 "properties": {"file": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."}, "config": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."}},
                 "required": ["file"]
+            }),
+        ),
+        (
+            "uni_edit_batch",
+            "Run an ordered step list (read / replace / patch / create / verify) server-side. Write steps carry exactly one authorization: revision_of (the id of an earlier step) or expect_hash. Revision credentials thread between steps inside the process and never appear in the response; each step summary carries only id, kind, ok, and line counts/spans. mint_proof emits one successor proof for the last replace/patch step. 1-16 steps; exact step shapes are validated fail-closed in Rust.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "steps": {"type": "array", "items": {"type": "object"}, "description": "Ordered step objects; each has exactly one verb key (read, replace, patch, create, verify) holding its arguments, plus an optional id matching ^[A-Za-z0-9_]{1,32}$."},
+                    "mint_proof": {"type": "boolean", "description": "When true, the last replace/patch step additionally emits one successor_proof for continued editing after the batch (its omission reason when the write shape cannot mint)."},
+                    "config": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."}
+                },
+                "required": ["steps"]
             }),
         ),
     ];

@@ -84,6 +84,8 @@ pub struct ToolCallEvent<'a> {
     pub continuation: bool,
     pub response_bytes: usize,
     pub risks: &'a [String],
+    /// Step count for batch tool calls (A83); logged as `steps` when present.
+    pub step_count: Option<usize>,
 }
 
 /// One open telemetry log file: append-only NDJSON with a byte cap.
@@ -335,6 +337,9 @@ pub fn tool_call(event: ToolCallEvent) {
     fields.insert("resp_bytes".to_string(), json!(event.response_bytes));
     if !event.risks.is_empty() {
         fields.insert("risks".to_string(), json!(event.risks));
+    }
+    if let Some(steps) = event.step_count {
+        fields.insert("steps".to_string(), json!(steps));
     }
     record("call", fields);
 }

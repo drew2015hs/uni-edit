@@ -154,8 +154,9 @@ fn handshake_tools_list_and_error_framing_follow_jsonrpc() {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names.len(), 11);
+    assert_eq!(names.len(), 12);
     assert!(names.contains(&"uni_edit_read"));
+    assert!(names.contains(&"uni_edit_batch"));
     assert!(names.contains(&"uni_edit_replace"));
     assert!(names.contains(&"uni_edit_resolve_patch"));
 
