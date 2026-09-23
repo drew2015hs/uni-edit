@@ -779,7 +779,10 @@ This roadmap is complete only when:
   建议放大误改风险。
 - `successor_proof` 与 `selection_token` 瘦身（服务端短引用或压缩）。动机：
   这两串 token 在长路径工作区占据可观的响应预算。风险：短引用需要服务端
-  状态或额外撤销机制，与无状态 stdio 设计冲突。
+  状态或额外撤销机制，与无状态 stdio 设计冲突。测量层已落地（A82 /
+  ADR-0067，`docs/telemetry-observability-plan.md`）：边界采样遥测按消费率、
+  链式占比、机械重读率与字节占比供数，本条目的去留在数据到位后按该计划的
+  决策规则裁定。
 - resolver 窗口可配置或全局搜索模式。动机：偏移超过 10 行的陈旧补丁目前
   只能重写。风险：放宽 ADR-0062 的有界窗口会放大误匹配面，动摇"有界证据"
   的安全论证。
