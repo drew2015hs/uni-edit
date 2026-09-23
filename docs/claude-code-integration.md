@@ -491,6 +491,10 @@ python scripts/telemetry_report.py ~/.local/state/uni-edit                  # Li
 （按宿主分组的观察性对比，默认匿名）。详见
 `docs/telemetry-observability-plan.md`。
 
+不想手动走这些步骤的用户：直接让 agent「按 `skills/uni-edit-setup` 帮我装好
+并配置 uni-edit」。该 skill 会代劳安装与配置，只在安装方式、宿主选择、工作区
+策略、遥测授权四个决策点询问，遥测默认关闭、必须明确同意才会开启。
+
 ---
 
 ## 方案 D：补齐 Plugin 元数据
