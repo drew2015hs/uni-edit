@@ -1,0 +1,481 @@
+//! `uni_edit_batch` integration tests (A83, ADR-0068).
+//!
+//! Drives the real `uni-edit-mcp` child process, mirroring
+//! `telemetry_tap.rs`: the happy credential-threading chain, minted-proof
+//! hand-off to the existing replace tool, fail-closed stop semantics,
+//! invalid specs that execute nothing, the one-call telemetry signature,
+//! and the typed result budget preflight.
+
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+
+use serde_json::{Map, Value, json};
+
+struct Server {
+    child: Child,
+    stdin: ChildStdin,
+    reader: BufReader<ChildStdout>,
+    calls: usize,
+}
+
+impl Server {
+    fn spawn() -> Self {
+        Self::spawn_with_env(None)
+    }
+
+    fn spawn_with_env(telemetry_dir: Option<String>) -> Self {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_uni-edit-mcp"));
+        if let Some(dir) = telemetry_dir {
+            command.env("UNI_EDIT_TELEMETRY", format!("ndjson:{dir}"));
+        }
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = command.spawn().expect("spawn uni-edit-mcp");
+        let stdin = child.stdin.take().expect("stdin");
+        let stdout = child.stdout.take().expect("stdout");
+        Self {
+            child,
+            stdin,
+            reader: BufReader::new(stdout),
+            calls: 0,
+        }
+    }
+
+    fn initialize(&mut self) {
+        self.send_raw(
+            r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"batch-tool-test","version":"9.9.0"}}}"#,
+        );
+        let response = self.read_raw_response().expect("initialize response");
+        assert_eq!(response["result"]["serverInfo"]["name"], "uni-edit");
+    }
+
+    fn send_raw(&mut self, line: &str) {
+        writeln!(self.stdin, "{line}").expect("write raw line");
+        self.stdin.flush().expect("flush raw line");
+    }
+
+    fn read_raw_response(&mut self) -> Option<Value> {
+        let mut line = String::new();
+        let read = self.reader.read_line(&mut line).expect("read raw response");
+        if read == 0 {
+            return None;
+        }
+        serde_json::from_str(line.trim()).ok()
+    }
+
+    fn call(&mut self, name: &str, arguments: Value) -> (Value, bool) {
+        self.calls += 1;
+        let request = json!({
+            "jsonrpc": "2.0",
+            "id": self.calls,
+            "method": "tools/call",
+            "params": {"name": name, "arguments": arguments},
+        });
+        writeln!(self.stdin, "{request}").expect("write request");
+        self.stdin.flush().expect("flush request");
+        let mut line = String::new();
+        self.reader.read_line(&mut line).expect("read response");
+        let response: Value = serde_json::from_str(line.trim()).expect("valid JSON");
+        let result = response.get("result").expect("result");
+        let is_error = result.get("isError").and_then(Value::as_bool) == Some(true);
+        (
+            result.get("structuredContent").cloned().expect("payload"),
+            is_error,
+        )
+    }
+
+    fn shut_down(mut self) {
+        drop(self.stdin);
+        let exited = self.child.wait().expect("server exits after stdin closes");
+        assert!(exited.success(), "clean exit, got {exited}");
+    }
+}
+
+fn workspace(label: &str) -> PathBuf {
+    let path = std::env::temp_dir().join(format!(
+        "uni-edit-batch-tool-{label}-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&path);
+    std::fs::create_dir_all(&path).unwrap();
+    std::fs::write(
+        path.join(".uni-edit.toml"),
+        "[defaults]\nencoding = \"utf-8\"\nnewline = \"preserve\"\nmanaged = true\n",
+    )
+    .unwrap();
+    path
+}
+
+fn path_argument(path: &Path) -> String {
+    path.to_string_lossy().to_string()
+}
+
+/// T1: a read/replace/replace/verify chain threads revisions in process; the
+/// response carries only step summaries and the FINAL per-file revision.
+#[test]
+fn t1_happy_chain_threads_credentials_without_leaking_revisions() {
+    let work = workspace("t1");
+    let target = work.join("sample.txt");
+    let target_arg = path_argument(&target);
+
+    let mut server = Server::spawn();
+    server.initialize();
+    let (created, error) = server.call(
+        "uni_edit_create",
+        json!({"file": target_arg, "content": "alpha-one\nbeta-two\ngamma-three\n"}),
+    );
+    assert!(!error, "create must succeed: {created}");
+
+    // The pre-batch revision is the only intermediate credential available to
+    // the model; it must never appear in the batch response.
+    let (before, error) = server.call("uni_edit_read", json!({"file": target_arg, "lines": "1-1"}));
+    assert!(!error, "read must succeed: {before}");
+    let revision_before = before["revision"].as_str().expect("revision").to_string();
+
+    let (batch, error) = server.call(
+        "uni_edit_batch",
+        json!({"steps": [
+            {"id": "r1", "read": {"file": target_arg, "lines": "1-2"}},
+            {"id": "w1", "replace": {"file": target_arg, "old": "alpha-one\n",
+             "new": "alpha-uno\nbeta-dos\n", "revision_of": "r1"}},
+            {"id": "w2", "replace": {"file": target_arg, "old": "beta-dos\n",
+             "new": "beta-due\n", "revision_of": "w1"}},
+            {"id": "v1", "verify": {"file": target_arg}},
+        ]}),
+    );
+    assert!(!error, "batch must succeed: {batch}");
+    assert_eq!(batch["ok"], json!(true));
+    assert_eq!(batch["changed"], json!(true));
+    let steps = batch["steps"].as_array().expect("step summaries");
+    assert_eq!(steps.len(), 4);
+    assert_eq!(steps[0]["id"], json!("r1"));
+    assert_eq!(steps[0]["kind"], json!("read"));
+    assert_eq!(steps[0]["ok"], json!(true));
+    assert_eq!(steps[0]["lines"], json!(2));
+    assert_eq!(steps[1]["kind"], json!("replace"));
+    assert_eq!(steps[1]["changed_span"], json!({"start": 1, "end": 2}));
+    assert_eq!(steps[2]["kind"], json!("replace"));
+    assert_eq!(steps[2]["changed_span"], json!({"start": 2, "end": 2}));
+    assert_eq!(steps[3]["kind"], json!("verify"));
+    assert_eq!(steps[3]["ok"], json!(true));
+    for entry in steps {
+        assert!(entry.get("revision").is_none(), "no revision per step");
+        assert!(entry.get("successor_proof").is_none(), "no token per step");
+        assert!(entry.get("text").is_none(), "no text per step");
+    }
+
+    // No intermediate revision string appears anywhere in the envelope.
+    let raw = serde_json::to_string(&batch).expect("serialize envelope");
+    assert!(
+        !raw.contains(&revision_before),
+        "intermediate revision leaked"
+    );
+
+    // The files map carries the FINAL revision, equal to a follow-up read.
+    let files = batch["files"].as_object().expect("files map");
+    assert_eq!(files.len(), 1);
+    let entry = files.values().next().expect("file entry");
+    assert_eq!(entry["changed"], json!(true));
+    let final_revision = entry["revision"].as_str().expect("final revision");
+    let (after, error) = server.call("uni_edit_read", json!({"file": target_arg, "lines": "1-1"}));
+    assert!(!error, "follow-up read must succeed: {after}");
+    assert_eq!(after["revision"], json!(final_revision));
+
+    assert_eq!(
+        std::fs::read_to_string(&target).unwrap(),
+        "alpha-uno\nbeta-due\nbeta-two\ngamma-three\n"
+    );
+    server.shut_down();
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+/// T2: mint_proof emits one successor proof for the last write, and that
+/// proof authorizes one more replace through the existing uni_edit_replace.
+#[test]
+fn t2_minted_proof_authorizes_a_follow_up_replace() {
+    let work = workspace("t2");
+    let target = work.join("sample.txt");
+    let target_arg = path_argument(&target);
+
+    let mut server = Server::spawn();
+    server.initialize();
+    let (created, error) = server.call(
+        "uni_edit_create",
+        json!({"file": target_arg, "content": "alpha-one\nbeta-two\ngamma-three\n"}),
+    );
+    assert!(!error, "create must succeed: {created}");
+
+    let (batch, error) = server.call(
+        "uni_edit_batch",
+        json!({"mint_proof": true, "steps": [
+            {"id": "r1", "read": {"file": target_arg, "lines": "1-2"}},
+            {"id": "w1", "replace": {"file": target_arg, "old": "alpha-one\n",
+             "new": "alpha-uno\nbeta-dos\n", "revision_of": "r1"}},
+            {"id": "w2", "replace": {"file": target_arg, "old": "beta-dos\n",
+             "new": "beta-due\n", "revision_of": "w1"}},
+        ]}),
+    );
+    assert!(!error, "batch must succeed: {batch}");
+    let proof = batch["successor_proof"].as_str().expect("minted proof");
+    assert!(proof.starts_with("uesp1."), "successor proof envelope");
+
+    // Consume the proof through the existing uni_edit_replace (proof + text).
+    let (replaced, error) = server.call(
+        "uni_edit_replace",
+        json!({"file": target_arg, "successor_proof": proof, "text": "BETA\n"}),
+    );
+    assert!(!error, "proof replace must succeed: {replaced}");
+    assert_eq!(
+        std::fs::read_to_string(&target).unwrap(),
+        "alpha-uno\nBETA\nbeta-two\ngamma-three\n"
+    );
+    server.shut_down();
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+/// T3: the first failing step aborts the remainder; completed writes stay
+/// written and are reported for recovery.
+#[test]
+fn t3_fail_closed_stop_reports_completed_steps_and_recovery() {
+    let work = workspace("t3");
+    let target = work.join("sample.txt");
+    let target_arg = path_argument(&target);
+
+    let mut server = Server::spawn();
+    server.initialize();
+    let (created, error) = server.call(
+        "uni_edit_create",
+        json!({"file": target_arg, "content": "one\ntwo\nthree\n"}),
+    );
+    assert!(!error, "create must succeed: {created}");
+
+    let (batch, error) = server.call(
+        "uni_edit_batch",
+        json!({"steps": [
+            {"id": "r1", "read": {"file": target_arg, "lines": "2-3"}},
+            {"id": "w1", "replace": {"file": target_arg, "old": "two\n",
+             "new": "TWO\n", "revision_of": "r1"}},
+            {"id": "w2", "replace": {"file": target_arg, "old": "one\n",
+             "new": "ONE\n", "revision_of": "w1"}},
+        ]}),
+    );
+    // The third step's anchor exists but lies outside w1's produced span.
+    assert!(error, "failing batch reports isError");
+    assert_eq!(batch["ok"], json!(false));
+    assert_eq!(batch["error"], json!("successor_proof_out_of_scope"));
+    assert_eq!(batch["completed_steps"], json!(["r1", "w1"]));
+    let recovery = batch["recovery_required"].as_array().expect("recovery");
+    assert_eq!(recovery.len(), 1, "the written file is listed once");
+    assert!(recovery[0].as_str().expect("path").ends_with("sample.txt"));
+    assert!(
+        batch["next_action"]
+            .as_str()
+            .expect("wording")
+            .contains("atomic per path"),
+        "next_action mirrors the apply partial-commit wording"
+    );
+
+    // Step two's write IS present on disk.
+    let (after, error) = server.call("uni_edit_read", json!({"file": target_arg, "lines": "2-2"}));
+    assert!(!error, "follow-up read must succeed: {after}");
+    let lines = after["lines"].as_array().expect("lines");
+    assert_eq!(lines[0]["text"], json!("TWO\n"));
+    server.shut_down();
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+/// T4: invalid specs are rejected with invalid_arguments and execute nothing.
+#[test]
+fn t4_invalid_specs_execute_nothing() {
+    let work = workspace("t4");
+    let target = work.join("sample.txt");
+    let target_arg = path_argument(&target);
+
+    let mut server = Server::spawn();
+    server.initialize();
+    let (created, error) = server.call(
+        "uni_edit_create",
+        json!({"file": target_arg, "content": "alpha-marker\nbeta-two\n"}),
+    );
+    assert!(!error, "create must succeed: {created}");
+
+    let seventeen: Vec<Value> = (0..17)
+        .map(|_| json!({"verify": {"file": target_arg}}))
+        .collect();
+    let cases: Vec<(&str, Value)> = vec![
+        (
+            "duplicate id",
+            json!([
+                {"id": "dup", "verify": {"file": target_arg}},
+                {"id": "dup", "verify": {"file": target_arg}},
+            ]),
+        ),
+        (
+            "unknown revision_of target",
+            json!([
+                {"id": "w1", "replace": {"file": target_arg, "old": "alpha-marker\n",
+                 "new": "x\n", "revision_of": "ghost"}},
+            ]),
+        ),
+        (
+            "forward reference",
+            json!([
+                {"id": "w1", "replace": {"file": target_arg, "old": "alpha-marker\n",
+                 "new": "x\n", "revision_of": "r1"}},
+                {"id": "r1", "read": {"file": target_arg, "lines": "1-1"}},
+            ]),
+        ),
+        ("17 steps", json!(Value::Array(seventeen))),
+        ("relative path", json!([{"read": {"file": "relative.txt"}}])),
+        (
+            "unknown key in step",
+            json!([
+                {"id": "r1", "read": {"file": target_arg, "lines": "1-1", "bogus": true}},
+            ]),
+        ),
+    ];
+
+    for (label, steps) in cases {
+        let (before, error) =
+            server.call("uni_edit_read", json!({"file": target_arg, "lines": "1-1"}));
+        assert!(!error, "pre-read must succeed: {before}");
+        let revision = before["revision"].as_str().expect("revision").to_string();
+
+        let (payload, error) = server.call("uni_edit_batch", json!({"steps": steps}));
+        assert!(error, "{label}: spec must be rejected");
+        assert_eq!(payload["error"], json!("invalid_arguments"), "{label}");
+        assert_eq!(payload["ok"], json!(false), "{label}");
+
+        let (after, error) =
+            server.call("uni_edit_read", json!({"file": target_arg, "lines": "1-1"}));
+        assert!(!error, "post-read must succeed: {after}");
+        assert_eq!(
+            after["revision"],
+            json!(revision),
+            "{label}: target bytes must be unchanged"
+        );
+    }
+
+    assert_eq!(
+        std::fs::read_to_string(&target).unwrap(),
+        "alpha-marker\nbeta-two\n"
+    );
+    server.shut_down();
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+/// T5: one batch call records exactly one content-free telemetry event with
+/// the additive step count.
+#[test]
+fn t5_telemetry_records_one_batch_call_with_step_count() {
+    let work = workspace("t5");
+    let logs = std::env::temp_dir().join(format!("uni-edit-batch-logs-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&logs);
+    let target = work.join("sample.txt");
+    let target_arg = path_argument(&target);
+    // The fixture is written directly so the log holds exactly one call event.
+    std::fs::write(&target, "alpha-marker\nbeta-two\n").unwrap();
+
+    let mut server = Server::spawn_with_env(Some(logs.to_string_lossy().to_string()));
+    server.initialize();
+    let (batch, error) = server.call(
+        "uni_edit_batch",
+        json!({"steps": [
+            {"id": "r1", "read": {"file": target_arg, "lines": "1-2"}},
+            {"id": "w1", "replace": {"file": target_arg, "old": "alpha-marker\n",
+             "new": "ALPHA\n", "revision_of": "r1"}},
+            {"id": "v1", "verify": {"file": target_arg}},
+        ]}),
+    );
+    assert!(!error, "batch must succeed: {batch}");
+    server.shut_down();
+
+    let log_files: Vec<PathBuf> = std::fs::read_dir(&logs)
+        .expect("log dir")
+        .map(|entry| entry.expect("entry").path())
+        .collect();
+    assert_eq!(log_files.len(), 1, "one per-process log file");
+    let raw = std::fs::read_to_string(&log_files[0]).expect("read log");
+    assert!(
+        !raw.contains("alpha-marker") && !raw.contains("ALPHA"),
+        "file marker content must never reach the telemetry log"
+    );
+    let events: Vec<Map<String, Value>> = raw
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("each line is NDJSON"))
+        .collect();
+    let calls: Vec<&Map<String, Value>> = events
+        .iter()
+        .filter(|event| event["ev"] == json!("call"))
+        .collect();
+    assert_eq!(calls.len(), 1, "exactly one call event");
+    assert_eq!(calls[0]["tool"], json!("uni_edit_batch"));
+    assert_eq!(calls[0]["steps"], json!(3));
+    assert_eq!(calls[0]["ok"], json!(true));
+    let _ = std::fs::remove_dir_all(&logs);
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+/// T6: a batch whose envelope would exceed the typed budget is rejected
+/// before any write executes.
+#[test]
+fn t6_oversized_envelope_is_rejected_before_any_write() {
+    let work = workspace("t6");
+    let target = work.join("sample.txt");
+    let target_arg = path_argument(&target);
+
+    let mut server = Server::spawn();
+    server.initialize();
+    let (created, error) = server.call(
+        "uni_edit_create",
+        json!({"file": target_arg, "content": "alpha-marker\nbeta-two\n"}),
+    );
+    assert!(
+        !created["ok"].is_null() && !error,
+        "create must succeed: {created}"
+    );
+    let (before, error) = server.call("uni_edit_read", json!({"file": target_arg, "lines": "1-1"}));
+    assert!(!error, "pre-read must succeed: {before}");
+    let revision = before["revision"].as_str().expect("revision").to_string();
+
+    // Long (never-created) target paths inflate the worst-case files map the
+    // preflight measures; nothing about them needs to exist because nothing
+    // may execute.
+    let mut deep = work.clone();
+    for index in 0..20 {
+        deep = deep.join(format!("seg{index:02}-{}", "s".repeat(238)));
+    }
+    let deep_base = path_argument(&deep);
+    let long_reads: Vec<Value> = (0..8)
+        .map(|index| {
+            json!({
+                "id": (format!("r{index}")),
+                "read": {"file": (format!("{deep_base}\\t{index}.txt"))},
+            })
+        })
+        .collect();
+    let mut steps = vec![
+        json!({"id": "rn", "read": {"file": target_arg, "lines": "1-2"}}),
+        json!({"id": "wn", "replace": {"file": target_arg, "old": "alpha-marker\n",
+         "new": "SHOULD-NOT-LAND\n", "expect_hash": revision}}),
+    ];
+    steps.extend(long_reads);
+
+    let (payload, error) = server.call("uni_edit_batch", json!({"steps": (Value::Array(steps))}));
+    assert!(error, "oversized batch must be rejected");
+    assert_eq!(payload["error"], json!("response_too_large"));
+    assert_eq!(payload["ok"], json!(false));
+
+    let (after, error) = server.call("uni_edit_read", json!({"file": target_arg, "lines": "1-1"}));
+    assert!(!error, "post-read must succeed: {after}");
+    assert_eq!(after["revision"], json!(revision), "file must be unchanged");
+    assert_eq!(
+        std::fs::read_to_string(&target).unwrap(),
+        "alpha-marker\nbeta-two\n"
+    );
+    server.shut_down();
+    let _ = std::fs::remove_dir_all(&work);
+}
