@@ -102,8 +102,7 @@ fn workspace(label: &str) -> PathBuf {
 #[test]
 fn boundary_tap_records_the_full_conversation_content_free() {
     let work = workspace("main");
-    let logs = std::env::temp_dir()
-        .join(format!("uni-edit-telemetry-logs-{}", std::process::id()));
+    let logs = std::env::temp_dir().join(format!("uni-edit-telemetry-logs-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&logs);
     let target = work.join("sample.txt");
     let target_arg = target.to_string_lossy().to_string();
@@ -116,13 +115,13 @@ fn boundary_tap_records_the_full_conversation_content_free() {
     );
     assert!(!error, "create must succeed: {created}");
 
-    let (read, error) = server.call(
-        "uni_edit_read",
-        json!({"file": target_arg, "lines": "1-2"}),
-    );
+    let (read, error) = server.call("uni_edit_read", json!({"file": target_arg, "lines": "1-2"}));
     assert!(!error, "read must succeed: {read}");
     let revision = read["revision"].as_str().expect("revision").to_string();
-    assert!(read["selection_token"].is_string(), "selection token minted");
+    assert!(
+        read["selection_token"].is_string(),
+        "selection token minted"
+    );
 
     let (replaced, error) = server.call(
         "uni_edit_replace",
@@ -134,7 +133,10 @@ fn boundary_tap_records_the_full_conversation_content_free() {
         }),
     );
     assert!(!error, "hash replace must succeed: {replaced}");
-    let proof = replaced["successor_proof"].as_str().expect("proof").to_string();
+    let proof = replaced["successor_proof"]
+        .as_str()
+        .expect("proof")
+        .to_string();
 
     let (chained, error) = server.call(
         "uni_edit_replace",
@@ -171,11 +173,13 @@ fn boundary_tap_records_the_full_conversation_content_free() {
         .map(|entry| entry.expect("entry").path())
         .collect();
     assert_eq!(log_files.len(), 1, "one per-process log file");
-    assert!(log_files[0]
-        .file_name()
-        .expect("name")
-        .to_string_lossy()
-        .starts_with("mcp-"));
+    assert!(
+        log_files[0]
+            .file_name()
+            .expect("name")
+            .to_string_lossy()
+            .starts_with("mcp-")
+    );
     let raw = std::fs::read_to_string(&log_files[0]).expect("read log");
     assert!(
         !raw.contains("alpha-marker") && !raw.contains("delta-marker"),

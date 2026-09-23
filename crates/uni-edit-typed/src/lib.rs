@@ -137,12 +137,7 @@ fn record_session_start(params: Option<&Value>) {
 /// call, extracted from the final result envelope after dispatch. The
 /// whitelist keeps file text, anchors, raw token envelopes, and error
 /// message strings out of the log.
-fn record_call(
-    name: &str,
-    arguments: &Map<String, Value>,
-    result: &Value,
-    duration_ms: u128,
-) {
+fn record_call(name: &str, arguments: &Map<String, Value>, result: &Value, duration_ms: u128) {
     if !uni_edit_rs::telemetry::enabled() {
         return;
     }
