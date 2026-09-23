@@ -2,7 +2,8 @@
 
 ## Status
 
-Proposed (2026-09-23) - implementation assigned (A83)
+Accepted (2026-09-24) - implemented (A83), audited over five owner-run
+rounds (ADR-0069)
 
 ## Context
 
