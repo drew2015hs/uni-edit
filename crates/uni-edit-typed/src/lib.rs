@@ -1327,7 +1327,17 @@ fn tool_batch(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
         )
     })?;
     let spec = uni_edit_rs::batch::validate_steps(steps)?;
-    uni_edit_rs::batch::execute(&spec, config_path.as_ref(), mint_proof)
+    let (mut envelope, exit) =
+        uni_edit_rs::batch::execute(&spec, config_path.as_ref(), mint_proof)?;
+    // Section 6.3: with_resolved_path per file entry. The files keys stay
+    // the resolved absolute paths; each value additionally echoes the
+    // resolved path it reports (ADR-0058 path-bearing results).
+    if let Some(files) = envelope.get_mut("files").and_then(Value::as_object_mut) {
+        for (path, entry) in files.iter_mut() {
+            *entry = with_resolved_path(entry.take(), Path::new(path));
+        }
+    }
+    Ok((envelope, exit))
 }
 
 fn cli_tool(

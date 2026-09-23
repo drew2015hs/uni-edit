@@ -196,6 +196,12 @@ fn optional_int_field(
 
 /// Section 2 rule 1: absolute paths only, resolved lexically like the typed
 /// surface. Relative paths fail closed with `invalid_arguments`.
+///
+/// Deliberate plan-internal conflict resolution (section 2 preamble and
+/// section 7 T4 both demand `invalid_arguments`; the mirrored typed tool
+/// emits `relative_path_rejected`). The batch takes the preamble/T4 side:
+/// every spec-shape violation is one `invalid_arguments` error naming the
+/// offending step, so nothing executes and no partial state is possible.
 fn absolute_file(value: &Value, label: &str) -> UeResult<PathBuf> {
     let text = value
         .as_str()
@@ -227,9 +233,13 @@ fn parse_authorization(object: &Map<String, Value>, label: &str) -> UeResult<Wri
         ))),
         (Some(target), None) => Ok(WriteAuth::RevisionOf(target)),
         (None, Some(hash)) => {
-            if hash.is_empty() {
+            // Section 2 rule 3 fixes the expect_hash form as "<64 hex>".
+            // Enforce that shape here, before any step executes, so a
+            // malformed credential cannot become a partial-commit scenario;
+            // valid_digest is the same check the token surfaces apply.
+            if !read::valid_digest(&hash) {
                 Err(invalid(format!(
-                    "{label}: expect_hash must be a non-empty string"
+                    "{label}: expect_hash must be a 64-character lowercase hex sha256 digest"
                 )))
             } else {
                 Ok(WriteAuth::ExpectHash(hash))
@@ -1335,6 +1345,14 @@ mod tests {
             ])),
             "invalid_arguments"
         );
+        // Rule 3 fixes the expect_hash form as "<64 hex>"; a malformed
+        // hash is a spec violation rejected before any step executes.
+        assert_eq!(
+            invalid_code(json!([
+                {"replace": {"file": file, "old": "a", "new": "b", "expect_hash": "abc"}},
+            ])),
+            "invalid_arguments"
+        );
         // A valid backward reference to a replace step parses.
         let spec = write_steps(json!([
             {"id": "r1", "read": {"file": file, "lines": "1-1"}},
@@ -1503,6 +1521,29 @@ mod tests {
             envelope["steps"][0]["changed_span"],
             json!({"start": 1, "end": 1})
         );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn create_rejects_an_existing_target_with_existing_semantics() {
+        // Section 2 rule 4: existing create semantics. The create step
+        // refuses an existing target (`path_exists`), the batch aborts
+        // with nothing completed, and the target bytes stay untouched.
+        let root = temp_workspace("create-exists");
+        let path = root.join("a.txt");
+        fs::write(&path, "already here\n").unwrap();
+        let target = path.to_string_lossy().to_string();
+        let spec = write_steps(json!([
+            {"id": "c1", "create": {"file": target, "content": "new bytes\n"}},
+            {"id": "v1", "verify": {"file": target}},
+        ]))
+        .unwrap();
+        let (envelope, exit) = execute(&spec, None, false).unwrap();
+        assert_eq!(exit, 1);
+        assert_eq!(envelope["ok"], json!(false));
+        assert_eq!(envelope["error"], json!("path_exists"));
+        assert_eq!(envelope["completed_steps"], json!([]));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "already here\n");
         let _ = fs::remove_dir_all(&root);
     }
 }
