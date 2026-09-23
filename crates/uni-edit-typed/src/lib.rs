@@ -613,7 +613,14 @@ fn dispatch_tool(name: &str, args: &Map<String, Value>) -> UeResult<(Value, u8)>
         "uni_edit_batch" => tool_batch(args),
         "uni_edit_verify" => cli_tool(args, "verify", diagnostic_cli::verify_output),
         "uni_edit_explain" => cli_tool(args, "explain", diagnostic_cli::explain_output),
-        "uni_edit_doctor" => cli_tool(args, "doctor", doctor_cli::doctor_output),
+        // A doctor verdict is a finding, not a transport failure: the typed
+        // surface always exits 0 and lets the payload carry `ok` (whole-code
+        // audit round 1; the CLI keeps its nonzero exit for scripts).
+        "uni_edit_doctor" => cli_tool(args, "doctor", |rest| {
+            let mut output = doctor_cli::doctor_output(rest)?;
+            output.exit = 0;
+            Ok(output)
+        }),
         "uni_edit_diff" => cli_tool(args, "diff", diff_cli::diff_output),
         _ => Err(UniEditError::new(
             "invalid_arguments",

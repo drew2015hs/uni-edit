@@ -136,6 +136,11 @@ impl TelemetryLog {
             serde_json::to_string(&Value::Object(event)).map_err(std::io::Error::other)?;
         line.push('\n');
         self.writer.write_all(line.as_bytes())?;
+        // Flush per event (2026-09-24 whole-code audit round 1): tool calls
+        // arrive at conversational rates, so an immediate flush costs
+        // nothing and makes live observation possible while shrinking the
+        // crash-loss window from one buffer to nothing.
+        self.writer.flush()?;
         self.bytes_written += line.len() as u64;
         Ok(true)
     }
