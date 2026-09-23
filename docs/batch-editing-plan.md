@@ -29,7 +29,9 @@ Arguments:
 - `mint_proof` - optional boolean; when true, the LAST write step (a
   replace or patch) additionally emits one `successor_proof` in the
   response for continued editing after the batch. Ignored (not an error)
-  when the batch contains no write step.
+  when the batch contains no replace/patch step; adjudication (2026-09-24
+  audit round 5): a create-only batch also mints nothing, mirroring the
+  single-shot create tool which never emits proofs.
 - `config` - optional absolute config path, same semantics as elsewhere.
 
 Step shapes (each object has exactly one verb key plus optional `id`):
@@ -48,7 +50,12 @@ Step shapes (each object has exactly one verb key plus optional `id`):
 Rules, all enforced before any execution; violations return the exact
 error `invalid_arguments` with a message naming the offending step id:
 
-1. `file` must be absolute (reuse the existing absolute-path rejection).
+1. `file` must be absolute. Adjudication (2026-09-24 audit round 5,
+   resolving a plan-internal conflict): the mirrored typed tools emit
+   `relative_path_rejected` for relative paths, but the batch takes the
+   preamble side - every spec-shape violation is one `invalid_arguments`
+   error naming the offending step, so nothing executes and no partial
+   state is possible.
 2. `id` optional but, when present, must be a non-empty string, unique
    across the batch, and match `^[A-Za-z0-9_]{1,32}$`.
 3. Write steps (`replace`, `patch`) carry exactly one authorization:
@@ -112,9 +119,14 @@ Success:
     {"id": "w1", "kind": "replace", "ok": true,
      "changed_span": {"start": 42, "end": 42}}
   ],
-  "files": {"C:/abs/resolved/path": {"revision": "<64 hex>", "changed": true}}
+  "files": {"C:/abs/resolved/path": {"revision": "<64 hex>", "changed": true,
+                  "resolved_path": "C:/abs/resolved/path"}}
 }
 ```
+
+Adjudication (2026-09-24 audit round 5, resolving the section-6.3 vs
+section-5 conflict): each files value additionally echoes `resolved_path`,
+per the ADR-0058 rule that path-bearing results echo the resolved target.
 
 - `steps` entries never contain text, old/new fragments, or tokens -
   only id, kind, ok, and for reads the returned line count, for writes
