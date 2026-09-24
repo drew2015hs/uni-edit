@@ -651,3 +651,133 @@ fn t10_default_mode_short_paths_execute_normally() {
     server.shut_down();
     let _ = std::fs::remove_dir_all(&work);
 }
+
+/// T11 (review issue 2): a patch step attaches successor fields (changed
+/// span plus proof material) like every other write, so later steps can
+/// chain onto the patch's produced lines, mint_proof works, and out-of
+/// scope anchors - including untouched middle lines between hunks - stay
+/// rejected.
+#[test]
+fn t11_patch_steps_carry_scope_credentials() {
+    let work = workspace("t11");
+    let target = work.join("p.txt");
+    let target_arg = path_argument(&target);
+    let mut server = Server::spawn();
+    server.initialize();
+
+    let reset = |server: &mut Server| {
+        let _ = std::fs::remove_file(&target);
+        let _ = server.call(
+            "uni_edit_create",
+            json!({"file": target_arg, "content": "one\ntwo\n"}),
+        );
+    };
+
+    // A: read -> patch -> replace chained onto the patch's produced line.
+    reset(&mut server);
+    let (payload, error) = server.call(
+        "uni_edit_batch",
+        json!({"steps": [
+            {"id": "r", "read": {"file": target_arg, "lines": "1-2"}},
+            {"id": "p", "patch": {"file": target_arg,
+             "diff": "@@ -1 +1 @@\n-one\n+ONE\n", "revision_of": "r"}},
+            {"id": "w", "replace": {"file": target_arg, "old": "ONE\n",
+             "new": "UNO\n", "revision_of": "p"}},
+        ]}),
+    );
+    assert!(!error, "chained replace must succeed: {payload}");
+    assert_eq!(
+        std::fs::read_to_string(&target).unwrap(),
+        "UNO\ntwo\n",
+        "the full chain must land"
+    );
+
+    // B: mint_proof on a read+patch batch yields a changed span and proof.
+    reset(&mut server);
+    let (payload, error) = server.call(
+        "uni_edit_batch",
+        json!({"mint_proof": true, "steps": [
+            {"id": "r", "read": {"file": target_arg, "lines": "1-2"}},
+            {"id": "p", "patch": {"file": target_arg,
+             "diff": "@@ -1 +1 @@\n-one\n+ONE\n", "revision_of": "r"}},
+        ]}),
+    );
+    assert!(!error, "patch batch must succeed: {payload}");
+    let patch_step = payload["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|step| step["id"] == json!("p"))
+        .unwrap()
+        .clone();
+    assert_eq!(
+        patch_step["changed_span"],
+        json!({"start": 1, "end": 1}),
+        "patch steps must report their changed span"
+    );
+    assert!(
+        payload.get("successor_proof").and_then(Value::as_str).is_some(),
+        "mint_proof on a patch write must mint: {payload}"
+    );
+
+    // C: an anchor on an untouched line is still out of scope after patch.
+    reset(&mut server);
+    let (payload, error) = server.call(
+        "uni_edit_batch",
+        json!({"steps": [
+            {"id": "r", "read": {"file": target_arg, "lines": "1-1"}},
+            {"id": "p", "patch": {"file": target_arg,
+             "diff": "@@ -1 +1 @@\n-one\n+ONE\n", "revision_of": "r"}},
+            {"id": "w", "replace": {"file": target_arg, "old": "two",
+             "new": "TWO", "revision_of": "p"}},
+        ]}),
+    );
+    assert!(error, "untouched-line anchor must fail");
+    assert_eq!(payload["error"], json!("successor_proof_out_of_scope"));
+    assert_eq!(payload["completed_steps"], json!(["r", "p"]));
+
+    // D: a multi-hunk patch grants exactly its produced window - the
+    // untouched middle line between hunks is produced, digest-verified
+    // content (the materializer rewrites the whole window), while a line
+    // OUTSIDE the window stays rejected. This mirrors the existing
+    // successor rule: never widen scope across unobserved gaps.
+    let _ = std::fs::remove_file(&target);
+    let _ = server.call(
+        "uni_edit_create",
+        json!({"file": target_arg, "content": "aa\nmid\nbb\ntail\n"}),
+    );
+    let (payload, error) = server.call(
+        "uni_edit_batch",
+        json!({"steps": [
+            {"id": "r", "read": {"file": target_arg, "lines": "1-3"}},
+            {"id": "p", "patch": {"file": target_arg,
+             "diff": "@@ -1 +1 @@\n-aa\n+AA\n@@ -3 +3 @@\n-bb\n+BB\n",
+             "revision_of": "r"}},
+            {"id": "w", "replace": {"file": target_arg, "old": "mid",
+             "new": "MID", "revision_of": "p"}},
+        ]}),
+    );
+    assert!(
+        !error,
+        "the middle line is inside the produced window and must chain: {payload}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&target).unwrap(),
+        "AA\nMID\nBB\ntail\n"
+    );
+    let (payload, error) = server.call(
+        "uni_edit_batch",
+        json!({"steps": [
+            {"id": "r", "read": {"file": target_arg, "lines": "1-3"}},
+            {"id": "p", "patch": {"file": target_arg,
+             "diff": "@@ -1 +1 @@\n-AA\n+aa\n@@ -3 +3 @@\n-BB\n+bb\n",
+             "revision_of": "r"}},
+            {"id": "w", "replace": {"file": target_arg, "old": "tail",
+             "new": "TAIL", "revision_of": "p"}},
+        ]}),
+    );
+    assert!(error, "an anchor outside the produced window must fail");
+    assert_eq!(payload["error"], json!("successor_proof_out_of_scope"));
+    server.shut_down();
+    let _ = std::fs::remove_dir_all(&work);
+}

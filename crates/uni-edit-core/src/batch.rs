@@ -860,12 +860,15 @@ fn execute_step(
                 &loaded.rule.newline,
                 &loaded.profile.dominant_newline,
             )?;
+            // Review issue 2: the hunk compiler runs for EVERY authorization
+            // form. The compiled spans feed both the containment check below
+            // and the candidate's edit_spans, so publication attaches
+            // successor fields (changed_range plus proof material) exactly
+            // the way the transactional apply path does for patch edits.
+            let hunk_spans =
+                unified_diff::compile_hunk_spans(&loaded.text, &patch, &target_newline)?;
             if let Some((scope_start, scope_end)) = scope_limit {
-                // The hunk compiler carries the full strict patch matching, so
-                // the containment check reuses the existing rules verbatim.
-                let spans =
-                    unified_diff::compile_hunk_spans(&loaded.text, &patch, &target_newline)?;
-                for span in &spans {
+                for span in &hunk_spans {
                     if span.byte_start < scope_start || span.byte_end > scope_end {
                         return Err(UniEditError::new(
                             "successor_proof_out_of_scope",
@@ -877,6 +880,25 @@ fn execute_step(
                     }
                 }
             }
+            // Snapshot-span evidence must be resolved before `loaded` moves
+            // into the candidate; hunk spans are whole lines matched exactly,
+            // mirroring the transactional patch arm.
+            let span_evidence: Vec<(usize, usize, usize, Option<LineRange>)> = hunk_spans
+                .iter()
+                .map(|span| {
+                    (
+                        span.byte_start,
+                        span.byte_end,
+                        span.new_text.len(),
+                        successor_proof::line_range_for_byte_span(
+                            &loaded.text,
+                            span.byte_start,
+                            span.byte_end,
+                        )
+                        .ok(),
+                    )
+                })
+                .collect();
             let application =
                 unified_diff::apply_unified_patch(&loaded.text, &patch, &target_newline)?;
             if application.text == loaded.text {
@@ -890,13 +912,23 @@ fn execute_step(
             } else {
                 application.text.clone()
             };
-            let prepared = candidate::prepare_text_candidate(
+            let mut prepared = candidate::prepare_text_candidate(
                 loaded,
                 updated_text,
                 1,
                 application.hunk_count,
                 String::new(),
             )?;
+            prepared.edit_spans = span_evidence
+                .into_iter()
+                .map(|(old_start, old_end, new_len, prior_scope)| candidate::EditSpan {
+                    old_start,
+                    old_end,
+                    new_len,
+                    prior_scope,
+                    scope_observed: true,
+                })
+                .collect();
             let payload = publication::publish_prepared_optionally_budgeted(&prepared, None)?;
             finish_write(
                 step,
