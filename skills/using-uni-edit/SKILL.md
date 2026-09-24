@@ -16,7 +16,7 @@ Choose the narrowest path that gives a unique anchor and enough context.
 | Situation | Workflow |
 |-----------|----------|
 | New absent path | one verified `create FILE --content-file - --agent`; no placeholder or prior read |
-| Known line or small range | `read --lines START-END --agent` -> verified hunk-only `patch FILE - --agent`; use `replace` for a short literal |
+| Known line or small range | `read --lines START-END --agent` -> verified hunk-only `patch FILE - --agent`; use `replace` for a short literal; on an MCP host a single known-anchor edit is ONE `uni_edit_batch` call - [read, replace] |
 | Only an exact anchor is known | `read --find LITERAL --agent` -> verified write; refine or select `--occurrence N` if repeated |
 | Several related edits in one file | collect focused anchors, then run one verified version 1 `apply - --agent`; on an MCP host prefer ONE `uni_edit_batch` call (read + write steps, server-side revision threading per ADR-0068) |
 | Related edits across existing files | focused-read every target, then one version 2 `apply - --agent`; preview first when broad |
