@@ -18,7 +18,7 @@ enforces this boundary.
 Equivalent MCP path: on an MCP host, one `uni_edit_batch` call with
 read + write steps chains the same workflow with revision threading
 server-side (ADR-0068); its guarantees are byte-identical and intermediate
-revisions never enter model history. The CLI below remains this repo's
+revisions never enter model history. Even a single known-anchor edit is one batch call - [read, replace] - not two round trips. The CLI below remains this repo's
 default for dogfooding.
 
 Use two calls for a normal existing-file edit:
