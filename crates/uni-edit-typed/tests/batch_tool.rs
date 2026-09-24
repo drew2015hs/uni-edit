@@ -578,16 +578,36 @@ fn t8_find_context_lines_grant_no_authority() {
     let _ = std::fs::remove_dir_all(&work);
 }
 
-/// T9 (review issue 1): under the legacy full-copy content mode, a batch
-/// whose FINAL envelope (resolved_path echoes included) would exceed the
+/// Build a layered legal long path under `root`: every component stays
+/// short enough for common filesystem component limits, the parent chain
+/// really exists on disk, and the total length reaches `target` bytes.
+/// (Recheck: the old fixture put 900 chars in ONE component, which is not
+/// a creatable path on most filesystems.)
+fn layered_long_path(root: &Path, index: usize, target: usize) -> PathBuf {
+    let component = "d".repeat(110);
+    let mut dir = root.to_path_buf();
+    let mut total = dir.to_string_lossy().len() + 1;
+    while total + component.len() + 1 < target.saturating_sub(40) {
+        dir = dir.join(&component);
+        total += component.len() + 1;
+    }
+    std::fs::create_dir_all(&dir).expect("create layered parent");
+    let stem = format!("f{index}-");
+    let pad = target
+        .saturating_sub(dir.to_string_lossy().len() + stem.len() + ".txt".len() + 1)
+        .max(4);
+    dir.join(format!("{stem}{}{}.txt", "x".repeat(pad), index))
+}
+
+/// T9 (review recheck issue 2): under the legacy full-copy content mode,
+/// a batch of LEGAL layered long paths whose final envelope exceeds the
 /// frozen budget is rejected BEFORE any step executes - nothing touches
-/// the disk, and the success shape can never be replaced post-write.
+/// the disk.
 #[test]
 fn t9_legacy_budget_preflight_rejects_before_any_write() {
     let work = workspace("t9");
-    let filler = "a".repeat(900);
     let targets: Vec<PathBuf> = (0..16)
-        .map(|index| work.join(format!("x{index}-{filler}")))
+        .map(|index| layered_long_path(&work, index, 998))
         .collect();
     let steps: Vec<Value> = targets
         .iter()
@@ -622,12 +642,45 @@ fn t9_legacy_budget_preflight_rejects_before_any_write() {
     let _ = std::fs::remove_dir_all(&work);
 }
 
-/// T10 (review issue 1): the same shape with short paths fits the default
-/// content mode and executes normally, proving the preflight measures the
-/// real final envelope rather than rejecting wholesale.
+/// T10 (review recheck issue 2): the SAME legal layered long paths that T9
+/// rejects under legacy mode must execute normally in the DEFAULT mode -
+/// the core preflight now measures the true single-copy response instead
+/// of the legacy escape-doubling estimate - plus the short-path shape.
 #[test]
-fn t10_default_mode_short_paths_execute_normally() {
+fn t10_default_mode_long_paths_execute_normally() {
     let work = workspace("t10");
+    let targets: Vec<PathBuf> = (0..16)
+        .map(|index| layered_long_path(&work, index, 998))
+        .collect();
+    let steps: Vec<Value> = targets
+        .iter()
+        .enumerate()
+        .map(|(index, path)| {
+            json!({"id": format!("c{index}"),
+                   "create": {"file": path_argument(path), "content": "x\n"}})
+        })
+        .collect();
+
+    let mut server = Server::spawn();
+    server.initialize();
+    let (payload, error) = server.call("uni_edit_batch", json!({"steps": steps}));
+    assert!(
+        !error,
+        "default-mode legal long paths must execute (recheck issue 2): {payload}"
+    );
+    assert_eq!(payload["ok"], json!(true));
+    assert_eq!(payload["files"].as_object().unwrap().len(), 16);
+    for target in &targets {
+        assert!(target.exists(), "{} must be created", target.display());
+    }
+    server.shut_down();
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+/// T10b: short paths keep working in the default mode (original T10).
+#[test]
+fn t10b_default_mode_short_paths_execute_normally() {
+    let work = workspace("t10b");
     let steps: Vec<Value> = (0..16)
         .map(|index| {
             json!({"id": format!("c{index}"),
@@ -645,6 +698,148 @@ fn t10_default_mode_short_paths_execute_normally() {
     for index in 0..16 {
         assert!(work.join(format!("f{index}.txt")).exists());
     }
+    server.shut_down();
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+/// T12 (review recheck issue 1): a pure-insert patch credential covers
+/// ONLY the produced line - never the adjacent old line the caret was
+/// mapped onto. Verified at file start, middle, and end; the unread
+/// neighbor line is never writable through the minted proof.
+#[test]
+fn t12_pure_insert_credentials_never_cover_adjacent_old_lines() {
+    let work = workspace("t12");
+    let target = work.join("i.txt");
+    let target_arg = path_argument(&target);
+    let mut server = Server::spawn();
+    server.initialize();
+
+    let reset = |server: &mut Server| {
+        let _ = std::fs::remove_file(&target);
+        let _ = server.call(
+            "uni_edit_create",
+            json!({"file": target_arg, "content": "known\nSECRET\nlast\n"}),
+        );
+    };
+
+    // Middle insert (the reviewer's exact repro): @@ -1,0 +2 @@ inserts
+    // after line 1; the credential may cover the inserted line only.
+    reset(&mut server);
+    let (payload, error) = server.call(
+        "uni_edit_batch",
+        json!({"mint_proof": true, "steps": [
+            {"id": "r", "read": {"file": target_arg, "lines": "1-1"}},
+            {"id": "p", "patch": {"file": target_arg,
+             "diff": "@@ -1,0 +2 @@\n+inserted\n", "revision_of": "r"}},
+        ]}),
+    );
+    assert!(!error, "middle insert must succeed: {payload}");
+    let proof = payload["successor_proof"]
+        .as_str()
+        .expect("insert mints")
+        .to_string();
+    // Consuming the proof replaces ONLY the inserted line; SECRET survives.
+    let (replaced, error) = server.call(
+        "uni_edit_replace",
+        json!({"file": target_arg, "text": "REPLACED\n", "successor_proof": proof}),
+    );
+    assert!(!error, "consuming the insert proof must work: {replaced}");
+    assert_eq!(
+        std::fs::read_to_string(&target).unwrap(),
+        "known\nREPLACED\nSECRET\nlast\n",
+        "the unread SECRET line must survive (recheck issue 1)"
+    );
+
+    // Start insert: @@ -0,0 +1 @@ - neighbor line 1 must stay protected.
+    reset(&mut server);
+    let (payload, error) = server.call(
+        "uni_edit_batch",
+        json!({"mint_proof": true, "steps": [
+            {"id": "r", "read": {"file": target_arg, "lines": "1-1"}},
+            {"id": "p", "patch": {"file": target_arg,
+             "diff": "@@ -0,0 +1 @@\n+top\n", "revision_of": "r"}},
+        ]}),
+    );
+    assert!(!error, "start insert must succeed: {payload}");
+    let proof = payload["successor_proof"]
+        .as_str()
+        .expect("insert mints")
+        .to_string();
+    // The proof covers ONLY the produced line ("top"); consuming it
+    // replaces that line, and the old first line ("known") survives.
+    let (replaced, error) = server.call(
+        "uni_edit_replace",
+        json!({"file": target_arg, "text": "PWNED\n", "successor_proof": proof}),
+    );
+    assert!(!error, "consuming the produced line must work: {replaced}");
+    assert_eq!(
+        std::fs::read_to_string(&target).unwrap(),
+        "PWNED\nknown\nSECRET\nlast\n",
+        "start-insert credential covers only the produced line; the old \
+         first line survives (recheck issue 1)"
+    );
+
+    // End insert: @@ -3,0 +4 @@ - the proof covers only the produced
+    // "tail" line; the old last line ("last") survives the consume.
+    reset(&mut server);
+    let (payload, error) = server.call(
+        "uni_edit_batch",
+        json!({"mint_proof": true, "steps": [
+            {"id": "r", "read": {"file": target_arg, "lines": "3-3"}},
+            {"id": "p", "patch": {"file": target_arg,
+             "diff": "@@ -3,0 +4 @@\n+tail\n", "revision_of": "r"}},
+        ]}),
+    );
+    assert!(!error, "end insert must succeed: {payload}");
+    let proof = payload["successor_proof"]
+        .as_str()
+        .expect("insert mints")
+        .to_string();
+    let (replaced, error) = server.call(
+        "uni_edit_replace",
+        json!({"file": target_arg, "text": "PWNED\n", "successor_proof": proof}),
+    );
+    assert!(!error, "consuming the produced tail must work: {replaced}");
+    assert_eq!(
+        std::fs::read_to_string(&target).unwrap(),
+        "known\nSECRET\nlast\nPWNED\n",
+        "end-insert credential covers only the produced line; the old \
+         last line survives (recheck issue 1)"
+    );
+    server.shut_down();
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+/// T13 (review recheck issue 3): a create with a huge invalid newline is
+/// rejected by STATIC validation before any step executes - and even the
+/// runtime failure path clamps its message so recovery fields always fit.
+#[test]
+fn t13_oversized_failures_stay_bounded_and_prevalidated() {
+    let work = workspace("t13");
+    let first = work.join("first.txt");
+    let second = work.join("second.txt");
+
+    let mut server = Server::spawn_with_envs(Some(("UNI_EDIT_TYPED_LEGACY_TEXT", "1".to_string())));
+    server.initialize();
+    let (payload, error) = server.call(
+        "uni_edit_batch",
+        json!({"steps": [
+            {"id": "c1", "create": {"file": path_argument(&first), "content": "ok\n"}},
+            {"id": "c2", "create": {"file": path_argument(&second), "content": "x\n",
+             "newline": "z".repeat(40000)}},
+        ]}),
+    );
+    assert!(error, "invalid newline must fail");
+    assert_eq!(payload["error"], json!("invalid_arguments"));
+    assert!(
+        payload["message"].as_str().unwrap().len() < 600,
+        "the message must stay bounded: {}",
+        payload["message"].as_str().unwrap().len()
+    );
+    assert!(
+        !first.exists() && !second.exists(),
+        "static validation rejects before ANY step executes"
+    );
     server.shut_down();
     let _ = std::fs::remove_dir_all(&work);
 }

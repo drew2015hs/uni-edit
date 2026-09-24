@@ -315,11 +315,25 @@ fn parse_step_body(verb: &str, object: &Map<String, Value>, label: &str) -> UeRe
                     .ok_or_else(|| invalid(format!("{label}: the field 'file' is required")))?,
                 label,
             )?;
+            let newline = optional_string_field(object, "newline", label)?;
+            // Statically reject wrong-choice newlines BEFORE any step
+            // executes: the runtime path echoes the offending value in its
+            // message, and a huge value must never displace the recovery
+            // fields of an already-partially-committed batch (review
+            // recheck issue 3). The echo stays tiny by construction.
+            if let Some(value) = &newline
+                && !matches!(value.as_str(), "lf" | "crlf" | "cr")
+            {
+                return Err(invalid(format!(
+                    "{label}: create newline must be one of 'lf', 'crlf', 'cr' (got {} bytes)",
+                    value.len()
+                )));
+            }
             Ok(StepBody::Create {
                 file,
                 content: require_string_field(object, "content", label)?,
                 encoding: optional_string_field(object, "encoding", label)?,
-                newline: optional_string_field(object, "newline", label)?,
+                newline,
             })
         }
         "verify" => {
@@ -882,20 +896,29 @@ fn execute_step(
             }
             // Snapshot-span evidence must be resolved before `loaded` moves
             // into the candidate; hunk spans are whole lines matched exactly,
-            // mirroring the transactional patch arm.
+            // mirroring the transactional patch arm. A ZERO-WIDTH pure
+            // insert has no old-line observation: line_range_for_byte_span
+            // would map the caret onto the ADJACENT old line and hand the
+            // credential authority over bytes that were never read (review
+            // recheck issue 1). Inserts carry only their produced region.
             let span_evidence: Vec<(usize, usize, usize, Option<LineRange>)> = hunk_spans
                 .iter()
                 .map(|span| {
-                    (
-                        span.byte_start,
-                        span.byte_end,
-                        span.new_text.len(),
+                    let prior_scope: Option<LineRange> = if span.byte_start != span.byte_end {
                         successor_proof::line_range_for_byte_span(
                             &loaded.text,
                             span.byte_start,
                             span.byte_end,
                         )
-                        .ok(),
+                        .ok()
+                    } else {
+                        None
+                    };
+                    (
+                        span.byte_start,
+                        span.byte_end,
+                        span.new_text.len(),
+                        prior_scope,
                     )
                 })
                 .collect();
@@ -926,8 +949,11 @@ fn execute_step(
                         old_start,
                         old_end,
                         new_len,
+                        // Only digest-verified old-line scopes count as
+                        // observed; zero-width inserts carry None and stay
+                        // unobserved (review recheck issue 1).
+                        scope_observed: prior_scope.is_some(),
                         prior_scope,
-                        scope_observed: true,
                     },
                 )
                 .collect();
@@ -1169,14 +1195,31 @@ pub fn worst_case_payload(spec: &ValidatedSpec, mint_proof: bool) -> Map<String,
     template
 }
 
+/// Slack added to the serialized payload when budgeting: the one-line
+/// content summary and the JSON-RPC wrapper around the structured payload.
+const ENVELOPE_WRAPPER_SLACK: usize = 512;
+
+/// Failure messages are clamped to this many bytes so any runtime error
+/// envelope stays bounded and never displaces the recovery fields (review
+/// recheck issue 3).
+const MAX_FAILURE_MESSAGE_BYTES: usize = 512;
+
 fn preflight_envelope_budget(spec: &ValidatedSpec, mint_proof: bool) -> UeResult<()> {
     let template = worst_case_payload(spec, mint_proof);
-    let estimated = publication::typed_payload_estimate_bytes(&template);
-    if estimated > publication::TYPED_RESULT_BUDGET_BYTES {
+    // Serialize exactly as the response channel will instead of the legacy
+    // escape-doubling estimator: the typed layer's mode-aware preflight
+    // already covers the legacy full-copy shape, so this inner guard must
+    // match the DEFAULT mode's single-copy response or legal long-path
+    // batches get rejected here before the mode-aware check can accept
+    // them (review recheck issue 2). The slack covers the one-line
+    // content summary and the JSON-RPC wrapper.
+    let payload_bytes =
+        crate::jsonu::compact_json_line(&Value::Object(template)).len() + ENVELOPE_WRAPPER_SLACK;
+    if payload_bytes > publication::TYPED_RESULT_BUDGET_BYTES {
         return Err(UniEditError::new(
             "response_too_large",
             format!(
-                "batch envelope would serialize to about {estimated} bytes, exceeding the frozen {}-byte typed result budget; nothing was executed. Reduce the number of steps or use shorter target paths and retry.",
+                "batch envelope would serialize to about {payload_bytes} bytes, exceeding the frozen {}-byte typed result budget; nothing was executed. Reduce the number of steps or use shorter target paths and retry.",
                 publication::TYPED_RESULT_BUDGET_BYTES
             ),
         ));
@@ -1206,11 +1249,27 @@ fn failure_envelope(
     json!({
         "ok": false,
         "error": error.code,
-        "message": error.message,
+        // Runtime error messages can echo attacker-sized inputs; clamp so
+        // the envelope stays bounded and the recovery fields below always
+        // survive (review recheck issue 3).
+        "message": clamp_message(&error.message),
         "completed_steps": completed_steps,
         "recovery_required": recovery,
         "next_action": PARTIAL_NEXT_ACTION,
     })
+}
+
+/// Clamp an error message to `MAX_FAILURE_MESSAGE_BYTES` on a char boundary,
+/// reporting how many bytes were elided.
+fn clamp_message(message: &str) -> String {
+    if message.len() <= MAX_FAILURE_MESSAGE_BYTES {
+        return message.to_string();
+    }
+    let mut end = MAX_FAILURE_MESSAGE_BYTES;
+    while end > 0 && !message.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…[{} bytes elided]", &message[..end], message.len() - end)
 }
 
 /// Execute a validated spec: strict order, first failing step aborts the
