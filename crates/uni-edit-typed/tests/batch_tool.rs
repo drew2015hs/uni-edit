@@ -25,9 +25,17 @@ impl Server {
     }
 
     fn spawn_with_env(telemetry_dir: Option<String>) -> Self {
+        let telemetry = telemetry_dir.map(|dir| ("UNI_EDIT_TELEMETRY", format!("ndjson:{dir}")));
+        Self::spawn_with_envs(telemetry.as_ref().map(|(key, value)| (*key, value.clone())))
+    }
+
+    /// Extra environment pairs for the child server (review issue 1 needs
+    /// UNI_EDIT_TYPED_LEGACY_TEXT=1 in addition to, or instead of,
+    /// telemetry).
+    fn spawn_with_envs(extra: Option<(&str, String)>) -> Self {
         let mut command = Command::new(env!("CARGO_BIN_EXE_uni-edit-mcp"));
-        if let Some(dir) = telemetry_dir {
-            command.env("UNI_EDIT_TELEMETRY", format!("ndjson:{dir}"));
+        if let Some((key, value)) = extra {
+            command.env(key, value);
         }
         command
             .stdin(Stdio::piped())
@@ -566,6 +574,80 @@ fn t8_find_context_lines_grant_no_authority() {
         std::fs::read_to_string(&target).unwrap(),
         "matched\ncontext-one\ncontext-two\n"
     );
+    server.shut_down();
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+/// T9 (review issue 1): under the legacy full-copy content mode, a batch
+/// whose FINAL envelope (resolved_path echoes included) would exceed the
+/// frozen budget is rejected BEFORE any step executes - nothing touches
+/// the disk, and the success shape can never be replaced post-write.
+#[test]
+fn t9_legacy_budget_preflight_rejects_before_any_write() {
+    let work = workspace("t9");
+    let filler = "a".repeat(900);
+    let targets: Vec<PathBuf> = (0..16)
+        .map(|index| work.join(format!("x{index}-{filler}")))
+        .collect();
+    let steps: Vec<Value> = targets
+        .iter()
+        .enumerate()
+        .map(|(index, path)| {
+            json!({"id": format!("c{index}"),
+                   "create": {"file": path_argument(path), "content": "x\n"}})
+        })
+        .collect();
+
+    let mut server = Server::spawn_with_envs(Some((
+        "UNI_EDIT_TYPED_LEGACY_TEXT",
+        "1".to_string(),
+    )));
+    server.initialize();
+    let (payload, error) = server.call("uni_edit_batch", json!({"steps": steps}));
+    assert!(error, "oversized legacy batch must be rejected");
+    assert_eq!(payload["error"], json!("response_too_large"));
+    assert!(
+        payload["message"]
+            .as_str()
+            .unwrap()
+            .contains("nothing was executed"),
+        "the rejection must state that nothing ran: {}",
+        payload["message"]
+    );
+    for target in &targets {
+        assert!(
+            !target.exists(),
+            "no step may execute: {} must not exist",
+            target.display()
+        );
+    }
+    server.shut_down();
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+/// T10 (review issue 1): the same shape with short paths fits the default
+/// content mode and executes normally, proving the preflight measures the
+/// real final envelope rather than rejecting wholesale.
+#[test]
+fn t10_default_mode_short_paths_execute_normally() {
+    let work = workspace("t10");
+    let steps: Vec<Value> = (0..16)
+        .map(|index| {
+            json!({"id": format!("c{index}"),
+                   "create": {"file": path_argument(&work.join(format!("f{index}.txt"))),
+                              "content": "x\n"}})
+        })
+        .collect();
+
+    let mut server = Server::spawn();
+    server.initialize();
+    let (payload, error) = server.call("uni_edit_batch", json!({"steps": steps}));
+    assert!(!error, "short-path batch must succeed: {payload}");
+    assert_eq!(payload["ok"], json!(true));
+    assert_eq!(payload["files"].as_object().unwrap().len(), 16);
+    for index in 0..16 {
+        assert!(work.join(format!("f{index}.txt")).exists());
+    }
     server.shut_down();
     let _ = std::fs::remove_dir_all(&work);
 }

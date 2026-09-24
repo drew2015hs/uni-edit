@@ -1074,7 +1074,15 @@ fn create_encoding_parts(encoding: &str) -> (&str, &str) {
 /// budget BEFORE any step executes (section 4.4), the way apply preflights
 /// write results: every step summary at its maximum shape, one final revision
 /// per named file, and the largest possible minted proof.
-fn preflight_envelope_budget(spec: &ValidatedSpec, mint_proof: bool) -> UeResult<()> {
+/// The worst-case SUCCESS payload this executor can produce for `spec`:
+/// every step summary at its maximum shape, one final revision per touched
+/// file (each value echoing its resolved_path the way the typed surface
+/// does), and the largest possible minted proof. The typed surface wraps
+/// this template in the exact JSON-RPC envelope it returns and rejects
+/// BEFORE any step executes when that final shape would exceed the budget
+/// (review issue 1); the coarse payload check below stays as an inner
+/// guard.
+pub fn worst_case_payload(spec: &ValidatedSpec, mint_proof: bool) -> Map<String, Value> {
     let mut template = Map::new();
     template.insert("ok".to_string(), json!(true));
     template.insert("changed".to_string(), json!(true));
@@ -1107,8 +1115,9 @@ fn preflight_envelope_budget(spec: &ValidatedSpec, mint_proof: bool) -> UeResult
         let display = config::display_path(step.file());
         if seen.insert(display.clone()) {
             files.insert(
-                display,
-                json!({"revision": "f".repeat(64), "changed": true}),
+                display.clone(),
+                json!({"revision": "f".repeat(64), "changed": true,
+                       "resolved_path": display}),
             );
         }
     }
@@ -1123,6 +1132,11 @@ fn preflight_envelope_budget(spec: &ValidatedSpec, mint_proof: bool) -> UeResult
             json!("p".repeat(successor_proof::MAX_SUCCESSOR_PROOF_BYTES)),
         );
     }
+    template
+}
+
+fn preflight_envelope_budget(spec: &ValidatedSpec, mint_proof: bool) -> UeResult<()> {
+    let template = worst_case_payload(spec, mint_proof);
     let estimated = publication::typed_payload_estimate_bytes(&template);
     if estimated > publication::TYPED_RESULT_BUDGET_BYTES {
         return Err(UniEditError::new(
@@ -1262,6 +1276,17 @@ mod tests {
         write_steps(steps).unwrap_err().code
     }
 
+    /// An absolute path on the host platform: a hardcoded "C:/t.txt" is a
+    /// relative path on Unix, which made these rules tests fail for the
+    /// wrong reason in Unix CI (whole-code review round, issue 3).
+    fn platform_abs(name: &str) -> String {
+        if cfg!(windows) {
+            format!("C:/{name}")
+        } else {
+            format!("/{name}")
+        }
+    }
+
     #[test]
     fn relative_and_empty_files_are_invalid_arguments() {
         // Rule 1: file must be absolute.
@@ -1280,26 +1305,26 @@ mod tests {
         // Rule 2.
         for id in ["", "has-dash", "has space", &"x".repeat(33)] {
             assert_eq!(
-                invalid_code(json!([{"id": id, "verify": {"file": "C:/t.txt"}}])),
+                invalid_code(json!([{"id": id, "verify": {"file": platform_abs("t.txt")}}])),
                 "invalid_arguments",
                 "id {id:?} must be rejected"
             );
         }
         assert_eq!(
             invalid_code(json!([
-                {"id": "a", "verify": {"file": "C:/t.txt"}},
-                {"id": "a", "verify": {"file": "C:/t.txt"}},
+                {"id": "a", "verify": {"file": platform_abs("t.txt")}},
+                {"id": "a", "verify": {"file": platform_abs("t.txt")}},
             ])),
             "invalid_arguments"
         );
         assert_eq!(
-            invalid_code(json!([{"id": 7, "verify": {"file": "C:/t.txt"}}])),
+            invalid_code(json!([{"id": 7, "verify": {"file": platform_abs("t.txt")}}])),
             "invalid_arguments"
         );
         // A valid 32-char id parses.
         let id32 = "a".repeat(32);
         let spec = write_steps(json!([
-            {"id": id32, "verify": {"file": "C:/t.txt"}}
+            {"id": id32, "verify": {"file": platform_abs("t.txt")}}
         ]))
         .unwrap();
         assert_eq!(spec.steps.len(), 1);
@@ -1308,7 +1333,7 @@ mod tests {
     #[test]
     fn write_authorization_rules_are_enforced() {
         // Rule 3: exactly one authorization; earlier read/replace/patch/create only.
-        let file = "C:/t.txt";
+        let file = platform_abs("t.txt");
         assert_eq!(
             invalid_code(json!([
                 {"read": {"file": file, "lines": "1-1"}},
@@ -1366,7 +1391,7 @@ mod tests {
     #[test]
     fn step_cap_boundary_sixteen_ok_seventeen_rejected() {
         // Rule 5.
-        let one = || json!({"verify": {"file": "C:/t.txt"}});
+        let one = || json!({"verify": {"file": platform_abs("t.txt")}});
         let sixteen: Vec<Value> = (0..MAX_BATCH_STEPS).map(|_| one()).collect();
         assert!(write_steps(Value::Array(sixteen)).is_ok());
         let seventeen: Vec<Value> = (0..MAX_BATCH_STEPS + 1).map(|_| one()).collect();
@@ -1378,12 +1403,12 @@ mod tests {
     fn unknown_keys_and_shapes_fail_closed() {
         // Rule 6 plus the exactly-one-verb-key shape.
         assert_eq!(
-            invalid_code(json!([{"read": {"file": "C:/t.txt", "lines": "1-1", "bogus": 1}}])),
+            invalid_code(json!([{"read": {"file": platform_abs("t.txt"), "lines": "1-1", "bogus": 1}}])),
             "invalid_arguments"
         );
         assert_eq!(
             invalid_code(
-                json!([{"read": {"file": "C:/t.txt"}, "replace": {"file": "C:/t.txt", "old": "a", "new": "b", "expect_hash": "0"}}])
+                json!([{"read": {"file": platform_abs("t.txt")}, "replace": {"file": platform_abs("t.txt"), "old": "a", "new": "b", "expect_hash": "0"}}])
             ),
             "invalid_arguments"
         );
@@ -1391,12 +1416,12 @@ mod tests {
         assert_eq!(invalid_code(json!("not-an-array")), "invalid_arguments");
         assert_eq!(
             invalid_code(
-                json!([{"replace": {"file": "C:/t.txt", "old": "a", "new": 2, "expect_hash": "0"}}])
+                json!([{"replace": {"file": platform_abs("t.txt"), "old": "a", "new": 2, "expect_hash": "0"}}])
             ),
             "invalid_arguments"
         );
         // A minimal single-step spec parses (lower boundary).
-        assert!(write_steps(json!([{"verify": {"file": "C:/t.txt"}}])).is_ok());
+        assert!(write_steps(json!([{"verify": {"file": platform_abs("t.txt")}}])).is_ok());
     }
 
     #[test]

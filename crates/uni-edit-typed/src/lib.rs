@@ -1337,6 +1337,41 @@ fn tool_apply_transactional(
     ))
 }
 
+/// Review issue 1: reject BEFORE any step executes when the worst-case
+/// FINAL typed result - the full JSON-RPC envelope this surface returns,
+/// including per-file resolved_path echoes and the legacy full-copy content
+/// channel - would exceed the frozen budget. Built from the same
+/// worst-case payload and serialized through the same envelope
+/// construction `enforce_result_budget` uses, so the post-write check can
+/// never replace a batch success with a failure.
+fn preflight_final_batch_envelope(
+    spec: &uni_edit_rs::batch::ValidatedSpec,
+    mint_proof: bool,
+) -> UeResult<()> {
+    let payload = Value::Object(uni_edit_rs::batch::worst_case_payload(spec, mint_proof));
+    let text = if legacy_content_text() {
+        String::from_utf8_lossy(&uni_edit_rs::jsonu::compact_json_line(&payload)).to_string()
+    } else {
+        content_summary(&payload)
+    };
+    let result = json!({
+        "content": [{"type": "text", "text": text}],
+        "structuredContent": payload,
+        "isError": false,
+    });
+    let envelope = json!({"jsonrpc": "2.0", "id": 1, "result": result});
+    let size = uni_edit_rs::jsonu::compact_json_line(&envelope).len();
+    if size > MAX_TYPED_RESULT_BYTES {
+        return Err(UniEditError::new(
+            "response_too_large",
+            format!(
+                "batch result would serialize to about {size} bytes (including resolved_path echoes and the content channel), exceeding the frozen {MAX_TYPED_RESULT_BYTES}-byte typed result budget; nothing was executed. Reduce the number of steps or use shorter target paths and retry."
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// A83/ADR-0068: server-side batch execution. The whole spec is validated
 /// before anything executes; the core executor threads revision credentials
 /// between steps in process and returns one curated section-5 envelope.
@@ -1350,6 +1385,7 @@ fn tool_batch(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
         )
     })?;
     let spec = uni_edit_rs::batch::validate_steps(steps)?;
+    preflight_final_batch_envelope(&spec, mint_proof)?;
     let (mut envelope, exit) =
         uni_edit_rs::batch::execute(&spec, config_path.as_ref(), mint_proof)?;
     // Section 6.3: with_resolved_path per file entry. The files keys stay
