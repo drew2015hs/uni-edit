@@ -15,6 +15,12 @@ enforces this boundary.
 
 ## Required workflow
 
+Equivalent MCP path: on an MCP host, one `uni_edit_batch` call with
+read + write steps chains the same workflow with revision threading
+server-side (ADR-0068); its guarantees are byte-identical and intermediate
+revisions never enter model history. The CLI below remains this repo's
+default for dogfooding.
+
 Use two calls for a normal existing-file edit:
 
 1. Read the smallest UTF-8 view that proves the edit:
