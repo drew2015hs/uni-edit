@@ -598,10 +598,7 @@ fn t9_legacy_budget_preflight_rejects_before_any_write() {
         })
         .collect();
 
-    let mut server = Server::spawn_with_envs(Some((
-        "UNI_EDIT_TYPED_LEGACY_TEXT",
-        "1".to_string(),
-    )));
+    let mut server = Server::spawn_with_envs(Some(("UNI_EDIT_TYPED_LEGACY_TEXT", "1".to_string())));
     server.initialize();
     let (payload, error) = server.call("uni_edit_batch", json!({"steps": steps}));
     assert!(error, "oversized legacy batch must be rejected");
@@ -716,7 +713,10 @@ fn t11_patch_steps_carry_scope_credentials() {
         "patch steps must report their changed span"
     );
     assert!(
-        payload.get("successor_proof").and_then(Value::as_str).is_some(),
+        payload
+            .get("successor_proof")
+            .and_then(Value::as_str)
+            .is_some(),
         "mint_proof on a patch write must mint: {payload}"
     );
 

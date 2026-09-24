@@ -317,3 +317,90 @@ fn boundary_tap_records_the_full_conversation_content_free() {
     let _ = std::fs::remove_dir_all(&logs);
     let _ = std::fs::remove_dir_all(&work);
 }
+
+/// Review issue 4: a find read with multiple matches emits one candidate
+/// token per match; the telemetry event must carry every digest and the
+/// summed bytes, a later candidate-token replace records its consumption,
+/// and no raw token ever reaches the log.
+#[test]
+fn candidate_tokens_are_counted_as_emitted_credentials() {
+    let work = workspace("candidates");
+    let logs = std::env::temp_dir().join(format!(
+        "uni-edit-telemetry-candidates-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&logs);
+    let target = work.join("c.txt");
+    let target_arg = target.to_string_lossy().to_string();
+
+    let mut server = Server::spawn(&logs.to_string_lossy());
+    server.initialize();
+    let _ = server.call(
+        "uni_edit_create",
+        json!({"file": target_arg, "content": "one target two target three\n"}),
+    );
+    let (read, error) = server.call(
+        "uni_edit_read",
+        json!({"file": target_arg, "find": "target"}),
+    );
+    // The ambiguous-match result is framed as an error yet carries the
+    // candidate tokens that resolve it; emission extraction is
+    // payload-based, so the telemetry must still count them.
+    assert!(error, "ambiguous find is error-framed: {read}");
+    let candidates = read["candidates"].as_array().unwrap().clone();
+    assert_eq!(candidates.len(), 2, "two matches, two candidate tokens");
+    let first_token = candidates[0]["candidate_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let (replaced, error) = server.call(
+        "uni_edit_replace",
+        json!({"file": target_arg, "candidate_token": first_token,
+               "text": "one TARGET two target three\n"}),
+    );
+    assert!(!error, "candidate replace must succeed: {replaced}");
+
+    drop(server.stdin);
+    let exited = server.child.wait().expect("server exits");
+    assert!(exited.success(), "clean exit, got {exited}");
+
+    let log_files: Vec<PathBuf> = std::fs::read_dir(&logs)
+        .expect("log dir")
+        .map(|entry| entry.expect("entry").path())
+        .collect();
+    assert_eq!(log_files.len(), 1);
+    let raw = std::fs::read_to_string(&log_files[0]).expect("read log");
+    assert!(
+        !raw.contains(&first_token),
+        "raw candidate tokens must never reach the telemetry log"
+    );
+    let events: Vec<Map<String, Value>> = raw
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("each line is NDJSON"))
+        .collect();
+    let read_event = events
+        .iter()
+        .find(|event| event.get("tool") == Some(&json!("uni_edit_read")))
+        .expect("read event")
+        .clone();
+    let digests = read_event["proof_digests"].as_array().unwrap().clone();
+    assert_eq!(digests.len(), 2, "both candidate digests recorded");
+    assert_eq!(read_event["proof_emitted_count"], json!(2));
+    assert!(
+        read_event["proof_bytes"].as_u64().unwrap() > 0,
+        "summed candidate token bytes recorded"
+    );
+    let replace_event = events
+        .iter()
+        .find(|event| event.get("tool") == Some(&json!("uni_edit_replace")))
+        .expect("replace event")
+        .clone();
+    let consumed = replace_event["proof_consumed"].as_str().unwrap();
+    assert!(
+        digests.iter().any(|digest| *digest == json!(consumed)),
+        "consumed digest must match one of the emitted digests"
+    );
+    let _ = std::fs::remove_dir_all(&logs);
+    let _ = std::fs::remove_dir_all(&work);
+}

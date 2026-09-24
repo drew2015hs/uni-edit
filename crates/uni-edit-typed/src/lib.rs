@@ -160,10 +160,22 @@ fn record_call(name: &str, arguments: &Map<String, Value>, result: &Value, durat
     let proof_consumed = ["successor_proof", "candidate_token", "selection_token"]
         .into_iter()
         .find_map(|key| arguments.get(key).and_then(Value::as_str));
-    let proof_emitted = payload
-        .get("successor_proof")
-        .or_else(|| payload.get("selection_token"))
-        .and_then(Value::as_str);
+    // Review issue 4: a single response can emit MANY credentials - the
+    // successor or selection token plus one candidate token per reported
+    // match. Collect them all; the telemetry layer digests and sums.
+    let mut emitted_proofs: Vec<String> = Vec::new();
+    for key in ["successor_proof", "selection_token"] {
+        if let Some(token) = payload.get(key).and_then(Value::as_str) {
+            emitted_proofs.push(token.to_string());
+        }
+    }
+    if let Some(candidates) = payload.get("candidates").and_then(Value::as_array) {
+        for candidate in candidates {
+            if let Some(token) = candidate.get("candidate_token").and_then(Value::as_str) {
+                emitted_proofs.push(token.to_string());
+            }
+        }
+    }
     let changed_span = payload
         .get("changed_range")
         .and_then(Value::as_object)
@@ -224,8 +236,7 @@ fn record_call(name: &str, arguments: &Map<String, Value>, result: &Value, durat
         revision: payload.get("revision").and_then(Value::as_str),
         credential,
         proof_consumed,
-        proof_emitted,
-        proof_emitted_bytes: proof_emitted.map(str::len),
+        emitted_proofs: &emitted_proofs,
         proof_omitted_reason: payload
             .get("successor_proof_omitted")
             .and_then(Value::as_object)

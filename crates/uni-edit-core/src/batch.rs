@@ -921,13 +921,15 @@ fn execute_step(
             )?;
             prepared.edit_spans = span_evidence
                 .into_iter()
-                .map(|(old_start, old_end, new_len, prior_scope)| candidate::EditSpan {
-                    old_start,
-                    old_end,
-                    new_len,
-                    prior_scope,
-                    scope_observed: true,
-                })
+                .map(
+                    |(old_start, old_end, new_len, prior_scope)| candidate::EditSpan {
+                        old_start,
+                        old_end,
+                        new_len,
+                        prior_scope,
+                        scope_observed: true,
+                    },
+                )
                 .collect();
             let payload = publication::publish_prepared_optionally_budgeted(&prepared, None)?;
             finish_write(
@@ -1435,7 +1437,9 @@ mod tests {
     fn unknown_keys_and_shapes_fail_closed() {
         // Rule 6 plus the exactly-one-verb-key shape.
         assert_eq!(
-            invalid_code(json!([{"read": {"file": platform_abs("t.txt"), "lines": "1-1", "bogus": 1}}])),
+            invalid_code(
+                json!([{"read": {"file": platform_abs("t.txt"), "lines": "1-1", "bogus": 1}}])
+            ),
             "invalid_arguments"
         );
         assert_eq!(

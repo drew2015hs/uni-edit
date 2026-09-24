@@ -72,10 +72,10 @@ pub struct ToolCallEvent<'a> {
     pub credential: Credential,
     /// Raw proof token presented by the caller; digested before logging.
     pub proof_consumed: Option<&'a str>,
-    /// Raw proof token published in the response; digested before logging.
-    pub proof_emitted: Option<&'a str>,
-    /// Byte length of the emitted token, for response-budget share math.
-    pub proof_emitted_bytes: Option<usize>,
+    /// Every raw proof token published in the response - the successor or
+    /// selection token plus each candidate token; digested and summed
+    /// before logging, never recorded raw (review issue 4).
+    pub emitted_proofs: &'a [String],
     /// Reason a verified write minted no successor proof (the
     /// `successor_proof_omitted.reason` code, never its message).
     pub proof_omitted_reason: Option<&'a str>,
@@ -321,11 +321,23 @@ pub fn tool_call(event: ToolCallEvent) {
     if let Some(consumed) = event.proof_consumed.map(digest_prefix) {
         fields.insert("proof_consumed".to_string(), json!(consumed));
     }
-    if let Some(emitted) = event.proof_emitted.map(digest_prefix) {
-        fields.insert("proof_emitted".to_string(), json!(emitted));
-    }
-    if let Some(bytes) = event.proof_emitted_bytes {
-        fields.insert("proof_bytes".to_string(), json!(bytes));
+    if !event.emitted_proofs.is_empty() {
+        let digests: Vec<String> = event
+            .emitted_proofs
+            .iter()
+            .map(|token| digest_prefix(token.as_str()))
+            .collect();
+        let total_bytes: usize = event.emitted_proofs.iter().map(|token| token.len()).sum();
+        // `proof_emitted` keeps the primary digest for single-credential
+        // backward compatibility; the full set and totals serve the
+        // analyzer (review issue 4).
+        fields.insert("proof_emitted".to_string(), json!(digests[0]));
+        fields.insert("proof_digests".to_string(), json!(digests));
+        fields.insert(
+            "proof_emitted_count".to_string(),
+            json!(event.emitted_proofs.len()),
+        );
+        fields.insert("proof_bytes".to_string(), json!(total_bytes));
     }
     if let Some(reason) = event.proof_omitted_reason {
         fields.insert("proof_omitted".to_string(), json!(reason));

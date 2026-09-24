@@ -58,9 +58,14 @@ def load_events(paths: list[Path]) -> list[dict]:
             if not line:
                 continue
             try:
-                events.append(json.loads(line))
+                event = json.loads(line)
             except json.JSONDecodeError:
                 continue
+            # Review issue 5: the log FILE is the session identity - one
+            # file is one process - so PID reuse and multi-machine log
+            # merging can never cross-wire sessions.
+            event["_session"] = str(path)
+            events.append(event)
     events.sort(key=lambda event: (event.get("ts", 0), event.get("seq", 0)))
     return events
 
@@ -90,16 +95,19 @@ def wilson(successes: int, total: int, z: float = 1.96) -> tuple[float, float]:
 
 
 def analyze(events: list[dict]) -> dict:
-    sessions: dict[int, dict] = {}
-    client_by_pid: dict[int, str] = {}
+    # Review issue 5: sessions are keyed by the `_session` identity that
+    # load_events stamps from the log file (one file = one process), with a
+    # PID-based fallback for events that never passed through a file.
+    sessions: dict[str, dict] = {}
+    client_by_session: dict[str, str] = {}
     for event in events:
         if event.get("ev") == "session_start":
-            pid = event.get("pid", 0)
+            session = event.get("_session") or f"pid:{event.get('pid', 0)}"
             client = event.get("client") or {}
             label = event.get("agent_label")
             name = label or f"{client.get('name', 'unknown')} {client.get('version', '')}".strip()
-            client_by_pid[pid] = name
-            sessions[pid] = {"client": name, "start": event.get("ts", 0)}
+            client_by_session[session] = name
+            sessions[session] = {"client": name, "start": event.get("ts", 0)}
 
     calls = [event for event in events if event.get("ev") == "call"]
     per_tool: dict[str, dict] = defaultdict(
@@ -120,8 +128,8 @@ def analyze(events: list[dict]) -> dict:
     proof_omitted_reasons: Counter = Counter()
     response_bytes = 0
     mechanical_rereads = 0
-    last_write_by_pid_path: dict[tuple[int, str], tuple[str, int]] = {}
-    calls_by_pid: dict[int, list[dict]] = defaultdict(list)
+    last_write_by_session_path: dict[tuple[str, str], tuple[str, int]] = {}
+    calls_by_session: dict[str, list[dict]] = defaultdict(list)
     per_client: dict[str, dict] = defaultdict(
         lambda: {
             "calls": 0,
@@ -135,9 +143,9 @@ def analyze(events: list[dict]) -> dict:
     )
 
     for call in calls:
-        pid = call.get("pid", 0)
-        client = client_by_pid.get(pid, "unknown")
-        calls_by_pid[pid].append(call)
+        session = call.get("_session") or f"pid:{call.get('pid', 0)}"
+        client = client_by_session.get(session, "unknown")
+        calls_by_session[session].append(call)
         tool = call.get("tool", "?")
         ok = bool(call.get("ok"))
         duration = call.get("dur_ms", 0)
@@ -159,8 +167,18 @@ def analyze(events: list[dict]) -> dict:
         path = call.get("path")
         revision = call.get("rev")
         credential = call.get("credential", "none")
-        if call.get("proof_emitted"):
-            emitted_digests.add(call["proof_emitted"])
+        # Review issue 4: a call may emit several credentials at once
+        # (successor/selection token plus candidate tokens). New events
+        # carry the full `proof_digests` array with summed `proof_bytes`;
+        # older events carry a single `proof_emitted` digest.
+        digests: list = []
+        if isinstance(call.get("proof_digests"), list):
+            digests = [str(digest) for digest in call["proof_digests"] if digest]
+        elif call.get("proof_emitted"):
+            digests = [str(call["proof_emitted"])]
+        for digest in digests:
+            emitted_digests.add(digest)
+        if digests:
             proof_bytes += call.get("proof_bytes", 0)
         if call.get("proof_omitted"):
             proof_omitted_reasons[call["proof_omitted"]] += 1
@@ -187,13 +205,13 @@ def analyze(events: list[dict]) -> dict:
                         chained_writes += 1
                         stats["chained_writes"] += 1
                     if path and revision:
-                        last_write_by_pid_path[(pid, path)] = (
+                        last_write_by_session_path[(session, path)] = (
                             revision,
                             call.get("seq", 0),
                         )
         if tool in READ_TOOLS and ok and path and revision:
             reads_ok += 1
-            previous = last_write_by_pid_path.get((pid, path))
+            previous = last_write_by_session_path.get((session, path))
             if previous and previous[0] == revision:
                 mechanical_rereads += 1
         if credential != "none" and not ok and call.get("error_code") == "hash_mismatch":
@@ -201,7 +219,7 @@ def analyze(events: list[dict]) -> dict:
 
     recovered = 0
     recoverable = 0
-    for pid, session_calls in calls_by_pid.items():
+    for session, session_calls in calls_by_session.items():
         for index, call in enumerate(session_calls):
             if call.get("ok") or not call.get("path"):
                 continue
@@ -397,6 +415,48 @@ def self_test() -> None:
     assert alpha["calls"] == 8 and alpha["ok"] == 7
     low, high = wilson(7, 8)
     assert low < 7 / 8 < high
+
+    # Review issue 4: one response emitting several credentials (a find
+    # read with two candidate tokens), one of them consumed afterwards.
+    multi = [
+        _event("session_start", seq=1, pid=7, _session="m1", surface="mcp",
+               client={"name": "gamma", "version": "3.0"}),
+        _event("call", seq=2, pid=7, _session="m1", tool="uni_edit_read", ok=True,
+               dur_ms=5, path="/w/g.txt", rev="r9", credential="none",
+               proof_emitted="ff11", proof_digests=["ff11", "ff22"],
+               proof_emitted_count=2, proof_bytes=900, resp_bytes=1100),
+        _event("call", seq=3, pid=7, _session="m1", tool="uni_edit_replace", ok=True,
+               dur_ms=6, path="/w/g.txt", rev="r10", credential="candidate_token",
+               proof_consumed="ff22", resp_bytes=700),
+    ]
+    multi_report = analyze(multi)
+    assert multi_report["proofs_emitted"] == 2, multi_report["proofs_emitted"]
+    assert multi_report["proofs_consumed"] == 1
+    assert multi_report["proof_bytes"] == 900
+
+    # Review issue 5: two complete sessions reusing ONE pid, plus a
+    # cross-session read that must not count as a mechanical re-read.
+    reuse = [
+        _event("session_start", seq=1, pid=123, _session="f1", surface="mcp",
+               client={"name": "alpha", "version": "1.0"}),
+        _event("call", seq=2, pid=123, _session="f1", tool="uni_edit_replace", ok=True,
+               dur_ms=5, path="/w/s.txt", rev="rr1", credential="hash", resp_bytes=700),
+        _event("call", seq=3, pid=123, _session="f1", tool="uni_edit_read", ok=True,
+               dur_ms=4, path="/w/s.txt", rev="rr1", credential="none", resp_bytes=800),
+        _event("session_start", seq=1, pid=123, _session="f2", surface="mcp",
+               client={"name": "beta", "version": "2.0"}),
+        _event("call", seq=2, pid=123, _session="f2", tool="uni_edit_read", ok=True,
+               dur_ms=4, path="/w/s.txt", rev="rr1", credential="none", resp_bytes=800),
+    ]
+    reuse_report = analyze(reuse)
+    assert reuse_report["sessions"] == 2, reuse_report["sessions"]
+    assert set(reuse_report["clients"]) == {"alpha 1.0", "beta 2.0"}
+    assert reuse_report["clients"]["alpha 1.0"]["calls"] == 2
+    assert reuse_report["clients"]["beta 2.0"]["calls"] == 1
+    assert reuse_report["mechanical_rereads"] == 1, (
+        "same-path same-revision read in ANOTHER session must stay separate: "
+        f"{reuse_report['mechanical_rereads']}"
+    )
     assert "proof omission reasons" in render(report)
     text = render(report)
     assert "client-" in text and "alpha" not in text, "aliasing by default"
