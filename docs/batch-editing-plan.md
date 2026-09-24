@@ -47,6 +47,18 @@ Step shapes (each object has exactly one verb key plus optional `id`):
 {"id": "v1", "verify": {"file": "<abs>"}}
 ```
 
+Usage shapes (field-verified 2026-09-24, first live host batch):
+
+- Editing SEVERAL DIFFERENT locations in one file: reference the READ
+  scope and edit them all in ONE `patch` step with multiple hunks - the
+  hunks must each lie inside the referenced span.
+- Building on what the previous step just WROTE: chain
+  `revision_of: "<write-step>"`; its credential covers exactly its
+  changed lines, so an anchor on a different untouched line is rejected
+  with `successor_proof_out_of_scope` (verified live - the rejection,
+  the partial-commit envelope, and the recovery wording all behaved as
+  specified).
+
 Rules, all enforced before any execution; violations return the exact
 error `invalid_arguments` with a message naming the offending step id:
 
