@@ -281,25 +281,40 @@ fn legacy_content_text() -> bool {
 /// One-line summary derived from the payload: modern clients read
 /// `structuredContent`, so `content[0].text` carries only the fields needed
 /// to chain calls. Missing fields are omitted; the line never contains
-/// newlines, braces, or more than `MAX_CONTENT_SUMMARY_BYTES` bytes.
+/// newlines, braces, or more than `MAX_CONTENT_SUMMARY_BYTES` bytes. A
+/// failing verdict without an error code (doctor, verify) opens with
+/// `ok=false`, never a bare `ok`.
 fn content_summary(payload: &Value) -> String {
     let Some(object) = payload.as_object() else {
         return "ok".to_string();
     };
-    if object.get("ok").and_then(Value::as_bool) == Some(false)
-        && object.get("error").and_then(Value::as_str).is_some()
-    {
-        let code = object
-            .get("error")
-            .and_then(Value::as_str)
-            .unwrap_or("unknown");
+    let ok = object.get("ok").and_then(Value::as_bool) != Some(false);
+    if !ok && let Some(code) = object.get("error").and_then(Value::as_str) {
         let message = object
             .get("message")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        return truncate_summary(&format!("error={code} {message}"));
+        // The status precedes the message so truncation cannot drop it.
+        let status = object
+            .get("status")
+            .and_then(Value::as_str)
+            .map(|status| format!(" status={status}"))
+            .unwrap_or_default();
+        return truncate_summary(&format!("error={code}{status} {message}"));
     }
-    let mut parts = vec!["ok".to_string()];
+    let mut parts = vec![if ok { "ok" } else { "ok=false" }.to_string()];
+    for key in ["failures", "warnings"] {
+        let items = object.get(key).and_then(Value::as_array);
+        if let Some(items) = items.filter(|items| !items.is_empty()) {
+            let names: Vec<&str> = items.iter().filter_map(Value::as_str).collect();
+            let value = if names.len() == items.len() {
+                names.join(",")
+            } else {
+                items.len().to_string()
+            };
+            parts.push(format!("{key}={value}"));
+        }
+    }
     if let Some(revision) = object.get("revision").and_then(Value::as_str) {
         parts.push(format!("revision={}", &revision[..revision.len().min(12)]));
     }

@@ -36,6 +36,9 @@ pub const MAX_BATCH_STEPS: usize = 16;
 /// per-path atomicity, completed writes stay written.
 const PARTIAL_NEXT_ACTION: &str = "The batch stopped at the first failing step; completed writes stay written. Inspect each recovery_required path, then re-read and continue; the operation is atomic per path, not across paths.";
 
+/// Failure wording when the batch stopped before any file changed.
+const NOT_COMMITTED_NEXT_ACTION: &str = "The batch stopped at the first failing step and no file was changed. Fix that step and rerun the whole batch.";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StepKind {
     Read,
@@ -1246,8 +1249,16 @@ fn failure_envelope(
             }
         }
     }
+    // `recovery_required` lists every path a write left on disk, so it alone
+    // decides whether anything committed.
+    let (status, next_action) = if recovery.is_empty() {
+        ("not_committed", NOT_COMMITTED_NEXT_ACTION)
+    } else {
+        ("partial_commit", PARTIAL_NEXT_ACTION)
+    };
     json!({
         "ok": false,
+        "status": status,
         "error": error.code,
         // Runtime error messages can echo attacker-sized inputs; clamp so
         // the envelope stays bounded and the recovery fields below always
@@ -1255,7 +1266,7 @@ fn failure_envelope(
         "message": clamp_message(&error.message),
         "completed_steps": completed_steps,
         "recovery_required": recovery,
-        "next_action": PARTIAL_NEXT_ACTION,
+        "next_action": next_action,
     })
 }
 
@@ -1553,11 +1564,12 @@ mod tests {
         assert_eq!(envelope["completed_steps"], json!(["r1"]));
         // Nothing was written before the failing step, so recovery is empty.
         assert_eq!(envelope["recovery_required"], json!([]));
+        assert_eq!(envelope["status"], json!("not_committed"));
         assert!(
             envelope["next_action"]
                 .as_str()
                 .unwrap()
-                .contains("atomic per path")
+                .contains("no file was changed")
         );
         assert_eq!(fs::read_to_string(&path).unwrap(), "alpha\nbeta\ngamma\n");
 
@@ -1663,7 +1675,37 @@ mod tests {
         assert_eq!(envelope["ok"], json!(false));
         assert_eq!(envelope["error"], json!("path_exists"));
         assert_eq!(envelope["completed_steps"], json!([]));
+        assert_eq!(envelope["status"], json!("not_committed"));
         assert_eq!(fs::read_to_string(&path).unwrap(), "already here\n");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_stop_after_a_committed_write_reports_partial_commit() {
+        let root = temp_workspace("partial");
+        let path = root.join("a.txt");
+        fs::write(&path, "one\ntwo\nthree\n").unwrap();
+        let target = path.to_string_lossy().to_string();
+        // w2's anchor exists but lies outside w1's produced span.
+        let spec = write_steps(json!([
+            {"id": "r1", "read": {"file": target, "lines": "2-3"}},
+            {"id": "w1", "replace": {"file": target, "old": "two\n", "new": "TWO\n", "revision_of": "r1"}},
+            {"id": "w2", "replace": {"file": target, "old": "one\n", "new": "ONE\n", "revision_of": "w1"}},
+        ]))
+        .unwrap();
+        let (envelope, exit) = execute(&spec, None, false).unwrap();
+        assert_eq!(exit, 1);
+        assert_eq!(envelope["error"], json!("successor_proof_out_of_scope"));
+        assert_eq!(envelope["status"], json!("partial_commit"));
+        assert_eq!(envelope["completed_steps"], json!(["r1", "w1"]));
+        assert_eq!(envelope["recovery_required"].as_array().unwrap().len(), 1);
+        assert!(
+            envelope["next_action"]
+                .as_str()
+                .unwrap()
+                .contains("atomic per path")
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), "one\nTWO\nthree\n");
         let _ = fs::remove_dir_all(&root);
     }
 }

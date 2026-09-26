@@ -414,14 +414,73 @@ fn native_doctor_reports_runtime_config_git_and_adapter_evidence() {
 }
 
 #[test]
-fn missing_config_and_git_are_failures_without_running_git() {
+fn missing_config_is_a_warning_while_missing_git_stays_a_failure() {
     let workspace = Workspace::new();
     let host = host(&workspace, "standalone", false, false);
     let result = doctor::doctor(&workspace.path, None, "standalone", &PanicRunner, &host).unwrap();
 
     assert_eq!(result["ok"], false);
-    assert_eq!(strings(&result["failures"]), vec!["config", "git"]);
-    assert_eq!(strings(&result["warnings"]), vec!["adapter"]);
+    assert_eq!(strings(&result["failures"]), vec!["git"]);
+    assert_eq!(strings(&result["warnings"]), vec!["config", "adapter"]);
+    let config = &result["checks"][2];
+    assert_eq!(config["name"], "config");
+    assert_eq!(config["status"], "warn");
+    assert!(
+        config["message"]
+            .as_str()
+            .unwrap()
+            .contains("every path is unmanaged")
+    );
+    assert!(config["action"].as_str().unwrap().contains("init --scan"));
+}
+
+#[test]
+fn a_config_less_repository_keeps_doctor_ok() {
+    let workspace = Workspace::new();
+    let host = host(&workspace, "standalone", true, false);
+    let mut root = workspace.path.as_os_str().as_encoded_bytes().to_vec();
+    root.push(b'\n');
+    let runner = ScriptedRunner::new(vec![process_output(0, root, b"")]);
+    let result = doctor::doctor(&workspace.path, None, "standalone", &runner, &host).unwrap();
+
+    assert_eq!(result["ok"], true);
+    assert_eq!(strings(&result["failures"]), Vec::<&str>::new());
+    assert_eq!(strings(&result["warnings"]), vec!["config", "adapter"]);
+}
+
+#[test]
+fn an_unloadable_config_is_still_a_failure() {
+    let workspace = Workspace::new();
+    let host = host(&workspace, "standalone", true, false);
+    let repository_runner = || {
+        let mut root = workspace.path.as_os_str().as_encoded_bytes().to_vec();
+        root.push(b'\n');
+        ScriptedRunner::new(vec![process_output(0, root, b"")])
+    };
+
+    let absent = workspace.path.join("absent.toml");
+    let named = doctor::doctor(
+        &workspace.path,
+        Some(&absent),
+        "standalone",
+        &repository_runner(),
+        &host,
+    )
+    .unwrap();
+    assert_eq!(named["ok"], false);
+    assert_eq!(strings(&named["failures"]), vec!["config"]);
+
+    workspace.write(".uni-edit.toml", b"[defaults\n");
+    let invalid = doctor::doctor(
+        &workspace.path,
+        None,
+        "standalone",
+        &repository_runner(),
+        &host,
+    )
+    .unwrap();
+    assert_eq!(invalid["ok"], false);
+    assert_eq!(strings(&invalid["failures"]), vec!["config"]);
 }
 
 #[test]
@@ -478,6 +537,19 @@ fn cli_help_and_all_presentations_are_stable_and_native() {
     assert_eq!(agent_payload["adapter"]["name"], "codex");
     assert_eq!(agent_payload["adapter"]["enforcement"], "guidance_only");
     assert!(agent_payload.get("checks").is_none());
+    assert!(
+        agent_payload["root"]
+            .as_str()
+            .is_some_and(|root| !root.is_empty())
+    );
+    let findings = agent_payload["findings"].as_array().unwrap();
+    assert!(findings.iter().all(|finding| finding["status"] != "pass"));
+    let adapter = findings
+        .iter()
+        .find(|finding| finding["name"] == "adapter")
+        .expect("a guidance-only adapter is reported as a finding");
+    assert_eq!(adapter["status"], "warn");
+    assert!(adapter["message"].as_str().unwrap().starts_with("codex: "));
 
     let detailed = command(Some("--json"));
     assert!(detailed.status.success());
@@ -518,4 +590,29 @@ fn cli_help_and_all_presentations_are_stable_and_native() {
         .output()
         .unwrap();
     assert!(!conflicting.status.success());
+}
+
+#[test]
+fn agent_projection_names_the_checked_root_and_each_finding() {
+    let workspace = Workspace::new();
+    let output = Command::new(env!("CARGO_BIN_EXE_uni-edit-rs"))
+        .args(["doctor", "--adapter", "standalone", "--agent"])
+        .arg(&workspace.path)
+        .output()
+        .unwrap();
+    let payload: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(output.status.success(), payload["ok"] == true);
+    let root = payload["root"].as_str().unwrap();
+    let label = workspace.path.file_name().unwrap().to_str().unwrap();
+    assert!(root.ends_with(label), "root={root}");
+    let config = payload["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|finding| finding["name"] == "config")
+        .expect("a missing config is reported as a finding");
+    assert_eq!(config["status"], "warn");
+    assert!(config["message"].as_str().unwrap().contains("unmanaged"));
+    assert!(config["action"].as_str().unwrap().contains("init --scan"));
+    assert!(!strings(&payload["failures"]).contains(&"config"));
 }

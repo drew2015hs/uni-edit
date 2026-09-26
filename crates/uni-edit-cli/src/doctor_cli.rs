@@ -149,6 +149,10 @@ fn agent_doctor_result(payload: &Map<String, Value>) -> Map<String, Value> {
         "ok".to_string(),
         payload.get("ok").cloned().unwrap_or(Value::Null),
     );
+    result.insert(
+        "root".to_string(),
+        payload.get("root").cloned().unwrap_or(Value::Null),
+    );
     result.insert("adapter".to_string(), adapter_summary);
     result.insert(
         "failures".to_string(),
@@ -164,6 +168,10 @@ fn agent_doctor_result(payload: &Map<String, Value>) -> Map<String, Value> {
             .cloned()
             .unwrap_or_else(|| Value::Array(Vec::new())),
     );
+    result.insert(
+        "findings".to_string(),
+        Value::Array(doctor_findings(payload)),
+    );
     if let Some(next_action) = payload.get("next_action") {
         result.insert("next_action".to_string(), next_action.clone());
     }
@@ -173,6 +181,28 @@ fn agent_doctor_result(payload: &Map<String, Value>) -> Map<String, Value> {
         result.insert("telemetry".to_string(), telemetry.clone());
     }
     result
+}
+
+/// Every non-pass check with its reason and remedy, so the compact
+/// projection explains its verdict without the full check list.
+fn doctor_findings(payload: &Map<String, Value>) -> Vec<Value> {
+    payload
+        .get("checks")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_object)
+        .filter(|check| check.get("status").and_then(Value::as_str) != Some("pass"))
+        .map(|check| {
+            let mut finding = Map::new();
+            for field in ["name", "status", "message", "action"] {
+                if let Some(value) = check.get(field) {
+                    finding.insert(field.to_string(), value.clone());
+                }
+            }
+            Value::Object(finding)
+        })
+        .collect()
 }
 
 fn render_doctor_result(payload: &Map<String, Value>) -> String {

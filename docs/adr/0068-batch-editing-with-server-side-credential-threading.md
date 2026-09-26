@@ -2,8 +2,8 @@
 
 ## Status
 
-Accepted (2026-09-24) - implemented (A83), audited over five owner-run
-rounds (ADR-0069)
+Accepted (2026-09-24; amended by ADR-0071 on 2026-09-26) - implemented
+(A83), audited over five owner-run rounds (ADR-0069)
 
 ## Context
 
@@ -74,3 +74,10 @@ budget applies to the final envelope as usual.
   the metric a second life as an adoption gauge.
 - v1 is typed-MCP only; CLI parity and same-file candidate compilation
   are registered as follow-ups, not silent gaps.
+
+## Amendment (2026-09-26, ADR-0071)
+
+Failure envelopes carry `status`: `partial_commit` when `recovery_required`
+is non-empty, `not_committed` when no step changed any file. The
+not-committed `next_action` says no file changed and asks for a rerun of the
+whole batch instead of repeating the partial-commit recovery wording.

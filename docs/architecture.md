@@ -337,7 +337,11 @@ BOM 或编码的纯画像变化单独输出，不靠不可见字符制造噪声�
 - `doctor` 检查原生 executable、安装布局、config、Git 与 adapter，并明确报告
   `hard_guardrail`、`guidance_only` 或 `unavailable`；adapter 证据按宿主
   分离为 bootstrap、skill、hook、native-write guard、post-write verify
-  及精确 artifact issue，不能用 Claude 文件替别的宿主证明能力。
+  及精确 artifact issue，不能用 Claude 文件替别的宿主证明能力。缺少
+  `.uni-edit.toml` 只报 `warn`（所有路径 unmanaged，编辑与 verify 照常
+  可用，但不执行托管策略）；已存在或经 `--config` 指定却无法加载的配置
+  仍报 `fail`；`--agent` 与 typed 投影携带检查根目录 `root` 以及全部非
+  `pass` 检查的 `findings`（name/status/message/action），见 ADR-0071。
 
 CLI 参数错误、缺失 fragment/spec 与预期内的文件系统错误也进入同一
 结构化错误协议；`--agent`/`--json` 不应退化为 traceback。

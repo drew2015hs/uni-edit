@@ -274,6 +274,7 @@ fn t3_fail_closed_stop_reports_completed_steps_and_recovery() {
     assert!(error, "failing batch reports isError");
     assert_eq!(batch["ok"], json!(false));
     assert_eq!(batch["error"], json!("successor_proof_out_of_scope"));
+    assert_eq!(batch["status"], json!("partial_commit"));
     assert_eq!(batch["completed_steps"], json!(["r1", "w1"]));
     let recovery = batch["recovery_required"].as_array().expect("recovery");
     assert_eq!(recovery.len(), 1, "the written file is listed once");
@@ -524,6 +525,7 @@ fn t7_cross_file_reference_fails_closed_without_writes() {
     );
     assert_eq!(payload["completed_steps"], json!(["r1"]));
     assert_eq!(payload["recovery_required"], json!([]));
+    assert_eq!(payload["status"], json!("not_committed"));
     assert_eq!(
         std::fs::read(&target).unwrap(),
         b"other-content\n".to_vec(),

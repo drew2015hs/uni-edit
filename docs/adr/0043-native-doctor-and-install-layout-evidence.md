@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted (2026-07-27)
+Accepted (2026-07-27; amended by ADR-0071 on 2026-09-26)
 
 ## Context
 
@@ -109,9 +109,19 @@ host hooks creates side effects and expands the trust boundary.
 Rejected. Relocated release binaries would depend on the build machine and
 produce misleading results after installation.
 
+## Amendment (2026-09-26, ADR-0071)
+
+Missing configuration is now a warning, not a failure: without a config every
+path resolves unmanaged, so single-file operations still work - the same test
+that keeps an ordinary non-Git directory a warning. A config that exists or is
+named with `--config` but cannot load stays a failure. The `--agent`
+projection also carries the inspected `root` and `findings`, every non-pass
+check with its message and action.
+
 ## References
 
 - ADR-0033 (shared adapter bootstrap and honest diagnostics)
 - ADR-0039 (complete native product and no fallback)
 - ADR-0041 (native library and exact-argv Git boundary)
+- ADR-0071 (missing configuration warns; projection findings)
 - `docs/rust-full-core-roadmap.md`

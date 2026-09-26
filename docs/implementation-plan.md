@@ -370,5 +370,14 @@ live status remains in the active register.
     dry-run projected through the shared agent patch preview (5254 -> 2306
     bytes); verify/resolver/successor-proof documentation clarified and E8
     candidates filed on the roadmap.
+- [x] Honest doctor verdicts and batch commit status (A84, ADR-0071)
+  - Complete 2026-09-26: a missing `.uni-edit.toml` is a doctor warning
+    (every path unmanaged) while an unloadable or explicitly named config
+    stays a failure; the agent/typed doctor projection carries `root` and
+    non-pass `findings` (name/status/message/action); the typed one-line
+    summary opens with `ok=false` plus `failures=`/`warnings=` for
+    error-free failing verdicts and puts `status=` before error messages;
+    batch failures carry `status` (`partial_commit` / `not_committed`) with
+    a matching `next_action`.
 
 Each checked item requires focused tests, relevant full regression, an ADR or ADR amendment, documentation/status updates, and a dedicated commit.

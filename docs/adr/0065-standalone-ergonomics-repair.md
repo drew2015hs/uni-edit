@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted (2026-09-18)
+Accepted (2026-09-18; amended by ADR-0071 on 2026-09-26)
 
 ## Context
 
@@ -118,3 +118,10 @@ sub-1-KB estimate from the report holds only on workspaces with short paths.
 All checks (fmt, clippy, tests, corpus, docs) passed on Windows x86_64 only.
 The self-hosted remote has no CI runner for `.github/workflows`, so the
 Linux and macOS targets remain unverified for A80 until run by hand.
+
+## Amendment (2026-09-26, ADR-0071)
+
+The one-line summary no longer opens with `ok` for a payload that is
+`ok: false` without an `error` code (doctor, verify): it opens with
+`ok=false` and lists non-empty `failures` and `warnings`. Error summaries
+carry `status=<status>` before the message when the payload has one.

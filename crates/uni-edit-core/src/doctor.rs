@@ -107,6 +107,20 @@ pub fn doctor(
     )));
 
     match config::check_config(&start, explicit_config) {
+        // An absent config leaves every path unmanaged, which still edits and
+        // verifies, so it only warns; a config that exists or was named
+        // explicitly but cannot load stays a failure.
+        Err(error) if error.code == "config_not_found" => {
+            checks.push(Value::Object(diagnostic_check(
+                "config",
+                "warn",
+                &format!(
+                    "{}; every path is unmanaged: edits and verification work, but no managed policy is enforced",
+                    error.message
+                ),
+                Some("Run uni-edit init --scan, then review and activate the proposal."),
+            )))
+        }
         Err(error) => checks.push(Value::Object(diagnostic_check(
             "config",
             "fail",

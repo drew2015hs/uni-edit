@@ -865,3 +865,74 @@ fn content_text_is_a_one_line_summary_and_legacy_text_restores_the_json() {
         structured
     );
 }
+
+#[test]
+fn doctor_verdicts_explain_themselves_in_both_channels() {
+    // A84: a config-less directory only warns, the projection names the
+    // checked root and each finding, and a failing verdict never
+    // summarizes as a bare "ok".
+    let mut server = Server::spawn();
+    let bare = std::env::temp_dir().join(format!(
+        "uni-edit-typed-stdio-doctor-bare-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&bare);
+    std::fs::create_dir_all(&bare).unwrap();
+    let arguments = json!({"file": bare.to_string_lossy(), "adapter": "standalone"});
+
+    let response = server.call("uni_edit_doctor", arguments.clone());
+    let structured = &response["result"]["structuredContent"];
+    let text = response["result"]["content"][0]["text"].as_str().unwrap();
+    let config = structured["findings"]
+        .as_array()
+        .expect("findings")
+        .iter()
+        .find(|finding| finding["name"] == "config")
+        .expect("config finding");
+    assert_eq!(config["status"], json!("warn"));
+    assert!(config["message"].as_str().unwrap().contains("unmanaged"));
+    assert!(
+        structured["root"]
+            .as_str()
+            .is_some_and(|root| !root.is_empty())
+    );
+    assert!(text.contains("warnings=config"), "{text}");
+    assert_eq!(
+        text.starts_with("ok=false"),
+        structured["ok"] == json!(false),
+        "{text}"
+    );
+
+    std::fs::write(bare.join(".uni-edit.toml"), "[defaults\n").unwrap();
+    let response = server.call("uni_edit_doctor", arguments);
+    let text = response["result"]["content"][0]["text"].as_str().unwrap();
+    assert_eq!(response["result"]["structuredContent"]["ok"], json!(false));
+    assert!(text.starts_with("ok=false failures=config"), "{text}");
+    let _ = std::fs::remove_dir_all(&bare);
+}
+
+#[test]
+fn batch_failure_summary_leads_with_the_commit_status() {
+    let mut server = Server::spawn();
+    let workspace = Workspace::new("batch-status");
+    std::fs::write(workspace.file("a.txt"), "one\ntwo\nthree\n").unwrap();
+    let target = workspace.abs("a.txt");
+    // w2's anchor exists but lies outside w1's produced span.
+    let response = server.call(
+        "uni_edit_batch",
+        json!({"steps": [
+            {"id": "r1", "read": {"file": target, "lines": "2-3"}},
+            {"id": "w1", "replace": {"file": target, "old": "two\n", "new": "TWO\n", "revision_of": "r1"}},
+            {"id": "w2", "replace": {"file": target, "old": "one\n", "new": "ONE\n", "revision_of": "w1"}},
+        ]}),
+    );
+    assert_eq!(
+        response["result"]["structuredContent"]["status"],
+        json!("partial_commit")
+    );
+    let text = response["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.starts_with("error=successor_proof_out_of_scope status=partial_commit "),
+        "{text}"
+    );
+}
