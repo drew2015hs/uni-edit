@@ -782,7 +782,9 @@ This roadmap is complete only when:
   状态或额外撤销机制，与无状态 stdio 设计冲突。测量层已落地（A82 /
   ADR-0067，`docs/telemetry-observability-plan.md`）：边界采样遥测按消费率、
   链式占比、机械重读率与字节占比供数，本条目的去留在数据到位后按该计划的
-  决策规则裁定。
+  决策规则裁定。2026-12 的现场数据（230 个 selection token 零消费）已按
+  ADR-0073 裁定：read 的 selection token 改为按需签发（`mint_token`），写结果
+  的 `changed_range` 回显超过 2048 字节时只回行号；短引用方案不再推进。
 - resolver 窗口可配置或全局搜索模式。动机：偏移超过 10 行的陈旧补丁目前
   只能重写。风险：放宽 ADR-0062 的有界窗口会放大误匹配面，动摇"有界证据"
   的安全论证。
@@ -792,4 +794,5 @@ This roadmap is complete only when:
 - 服务端复合调用（已立项，A83 / ADR-0068）：声明式 `uni_edit_batch` 以步骤间引用在服务端内部
   传递修订凭证，中间读结果与令牌不进模型上下文。动机：原生宿主上链式编辑的凭证往返
   成本实测显著，PTC 实验证实服务端组合可消除该成本但现有宿主均无 PTC。规格与验收见
-  `docs/batch-editing-plan.md`。
+  `docs/batch-editing-plan.md`。2026-12 按 ADR-0072 改为先在内存里规划全部步骤、
+  每个文件只发布一次，`revision_of` 不再带行范围限制。

@@ -341,7 +341,8 @@ cargo test --manifest-path crates/Cargo.toml --locked
 
 ## 尚未实现
 
-AST 感知编辑、批量写入的跨进程持久恢复、MCP server，以及发行签名/平台 notarization。
+AST 感知编辑、批量写入的跨进程持久恢复、plugin 清单内自动挂载 MCP server（`uni-edit-mcp`
+本身已落地，由宿主自行配置），以及发行签名/平台 notarization。
 
 ## License
 

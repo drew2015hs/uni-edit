@@ -454,6 +454,34 @@ spec 内的每个目标路径**必须是绝对路径**。相对路径以
   「必须重读」：直接用返回的 `revision` 作为下一次编辑的 `expect_hash` 即可，
   只是不能免读链式编辑。
 
+### 结果通道与宿主上限（ADR-0074、ADR-0075）
+
+`initialize` 会返回一段 `instructions`（约 700 字节的完整工作流）。会展示
+server instructions 的宿主在每个会话里都能看到它，不依赖 skill 是否加载。
+
+结果怎么回给模型由 server 进程的环境变量决定：
+
+| 变量 | 取值 | 作用 |
+|------|------|------|
+| `UNI_EDIT_TYPED_CONTENT` | `text`（默认） | 只发 `content` 文本、不发 `structuredContent`。read 是一行 JSON 元数据加 `行号\|正文`，其它结果是紧凑 JSON |
+| | `json` | `content` 文本与 `structuredContent` 各带一份完整 JSON（旧的 `UNI_EDIT_TYPED_LEGACY_TEXT=1` 等价于它） |
+| | `summary` | `structuredContent` 带完整 JSON，`content` 只有一行摘要；仅适用于确定会把 `structuredContent` 转给模型的宿主 |
+| `UNI_EDIT_TYPED_MAX_CONTENT_BYTES` | 字节数，下限 2048 | 宿主会截断工具结果时设置。read 超过它就分页（`truncated` + `continuation`），不再由宿主拦腰切断 |
+
+各宿主的建议（Kiro、Devin 来自 2026-11/12 的现场会话；其余来自公开报告，
+未在本仓库复现）：
+
+| 宿主 | 行为 | 建议 |
+|------|------|------|
+| Devin | 只转发 `content`，结果约 10,000 字符处截断 | 默认 `text`，另设 `UNI_EDIT_TYPED_MAX_CONTENT_BYTES=8000` |
+| Kiro、Cursor、OpenCode | 只转发 `content` | 默认 `text`，不需要其它变量 |
+| Claude Code | 有 `structuredContent` 时只转发它，没有时转发 `content` | 默认 `text` |
+| Codex | 两个通道都转发 | 默认 `text`（避免双份） |
+| 读取 `structuredContent` 的程序化客户端 | - | `json` 或 `summary` |
+
+改完 env 需重启该宿主的 server 实例。用 `uni_edit_doctor` 核对：结果里的
+`result_channel` 会回显当前的 `content` 模式与 `max_content_bytes`。
+
 ### 遥测（适用于所有 MCP 宿主，ADR-0067）
 
 给 MCP server 进程加一个环境变量即可开启旁路遥测（协议响应零变化，

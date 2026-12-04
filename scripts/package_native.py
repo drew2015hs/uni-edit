@@ -66,6 +66,7 @@ RUNTIME_FILES: tuple[str, ...] = (
     "hooks/session-start",
     "package.json",
     "skills/using-uni-edit/BOOTSTRAP.md",
+    "skills/using-uni-edit/REFERENCE.md",
     "skills/using-uni-edit/SKILL.md",
 )
 

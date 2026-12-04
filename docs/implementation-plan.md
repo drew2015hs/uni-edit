@@ -410,5 +410,10 @@ live status remains in the active register.
   - Complete 2026-12-05: `locate_replace_spans` uses checked slicing, so a
     multi-edit CLI or legacy-spec apply on multi-byte text reports its
     committed write instead of panicking after publication.
+- [x] The skill is a short core with MCP templates and a separate reference (A93, ADR-0076)
+  - Complete 2026-12-05: `SKILL.md` cut from 21.7 KB to 6.4 KB with one
+    copyable call per MCP edit tool and a corrected decision table; detail
+    moved to `REFERENCE.md`; the setup skill covers the result-channel
+    variables; current docs describe the batch and result behavior.
 
 Each checked item requires focused tests, relevant full regression, an ADR or ADR amendment, documentation/status updates, and a dedicated commit.

@@ -15,11 +15,13 @@ enforces this boundary.
 
 ## Required workflow
 
-Equivalent MCP path: on an MCP host, one `uni_edit_batch` call with
-read + write steps chains the same workflow with revision threading
-server-side (ADR-0068); its guarantees are byte-identical and intermediate
-revisions never enter model history. Even a single known-anchor edit is one batch call - [read, replace] - not two round trips. The CLI below remains this repo's
-default for dogfooding.
+Equivalent MCP path: on an MCP host use the `uni_edit_*` tools the same way -
+`uni_edit_read`, then a write with `expect_hash` set to the returned
+revision. One `uni_edit_batch` call runs read and write steps together with
+revision threading server-side (ADR-0068, ADR-0072): every step is checked
+in memory first and each file is written once, so a failing step writes
+nothing. A known-anchor edit can be one batch call - [read, replace] - instead
+of two round trips. The CLI below remains this repo's default for dogfooding.
 
 Use two calls for a normal existing-file edit:
 

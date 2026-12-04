@@ -65,6 +65,20 @@ Note (A81 lesson): the host may cache the server image or schema; if the
 tools do not appear after reconnect, restart the host's uni-edit server
 instance once.
 
+Result channel (ADR-0074). The default needs no variable on any host: the
+server sends one complete `content` text and reads page to fit. Add `env`
+entries only for these cases, in the same edit as the server entry:
+
+| Host situation | Add to `env` |
+|---|---|
+| The host cuts tool results (Devin shows about 10,000 characters) | `"UNI_EDIT_TYPED_MAX_CONTENT_BYTES": "8000"` |
+| A program, not a model, consumes `structuredContent` | `"UNI_EDIT_TYPED_CONTENT": "json"` |
+| The entry still has `UNI_EDIT_TYPED_LEGACY_TEXT` from an older setup | remove it; it forces the two-copy `json` mode |
+
+Do not set `UNI_EDIT_TYPED_CONTENT=summary` unless the user confirms the
+host forwards `structuredContent` to the model; on other hosts the model
+would receive no file text.
+
 ## Step 3 - workspace policy (one decision)
 
 In the current repository, generate a proposal and activate only after
@@ -102,6 +116,12 @@ models behind one host. If (a): write nothing and do not ask again.
 ```bash
 uni-edit doctor . --json    # telemetry block shows active/dir/events
 ```
+
+When the host is connected, also call the `uni_edit_doctor` tool once and
+check `result_channel`: `content` should be `text` (or the mode chosen in
+Step 2) and `max_content_bytes` the cap that was set. Then read three lines
+of any file with `uni_edit_read` and confirm the result shows the line text;
+if it shows only a one-line summary, the entry is in `summary` mode.
 
 If telemetry is on, tell the user the one reading command:
 
