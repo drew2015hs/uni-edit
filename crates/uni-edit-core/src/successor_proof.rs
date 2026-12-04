@@ -82,10 +82,6 @@ fn too_large() -> UniEditError {
     )
 }
 
-fn out_of_scope(reason: impl Into<String>) -> UniEditError {
-    UniEditError::new("successor_proof_out_of_scope", reason)
-}
-
 fn replay_proof(reason: impl Into<String>) -> UniEditError {
     UniEditError::new("successor_proof_replay", reason)
 }
@@ -488,76 +484,6 @@ pub fn validate_successor_proof_against_loaded(
         occurrence,
         prior_scope: scope,
     })
-}
-
-/// Ensure `old` lies entirely inside `scope` and return its 1-based occurrence
-/// within the full file text (for the structured replace pipeline).
-pub fn locate_old_inside_scope(
-    text: &str,
-    scope: LineRange,
-    old: &str,
-    occurrence_in_scope: Option<i64>,
-) -> UeResult<(String, i64)> {
-    if old.is_empty() {
-        return Err(out_of_scope("replacement target is empty"));
-    }
-    let scoped = slice_line_range(text, scope)?;
-    let spans = read::text_line_spans(text);
-    let scope_start = spans[(scope.start - 1) as usize].0;
-    let mut matches_in_scope = Vec::new();
-    let mut from = 0usize;
-    while let Some(position) = scoped[from..].find(old) {
-        let absolute = scope_start + from + position;
-        matches_in_scope.push(absolute);
-        from += position + old.len();
-    }
-    if matches_in_scope.is_empty() {
-        // Distinguish "exists in file but outside scope" from "missing".
-        if text.find(old).is_some() {
-            return Err(out_of_scope(
-                "replacement target lies outside the successor proof scope; re-read first",
-            ));
-        }
-        return Err(out_of_scope(
-            "replacement target was not found inside the successor proof scope",
-        ));
-    }
-    let selected = match occurrence_in_scope {
-        None if matches_in_scope.len() == 1 => 0usize,
-        None => {
-            return Err(out_of_scope(format!(
-                "replacement target matched {} times inside scope; specify occurrence",
-                matches_in_scope.len()
-            )));
-        }
-        Some(value) if value >= 1 && (value as usize) <= matches_in_scope.len() => {
-            (value as usize) - 1
-        }
-        Some(value) => {
-            return Err(out_of_scope(format!(
-                "occurrence {value} out of range inside successor scope; only {} matches found",
-                matches_in_scope.len()
-            )));
-        }
-    };
-    let absolute = matches_in_scope[selected];
-    // Convert to full-file occurrence index for prepare_structured_apply_text.
-    let mut occurrence: i64 = 1;
-    let mut from = 0usize;
-    while let Some(position) = text[from..].find(old) {
-        let at = from + position;
-        if at == absolute {
-            break;
-        }
-        if at > absolute {
-            return Err(out_of_scope(
-                "failed to bind in-scope occurrence to the full-file match list",
-            ));
-        }
-        occurrence += 1;
-        from = at + old.len();
-    }
-    Ok((old.to_string(), occurrence))
 }
 
 /// Replace the entire successor scope with `new_text` and publish.
@@ -983,19 +909,13 @@ mod tests {
     }
 
     #[test]
-    fn produced_span_and_out_of_scope_helpers() {
+    fn produced_span_maps_to_its_line_range() {
         let before = "a\nold\nc\n";
         let after = "a\nnew\nc\n";
         let (start, end) = produced_byte_span_after_replace(before, after, "old\n", 1).unwrap();
         assert_eq!(&after[start..end], "new\n");
         let range = line_range_for_byte_span(after, start, end).unwrap();
         assert_eq!(range, LineRange { start: 2, end: 2 });
-
-        let error = locate_old_inside_scope(after, range, "a\n", None).unwrap_err();
-        assert_eq!(error.code, "successor_proof_out_of_scope");
-        let (old, occurrence) = locate_old_inside_scope(after, range, "new\n", None).unwrap();
-        assert_eq!(old, "new\n");
-        assert_eq!(occurrence, 1);
     }
 
     #[test]

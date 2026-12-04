@@ -117,10 +117,11 @@ pub fn handle_line_with(line: &str, settings: &Settings) -> Option<String> {
                 "protocolVersion": PROTOCOL_VERSION,
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
+                "instructions": SERVER_INSTRUCTIONS,
             }))
         }
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({"tools": tool_definitions()})),
+        "tools/list" => Ok(json!({"tools": tool_definitions(settings)})),
         "tools/call" => tools_call(message.get("params"), settings),
         other => Err(error_message(
             id.clone(),
@@ -759,15 +760,18 @@ fn reject_unknown_args(args: &Map<String, Value>, allowed: &[&str]) -> UeResult<
     if unknown.is_empty() {
         return Ok(());
     }
+    // A91 (ADR-0075): name the accepted arguments so a wrong guess such as
+    // `path` for `file` corrects itself.
     Err(UniEditError::new(
         "invalid_arguments",
         format!(
-            "unknown argument(s): {}",
+            "unknown argument(s): {}; allowed arguments: {}",
             unknown
                 .iter()
                 .map(|key| format!("'{key}'"))
                 .collect::<Vec<_>>()
-                .join(", ")
+                .join(", "),
+            allowed.join(", ")
         ),
     ))
 }
@@ -1800,178 +1804,216 @@ fn into_result(output: UeResult<uni_edit_cli::CommandOutput>) -> UeResult<(Value
     Ok((payload, output.exit))
 }
 
-fn tool_definitions() -> Value {
-    let tools = [
+/// The server instructions returned by `initialize` (A90, ADR-0075). Hosts
+/// that surface them put this text in front of the model in every session,
+/// so it carries the whole workflow even where no skill is loaded and the
+/// tool listing is cut.
+const SERVER_INSTRUCTIONS: &str = "uni-edit reads and edits text files without changing their encoding (GBK, UTF-8, BOM) or line endings. Use it for every write to such files: native edit tools and shell redirection can corrupt them. All paths are absolute. Workflow: uni_edit_read (lines or find) returns a revision; pass it as expect_hash to uni_edit_replace (one exact old/new), uni_edit_patch (unified diff hunks) or uni_edit_apply (several old/new edits to one file, all or nothing). Every write returns the next revision; on hash_mismatch read again. uni_edit_create makes a new file. uni_edit_batch runs read and write steps in one call. A truncated read returns a continuation: call uni_edit_read with only that value.";
+
+/// The tool listing (A90, ADR-0075). The six tools of the normal edit path
+/// come first so a host that cuts the listing still shows them; internal
+/// work-item labels are kept out of the text; every parameter an agent
+/// needs is explained by its own description or by the tool description.
+fn tool_definitions(settings: &Settings) -> Value {
+    let file = || json!({"type": "string", "description": "Absolute path"});
+    let text = |description: &str| json!({"type": "string", "description": description});
+    let integer = |description: &str| json!({"type": "integer", "description": description});
+    let flag = |description: &str| json!({"type": "boolean", "description": description});
+    let bare = |kind: &str| json!({"type": kind});
+    let revision = || text("Revision from the last read or write");
+    let read_output = match settings.content {
+        ContentMode::Text => "The result is one JSON metadata line, then NUMBER|text lines.",
+        ContentMode::Json | ContentMode::Summary => {
+            "The result is a JSON object with revision and lines."
+        }
+    };
+    let tools: Vec<(&str, String, Value)> = vec![
         (
             "uni_edit_read",
-            "Bounded read of a managed file by lines or exact find, returning the revision, risks, visible text, and continuation metadata. Exact find-side narrowing (within_lines/after_anchor/before_anchor/enclosing/context_before/context_after) filters candidates without auto-picking (E7.1). Use insert_before to mint an explicit zero-width caret selection token (mutually exclusive with lines/find/continuation/narrowing).",
+            format!(
+                "Read lines of a text file as UTF-8, whatever its encoding. Give lines, or find for an exact literal. {read_output} Pass the returned revision as expect_hash to the write tools. If truncated, call again with only continuation. Narrow a repeated find with occurrence, within_lines, after_anchor, before_anchor, enclosing, context_before or context_after."
+            ),
             json!({
                 "type": "object",
                 "properties": {
-                    "file": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."},
-                    "lines": {"type": "string"},
-                    "find": {"type": "string"},
-                    "occurrence": {"type": "integer"},
-                    "context": {"type": "integer"},
-                    "within_lines": {"type": "string", "description": "E7.1 exact find narrowing: START-END or N line range."},
-                    "after_anchor": {"type": "string", "description": "E7.1 exact find narrowing: keep matches after this literal."},
-                    "before_anchor": {"type": "string", "description": "E7.1 exact find narrowing: keep matches before this literal."},
-                    "enclosing": {"type": "string", "description": "E7.1 exact find narrowing: keep matches contained in this literal."},
-                    "context_before": {"type": "string", "description": "E7.1 exact find narrowing: bytes immediately before the match."},
-                    "context_after": {"type": "string", "description": "E7.1 exact find narrowing: bytes immediately after the match."},
-                    "max_bytes": {"type": "integer"},
-                    "max_tokens": {"type": "integer"},
-                    "continuation": {"type": "string"},
-                    "insert_before": {"type": "integer", "description": "E4.3: mint a zero-width caret token before this 1-based line (line_count+1 for EOF). Mutually exclusive with lines, find, continuation, and narrowing."},
-                    "mint_token": {"type": "boolean", "description": "Also return a selection_token for the returned lines (default false). Not needed for normal edits: pass the returned revision as expect_hash."},
-                    "config": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."}
+                    "file": file(),
+                    "lines": text("START-END, 1-based, inclusive, e.g. 120-180"),
+                    "find": text("Exact, case-sensitive literal"),
+                    "context": integer("Lines around a find match (default 4)"),
+                    "occurrence": integer("Which find match to use"),
+                    "continuation": text("Token from a truncated read; pass it alone"),
+                    "max_bytes": integer("Largest result in bytes"),
+                    "max_tokens": bare("integer"),
+                    "within_lines": bare("string"),
+                    "after_anchor": bare("string"),
+                    "before_anchor": bare("string"),
+                    "enclosing": bare("string"),
+                    "context_before": bare("string"),
+                    "context_after": bare("string"),
+                    "insert_before": integer("Return a selection_token for inserting before this line"),
+                    "mint_token": flag("Also return a selection_token"),
+                    "config": bare("string")
                 }
             }),
         ),
         (
-            "uni_edit_create",
-            "Exclusively create a new managed file from in-band UTF-8 content and verify the published bytes.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "file": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."},
-                    "content": {"type": "string"},
-                    "encoding": {"type": "string"},
-                    "newline": {"type": "string"},
-                    "config": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."}
-                },
-                "required": ["file", "content"]
-            }),
-        ),
-        (
             "uni_edit_replace",
-            "Strict exact unique literal replacement bound to the revision from the establishing read. Accepts exclusive candidate_token+text for one ambiguous match (E7.0). When expect_hash is omitted, E5 policy-gated quick replace may run for opted-in low-risk UTF-8/ASCII paths with a unique exact old→new match.",
+            "Replace one exact occurrence of old with new. old must match exactly once, or give occurrence; a multi-line old may use \n for any line ending. Returns the new revision. A selection_token, candidate_token or successor_proof with text may stand in for old and new.".to_string(),
             json!({
                 "type": "object",
                 "properties": {
-                    "file": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."},
-                    "old": {"type": "string"},
-                    "new": {"type": "string"},
-                    "expect_hash": {"type": "string"},
-                    "selection_token": {"type": "string"},
-                    "candidate_token": {"type": "string"},
-                    "successor_proof": {"type": "string"},
-                    "text": {"type": "string"},
-                    "occurrence": {"type": "integer"},
-                    "config": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."}
+                    "file": file(),
+                    "old": text("Exact text to replace"),
+                    "new": text("Replacement text"),
+                    "expect_hash": revision(),
+                    "occurrence": integer("Which match to replace"),
+                    "selection_token": bare("string"),
+                    "candidate_token": bare("string"),
+                    "successor_proof": bare("string"),
+                    "text": bare("string"),
+                    "config": bare("string")
                 },
                 "required": ["file"]
             }),
         ),
         (
             "uni_edit_patch",
-            "Zero-fuzz strict unified diff applied in-band, bound to the read revision.",
+            "Apply a unified diff to one file, all hunks or none. Context and removed lines must match the file exactly. Hunk headers are enough; file headers are ignored.".to_string(),
             json!({
                 "type": "object",
                 "properties": {
-                    "file": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."},
-                    "diff": {"type": "string"},
-                    "expect_hash": {"type": "string"},
-                    "dry_run": {"type": "boolean"},
-                    "max_diff_lines": {"type": "integer"},
-                    "config": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."}
+                    "file": file(),
+                    "diff": text("Hunks: @@ -START,COUNT +START,COUNT @@ then context, - and + lines"),
+                    "expect_hash": revision(),
+                    "dry_run": flag("Show the result without writing"),
+                    "max_diff_lines": bare("integer"),
+                    "config": bare("string")
                 },
                 "required": ["file", "diff", "expect_hash"]
             }),
         ),
         (
-            "uni_edit_resolve_patch",
-            "E6 bounded patch resolver: search within E0 windows for exact old-side context/remove text and return a current strict resolved_diff plus evidence, or capped structural candidates / fail-closed errors. Optional commit applies the resolved_diff on the same immutable snapshot via the strict patch publication path; dry_run previews without writing. Never softens zero-fuzz patch. Ambiguous matches may include uect1 candidate tokens (E7.0).",
+            "uni_edit_apply",
+            "Several edits to one file in one call, all or none. Give file, expect_hash and edits: each {\"old\": ..., \"new\": ...} with an optional occurrence, not overlapping. An edit may also be {\"patch\": diff} or a token with text. The older form passes one JSON spec string instead.".to_string(),
             json!({
                 "type": "object",
                 "properties": {
-                    "file": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."},
-                    "diff": {"type": "string"},
-                    "expect_hash": {"type": "string"},
-                    "commit": {"type": "boolean", "description": "After unique resolve, apply resolved_diff on the same snapshot (default false)."},
-                    "dry_run": {"type": "boolean", "description": "With commit intent, preview candidate without writing (default false)."},
-                    "max_diff_lines": {"type": "integer"},
-                    "config": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."}
+                    "file": file(),
+                    "expect_hash": revision(),
+                    "edits": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "old": bare("string"),
+                                "new": bare("string"),
+                                "occurrence": bare("integer")
+                            }
+                        }
+                    },
+                    "dry_run": flag("Show the result without writing"),
+                    "max_diff_lines": bare("integer"),
+                    "spec": bare("string"),
+                    "config": bare("string")
+                }
+            }),
+        ),
+        (
+            "uni_edit_batch",
+            "Run read and write steps in order in one call, all or nothing per file: every step is checked first and each changed file is written once. A read step returns only a line count; use uni_edit_read to see text.".to_string(),
+            json!({
+                "type": "object",
+                "properties": {
+                    "steps": {
+                        "type": "array",
+                        "items": {"type": "object"},
+                        "description": "1-16 steps, each one verb plus an optional id: {\"id\":\"r1\",\"read\":{\"file\":F,\"lines\":\"10-40\"}} (or find), {\"replace\":{\"file\":F,\"old\":A,\"new\":B,\"revision_of\":\"r1\"}}, {\"patch\":{\"file\":F,\"diff\":D,\"revision_of\":\"r1\"}}, {\"create\":{\"file\":F,\"content\":C}}, {\"verify\":{\"file\":F}}. replace and patch need revision_of (id of an earlier step on the same file) or expect_hash."
+                    },
+                    "mint_proof": flag("Also return a successor_proof for the last write"),
+                    "config": bare("string")
+                },
+                "required": ["steps"]
+            }),
+        ),
+        (
+            "uni_edit_create",
+            "Create a new file from UTF-8 content; fails if the path exists. The file is written in the encoding and line endings of the workspace policy, or in encoding and newline when given.".to_string(),
+            json!({
+                "type": "object",
+                "properties": {
+                    "file": file(),
+                    "content": bare("string"),
+                    "encoding": text("utf-8 (default), utf-8-sig, gbk, utf-16-le, utf-16-be or ascii"),
+                    "newline": text("lf, crlf or cr"),
+                    "config": bare("string")
+                },
+                "required": ["file", "content"]
+            }),
+        ),
+        (
+            "uni_edit_preview",
+            "Show the diff uni_edit_apply would make, without writing. Same arguments.".to_string(),
+            json!({
+                "type": "object",
+                "properties": {
+                    "file": file(),
+                    "expect_hash": revision(),
+                    "edits": {"type": "array", "items": {"type": "object"}},
+                    "max_diff_lines": bare("integer"),
+                    "spec": bare("string"),
+                    "config": bare("string")
+                }
+            }),
+        ),
+        (
+            "uni_edit_resolve_patch",
+            "Re-locate a unified diff whose line numbers are stale: find where its exact context and removed lines now sit and return a corrected diff, or the candidates when that is ambiguous. Never applies a hunk that does not match exactly.".to_string(),
+            json!({
+                "type": "object",
+                "properties": {
+                    "file": file(),
+                    "diff": bare("string"),
+                    "expect_hash": revision(),
+                    "commit": flag("Apply the corrected diff when it resolves uniquely"),
+                    "dry_run": flag("With commit, show the result without writing"),
+                    "max_diff_lines": bare("integer"),
+                    "config": bare("string")
                 },
                 "required": ["file", "diff"]
             }),
         ),
         (
-            "uni_edit_apply",
-            "Legacy opaque apply-spec string, or E4–E7.1 transactional single-file apply with absolute file + non-overlapping edits (selection_token/text, candidate_token/text, successor_proof/text, patch, or old/new). Patch edits require top-level expect_hash. Preview never mints successor proofs.",
+            "uni_edit_diff",
+            "Diff a file against its Git checkout baseline; encoding, BOM and line-ending changes are reported separately from text changes.".to_string(),
             json!({
                 "type": "object",
-                "properties": {
-                    "spec": {"type": "string"},
-                    "file": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."},
-                    "edits": {"type": "array", "items": {"type": "object"}, "description": "E4–E7.1 snapshot edits: selection_token+text, candidate_token+text, successor_proof+text, patch, and/or old+new[,occurrence]."},
-                    "expect_hash": {"type": "string", "description": "Required when any edit is a patch fragment; must equal the establishing read revision."},
-                    "dry_run": {"type": "boolean"},
-                    "max_diff_lines": {"type": "integer"},
-                    "config": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."}
-                }
-            }),
-        ),
-        (
-            "uni_edit_preview",
-            "Dry-run legacy apply-spec or E4–E7.1 transactional single-file edits and render the candidate without writing. Never mints successor proofs. Patch edits require top-level expect_hash.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "spec": {"type": "string"},
-                    "file": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."},
-                    "edits": {"type": "array", "items": {"type": "object"}, "description": "E4–E7.1 snapshot edits: selection_token+text, candidate_token+text, successor_proof+text, patch, and/or old+new[,occurrence]."},
-                    "expect_hash": {"type": "string", "description": "Required when any edit is a patch fragment; must equal the establishing read revision."},
-                    "max_diff_lines": {"type": "integer"},
-                    "config": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."}
-                }
+                "properties": {"file": file(), "config": bare("string")},
+                "required": ["file"]
             }),
         ),
         (
             "uni_edit_verify",
-            "Verify a file or all changed files against the checkout baseline.",
+            "Check that a file, or every changed file when file is omitted, still decodes and matches its encoding and line-ending policy.".to_string(),
             json!({
                 "type": "object",
-                "properties": {"file": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."}, "config": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."}}
+                "properties": {"file": file(), "config": bare("string")}
             }),
         ),
         (
             "uni_edit_explain",
-            "Explain the effective policy for a path.",
+            "Show the policy for a path: whether it is managed, its encoding and line endings, and the rule that decides.".to_string(),
             json!({
                 "type": "object",
-                "properties": {"file": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."}, "config": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."}},
+                "properties": {"file": file(), "config": bare("string")},
                 "required": ["file"]
             }),
         ),
         (
             "uni_edit_doctor",
-            "Report repository, adapter, and runtime health.",
+            "Health report for a directory: configuration, adapters, telemetry, and how this server returns results.".to_string(),
             json!({
                 "type": "object",
-                "properties": {"file": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."}, "adapter": {"type": "string"}, "config": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."}}
-            }),
-        ),
-        (
-            "uni_edit_diff",
-            "Semantic diff between the Git checkout baseline and current bytes.",
-            json!({
-                "type": "object",
-                "properties": {"file": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."}, "config": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."}},
-                "required": ["file"]
-            }),
-        ),
-        (
-            "uni_edit_batch",
-            "Run an ordered step list (read / replace / patch / create / verify) server-side, all or nothing per file: every step is checked in memory first and each changed file is written once, so a failing step leaves no file half-edited. Write steps carry exactly one authorization: revision_of (the id of an earlier step on the same file) or expect_hash. revision_of continues the batch's own state of that file and does not limit where in the file the edit may land. Read steps return no text, only a line count; use uni_edit_read to view content. Each step summary carries id, kind, ok, and line counts/spans. 1-16 steps.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "steps": {"type": "array", "items": {"type": "object"}, "description": "Ordered step objects; each has exactly one verb key (read, replace, patch, create, verify) holding its arguments, plus an optional id matching ^[A-Za-z0-9_]{1,32}$."},
-                    "mint_proof": {"type": "boolean", "description": "When true, the last replace/patch step additionally emits one successor_proof for continued editing after the batch (its omission reason when the write shape cannot mint)."},
-                    "config": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."}
-                },
-                "required": ["steps"]
+                "properties": {"file": file(), "adapter": bare("string"), "config": bare("string")}
             }),
         ),
     ];

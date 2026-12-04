@@ -399,5 +399,12 @@ live status remains in the active register.
     typed reads are budgeted by the serialized result, honor
     `UNI_EDIT_TYPED_MAX_CONTENT_BYTES`, and page instead of failing with
     `response_too_large`.
+- [x] The typed surface describes itself to the agent (A90, A91, ADR-0075)
+  - Complete 2026-12-05: `initialize` returns workflow `instructions`; the
+    tool listing puts the six edit-path tools first within a cut listing,
+    drops internal labels, explains every edit-path parameter and spells
+    out batch step shapes; typed errors gain next-step wording for proof,
+    token, encoding and size failures, and shape errors list what is
+    accepted.
 
 Each checked item requires focused tests, relevant full regression, an ADR or ADR amendment, documentation/status updates, and a dedicated commit.

@@ -221,13 +221,16 @@ fn reject_unknown_keys(
     if unknown.is_empty() {
         return Ok(());
     }
+    // A91 (ADR-0075): name the accepted fields so a wrong guess such as
+    // `old_string` for `old` corrects itself.
     Err(invalid_edit(format!(
-        "edit #{index} has unknown field(s): {}",
+        "edit #{index} has unknown field(s): {}; allowed fields: {}",
         unknown
             .iter()
             .map(|key| format!("'{key}'"))
             .collect::<Vec<_>>()
-            .join(", ")
+            .join(", "),
+        allowed.join(", ")
     )))
 }
 

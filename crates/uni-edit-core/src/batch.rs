@@ -389,13 +389,16 @@ fn reject_unknown_keys(object: &Map<String, Value>, allowed: &[&str], label: &st
     if unknown.is_empty() {
         return Ok(());
     }
+    // A91 (ADR-0075): name the accepted fields so a wrong guess such as
+    // `patch` for `diff` or `old_string` for `old` corrects itself.
     Err(invalid(format!(
-        "{label}: unknown field(s) in step: {}",
+        "{label}: unknown field(s) in step: {}; allowed fields: {}",
         unknown
             .iter()
             .map(|key| format!("'{key}'"))
             .collect::<Vec<_>>()
-            .join(", ")
+            .join(", "),
+        allowed.join(", ")
     )))
 }
 
@@ -425,9 +428,17 @@ pub fn validate_steps(steps: &Value) -> UeResult<ValidatedSpec> {
             .ok_or_else(|| invalid(format!("{label}: step must be a JSON object")))?;
         let verbs: Vec<&String> = object.keys().filter(|key| *key != "id").collect();
         if verbs.len() != 1 {
+            // A91 (ADR-0075): show the shape and what was found; the usual
+            // mistake is a flat step with the fields beside the verb.
+            let found: Vec<String> = verbs
+                .iter()
+                .take(8)
+                .map(|key| format!("'{}'", key.chars().take(24).collect::<String>()))
+                .collect();
             return Err(invalid(format!(
-                "{label}: step must contain exactly one verb key (read, replace, patch, create, verify); found {}",
-                verbs.len()
+                "{label}: a step is exactly one verb key (read, replace, patch, create, verify) holding its fields, plus an optional id, for example {{\"id\":\"r1\",\"read\":{{\"file\":\"...\",\"lines\":\"10-40\"}}}}; found {} key(s): {}",
+                verbs.len(),
+                found.join(", ")
             )));
         }
         let id = match object.get("id") {
@@ -445,10 +456,12 @@ pub fn validate_steps(steps: &Value) -> UeResult<ValidatedSpec> {
             None => format!("step #{position}"),
         };
         let verb = verbs[0].as_str();
-        let nested = object
-            .get(verb)
-            .and_then(Value::as_object)
-            .ok_or_else(|| invalid(format!("{label}: the '{verb}' step must be a JSON object")))?;
+        let nested = object.get(verb).and_then(Value::as_object).ok_or_else(|| {
+            invalid(format!(
+                "{label}: the '{}' step must be a JSON object holding its fields",
+                verb.chars().take(24).collect::<String>()
+            ))
+        })?;
         let body = parse_step_body(verb, nested, &label)?;
         parsed.push(BatchStep { id, position, body });
     }

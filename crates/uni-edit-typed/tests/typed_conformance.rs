@@ -208,6 +208,143 @@ fn tools_list_array_schemas_declare_items() {
     }
 }
 
+fn listed_tools(settings: &Settings) -> Vec<Value> {
+    let listing = json!({"jsonrpc":"2.0","id":2,"method":"tools/list"});
+    let response: Value =
+        serde_json::from_str(&handle_line_with(&listing.to_string(), settings).unwrap()).unwrap();
+    response["result"]["tools"].as_array().unwrap().clone()
+}
+
+/// A90 (ADR-0075): one host shows about the first 9,700 characters of the
+/// pretty-printed listing, which used to end before `uni_edit_batch`. The
+/// six tools of the normal edit path come first and fit with room to spare.
+#[test]
+fn tools_list_puts_the_edit_path_first_and_within_a_cut_listing() {
+    let tools = listed_tools(&SUMMARY);
+    let names: Vec<&str> = tools
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        &names[..6],
+        &[
+            "uni_edit_read",
+            "uni_edit_replace",
+            "uni_edit_patch",
+            "uni_edit_apply",
+            "uni_edit_batch",
+            "uni_edit_create",
+        ]
+    );
+    let rendered =
+        serde_json::to_string_pretty(&json!([{"server_name": "uni-edit", "tools": tools}]))
+            .unwrap();
+    let seventh = rendered
+        .find(&format!("\"name\": \"{}\"", names[6]))
+        .expect("seventh tool");
+    assert!(
+        seventh <= 9000,
+        "the six edit-path tools take {seventh} characters of the pretty listing"
+    );
+    assert!(
+        rendered.len() <= 13_500,
+        "the whole pretty listing is {} characters",
+        rendered.len()
+    );
+}
+
+/// A90: the listing is written for the agent that reads it. Internal
+/// work-item labels stay out, and every parameter of the edit-path tools is
+/// explained by its own description or named in the tool description.
+#[test]
+fn tools_list_text_is_self_describing() {
+    let tools = listed_tools(&SUMMARY);
+    let text = serde_json::to_string(&tools).unwrap();
+    for label in ["ADR-", "E4", "E5", "E6", "E7", "uect1", "A80", "A83"] {
+        assert!(
+            !text.contains(label),
+            "internal label {label} in the listing"
+        );
+    }
+    for tool in &tools[..6] {
+        let name = tool["name"].as_str().unwrap();
+        let description = tool["description"].as_str().unwrap();
+        for (property, schema) in tool["inputSchema"]["properties"].as_object().unwrap() {
+            let explained = schema.get("description").is_some()
+                || description.contains(property.as_str())
+                || matches!(
+                    property.as_str(),
+                    "config" | "max_tokens" | "max_diff_lines"
+                );
+            assert!(explained, "{name}.{property} is not explained");
+        }
+    }
+    // The batch step shapes are spelled out, field names included.
+    let batch = tools
+        .iter()
+        .find(|tool| tool["name"] == "uni_edit_batch")
+        .unwrap();
+    let steps = batch["inputSchema"]["properties"]["steps"]["description"]
+        .as_str()
+        .unwrap();
+    for field in [
+        "\"read\"",
+        "\"replace\"",
+        "\"patch\"",
+        "\"diff\"",
+        "\"create\"",
+        "\"verify\"",
+        "revision_of",
+        "expect_hash",
+        "\"old\"",
+        "\"new\"",
+    ] {
+        assert!(steps.contains(field), "steps description omits {field}");
+    }
+    // The read description states the output format of the active mode.
+    let read_text = listed_tools(&Settings {
+        content: ContentMode::Text,
+        max_content_bytes: None,
+    });
+    assert!(
+        read_text[0]["description"]
+            .as_str()
+            .unwrap()
+            .contains("NUMBER|text")
+    );
+    assert!(
+        !tools[0]["description"]
+            .as_str()
+            .unwrap()
+            .contains("NUMBER|text")
+    );
+}
+
+/// A90: hosts that surface server instructions show the workflow in every
+/// session, even where no skill is loaded.
+#[test]
+fn initialize_returns_short_workflow_instructions() {
+    let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}});
+    let response: Value = serde_json::from_str(&handle_line(&init.to_string()).unwrap()).unwrap();
+    let instructions = response["result"]["instructions"]
+        .as_str()
+        .expect("instructions");
+    assert!(instructions.len() <= 1000, "{} bytes", instructions.len());
+    for needle in [
+        "uni_edit_read",
+        "expect_hash",
+        "uni_edit_replace",
+        "uni_edit_patch",
+        "uni_edit_apply",
+        "uni_edit_create",
+        "uni_edit_batch",
+        "continuation",
+        "absolute",
+    ] {
+        assert!(instructions.contains(needle), "instructions omit {needle}");
+    }
+}
+
 #[test]
 fn read_create_replace_patch_apply_match_cli_presentations() {
     let workspace = Workspace::new("parity");
@@ -2367,4 +2504,131 @@ fn base64url_decode(text: &str) -> Vec<u8> {
     base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(text)
         .unwrap()
+}
+
+/// A91 (ADR-0075): errors that reached agents in the field with the
+/// "no automatic recovery" fallback now name the next step, and shape
+/// errors list what is accepted so a wrong guess corrects itself.
+#[test]
+fn field_errors_name_the_next_step_and_the_accepted_fields() {
+    let workspace = Workspace::new("field-errors");
+    let fallback = "no automatic recovery";
+
+    // decode_failed: the workspace rule says UTF-8, the bytes are GBK.
+    std::fs::write(workspace.path.join("gbk.txt"), b"\xd6\xd0\xce\xc4\n").unwrap();
+    let (payload, is_error) =
+        workspace.call("uni_edit_read", json!({"file": wp(&workspace, "gbk.txt")}));
+    assert!(is_error, "{payload}");
+    assert_eq!(payload["error"], json!("decode_failed"));
+    let action = payload["next_action"].as_str().unwrap();
+    assert!(action.contains("uni_edit_explain") && action.contains("version control"));
+    assert!(!action.contains(fallback), "{action}");
+
+    // file_not_found points at create.
+    let (payload, is_error) = workspace.call(
+        "uni_edit_read",
+        json!({"file": wp(&workspace, "absent.txt")}),
+    );
+    assert!(is_error, "{payload}");
+    assert_eq!(payload["error"], json!("file_not_found"));
+    assert!(
+        payload["next_action"]
+            .as_str()
+            .unwrap()
+            .contains("uni_edit_create")
+    );
+
+    // encode_failed: a GBK file cannot take an emoji.
+    let plain = std::env::temp_dir().join(format!(
+        "uni-edit-typed-field-errors-plain-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&plain);
+    std::fs::create_dir_all(&plain).unwrap();
+    let legacy = plain.join("legacy.txt").to_string_lossy().to_string();
+    let (created, is_error) = workspace.call(
+        "uni_edit_create",
+        json!({"file": legacy, "content": "中文\n", "encoding": "gbk"}),
+    );
+    assert!(!is_error, "{created}");
+    let (payload, is_error) = workspace.call(
+        "uni_edit_replace",
+        json!({"file": legacy, "old": "中文", "new": "中文 \u{1f600}",
+               "expect_hash": created["revision"]}),
+    );
+    assert!(is_error, "{payload}");
+    assert_eq!(payload["error"], json!("encode_failed"));
+    let action = payload["next_action"].as_str().unwrap();
+    assert!(action.contains("encoding cannot represent") && action.contains("Nothing was written"));
+    assert_eq!(
+        std::fs::read(plain.join("legacy.txt")).unwrap(),
+        b"\xd6\xd0\xce\xc4\n"
+    );
+    let _ = std::fs::remove_dir_all(&plain);
+
+    // A successor proof presented after the file changed again.
+    std::fs::write(workspace.path.join("a.txt"), "one\ntwo\nthree\n").unwrap();
+    let (read, _) = workspace.call(
+        "uni_edit_read",
+        json!({"file": wp(&workspace, "a.txt"), "lines": "1-3"}),
+    );
+    let (written, is_error) = workspace.call(
+        "uni_edit_replace",
+        json!({"file": wp(&workspace, "a.txt"), "old": "two", "new": "TWO",
+               "expect_hash": read["revision"]}),
+    );
+    assert!(!is_error, "{written}");
+    std::fs::write(workspace.path.join("a.txt"), "one\nTWO\nthree\nfour\n").unwrap();
+    let (payload, is_error) = workspace.call(
+        "uni_edit_replace",
+        json!({"file": wp(&workspace, "a.txt"), "text": "2\n",
+               "successor_proof": written["successor_proof"]}),
+    );
+    assert!(is_error, "{payload}");
+    assert_eq!(payload["error"], json!("successor_proof_replay"));
+    let action = payload["next_action"].as_str().unwrap();
+    assert!(action.contains("uni_edit_read") && action.contains("expect_hash"));
+    assert!(!action.contains(fallback), "{action}");
+
+    // Shape errors list what is accepted.
+    let (payload, _) = workspace.call(
+        "uni_edit_read",
+        json!({"path": wp(&workspace, "a.txt"), "lines": "1-1"}),
+    );
+    let message = payload["message"].as_str().unwrap();
+    assert!(message.contains("'path'") && message.contains("allowed arguments: file, lines"));
+
+    let digest = "0".repeat(64);
+    let (payload, _) = workspace.call(
+        "uni_edit_batch",
+        json!({"steps": [{"id": "p", "patch": {"file": wp(&workspace, "a.txt"),
+               "patch": "@@ -1 +1 @@\n-one\n+ONE\n", "expect_hash": digest}}]}),
+    );
+    assert_eq!(payload["error"], json!("invalid_arguments"));
+    let message = payload["message"].as_str().unwrap();
+    assert!(
+        message.contains("allowed fields: file, diff, revision_of, expect_hash"),
+        "{message}"
+    );
+
+    let (payload, _) = workspace.call(
+        "uni_edit_batch",
+        json!({"steps": [{"id": "w", "replace": {}, "file": wp(&workspace, "a.txt")}]}),
+    );
+    let message = payload["message"].as_str().unwrap();
+    assert!(
+        message.contains("found 2 key(s)") && message.contains("\"read\""),
+        "{message}"
+    );
+
+    let (payload, _) = workspace.call(
+        "uni_edit_apply",
+        json!({"file": wp(&workspace, "a.txt"), "expect_hash": digest,
+               "edits": [{"old": "one", "new": "ONE", "new_string": "ONE"}]}),
+    );
+    let message = payload["message"].as_str().unwrap();
+    assert!(
+        message.contains("allowed fields:") && message.contains("old"),
+        "{message}"
+    );
 }

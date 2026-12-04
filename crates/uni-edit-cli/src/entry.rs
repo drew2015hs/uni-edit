@@ -638,6 +638,22 @@ pub fn next_action_error_codes() -> &'static [&'static str] {
         "uncertain_encoding",
         "quick_replace_not_allowed",
         "not_git_repository",
+        "successor_proof_stale",
+        "successor_proof_replay",
+        "invalid_successor_proof",
+        "successor_proof_too_large",
+        "selection_token_stale",
+        "invalid_selection_token",
+        "selection_token_too_large",
+        "candidate_token_stale",
+        "invalid_candidate_token",
+        "candidate_token_too_large",
+        "response_too_large",
+        "decode_failed",
+        "encoding_detection_failed",
+        "encode_failed",
+        "unsupported_encoding",
+        "file_not_found",
     ]
 }
 
@@ -771,6 +787,55 @@ fn typed_next_action(code: &str) -> String {
     if matches!(code, "ambiguous_encoding" | "uncertain_encoding") {
         return "Set an explicit encoding rule; for existing files review the prior read's encoding_evidence, then retry."
             .to_string();
+    }
+    // A91 (ADR-0075): the codes below reached agents in the field with the
+    // fallback wording, which names no next step.
+    if matches!(
+        code,
+        "successor_proof_stale"
+            | "successor_proof_replay"
+            | "invalid_successor_proof"
+            | "successor_proof_too_large"
+    ) {
+        return "The successor_proof does not match the file as it is now. Call uni_edit_read on the lines to edit, then retry with expect_hash set to the returned revision."
+            .to_string();
+    }
+    if matches!(
+        code,
+        "selection_token_stale" | "invalid_selection_token" | "selection_token_too_large"
+    ) {
+        return "The selection_token does not match the file as it is now. Call uni_edit_read again, then retry with expect_hash set to the returned revision."
+            .to_string();
+    }
+    if matches!(
+        code,
+        "candidate_token_stale" | "invalid_candidate_token" | "candidate_token_too_large"
+    ) {
+        return "The candidate_token does not match the file as it is now. Repeat the call that listed the candidates and use a fresh token, or retry with occurrence set."
+            .to_string();
+    }
+    if code == "response_too_large" {
+        return "Ask for less in one call: fewer edits or steps, a smaller max_diff_lines for a preview or diff, or shorter paths."
+            .to_string();
+    }
+    if code == "decode_failed" {
+        return "The file's bytes are not valid in the encoding that applies to it. Call uni_edit_explain on the file to see the rule. If the rule is right, another tool damaged the file: restore it from version control. If the rule is wrong, correct .uni-edit.toml. Nothing was changed."
+            .to_string();
+    }
+    if code == "encoding_detection_failed" {
+        return "No supported encoding decodes the whole file. It usually mixes encodings (for example UTF-8 text written into a GBK file) or is binary. Restore it from version control, or set an explicit encoding rule if the file is intact. Nothing was changed."
+            .to_string();
+    }
+    if code == "encode_failed" {
+        return "The new text has a character the file's encoding cannot represent. Use text the encoding supports, or change the file's encoding rule first. Nothing was written."
+            .to_string();
+    }
+    if code == "unsupported_encoding" {
+        return "Use a supported encoding: utf-8, utf-8-sig, gbk, utf-16-le, utf-16-be or ascii."
+            .to_string();
+    }
+    if code == "file_not_found" {
+        return "Check the absolute path. To make a new file, call uni_edit_create.".to_string();
     }
     "Inspect the error and message fields; no automatic recovery applies.".to_string()
 }
@@ -998,7 +1063,7 @@ mod tests {
 
     #[test]
     fn unknown_codes_use_the_typed_fallback_without_json_hint() {
-        let action = typed_action("selection_token_stale");
+        let action = typed_action("a_code_without_dedicated_wording");
         assert_eq!(
             action,
             "Inspect the error and message fields; no automatic recovery applies."
