@@ -44,6 +44,10 @@ pub struct FileProfile {
     pub encoding_confidence: String,
     pub encoding_requires_rule: bool,
     pub encoding_evidence: Value,
+    /// U+FFFD characters in the decoded text (A94, ADR-0077). A file that
+    /// holds them was almost always saved once through the wrong encoding.
+    /// Reported as a risk flag only; not part of the serialized profile.
+    pub replacement_chars: usize,
 }
 
 impl FileProfile {
@@ -168,6 +172,7 @@ pub fn load_raw_file(
         encoding_confidence: detection.confidence,
         encoding_requires_rule: detection.requires_rule,
         encoding_evidence: detection.evidence,
+        replacement_chars: text.matches('\u{fffd}').count(),
     };
     Ok(LoadedFile {
         path,
@@ -624,6 +629,9 @@ pub fn profile_risk_flags(profile: &FileProfile) -> Vec<String> {
     } else if profile.encoding_requires_rule {
         risks.push("uncertain_encoding".to_string());
     }
+    if profile.replacement_chars > 0 {
+        risks.push("replacement_characters".to_string());
+    }
     if !profile.text_like {
         risks.push("binary_like".to_string());
     }
@@ -631,6 +639,27 @@ pub fn profile_risk_flags(profile: &FileProfile) -> Vec<String> {
         risks.push("unmanaged".to_string());
     }
     risks
+}
+
+/// For a file that does not decode: how many lines fail to decode as
+/// `encoding` and the 1-based number of the first one (A94, ADR-0077). A
+/// line feed byte never occurs inside a multi-byte UTF-8 or GBK sequence, so
+/// lines can be tested independently. Returns `None` for other encodings.
+pub fn undecodable_lines(raw: &[u8], encoding: &str) -> Option<(usize, usize)> {
+    if !matches!(encoding, "utf-8" | "gbk" | "ascii") {
+        return None;
+    }
+    let mut first = 0usize;
+    let mut count = 0usize;
+    for (index, line) in raw.split(|byte| *byte == b'\n').enumerate() {
+        if decode_text(line, encoding, "none").is_err() {
+            count += 1;
+            if first == 0 {
+                first = index + 1;
+            }
+        }
+    }
+    Some((first, count))
 }
 
 pub fn path_policy(

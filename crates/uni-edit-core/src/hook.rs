@@ -60,7 +60,14 @@ fn empty_hook_result() -> Value {
 }
 
 fn pre_tool_deny(reason: &str) -> Value {
+    // `hookSpecificOutput.permissionDecision` is the Claude Code form. The
+    // top-level `decision` / `reason` pair is the form Devin documents for
+    // blocking a tool call; Claude Code accepts it as the older spelling of
+    // the same verdict (A94, ADR-0077). The top-level reason is short so
+    // the whole output stays inside its 500-byte budget.
     json!({
+        "decision": "block",
+        "reason": "Managed file: write it with uni-edit, not a native tool or the shell.",
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",
             "permissionDecision": "deny",
@@ -131,7 +138,9 @@ fn post_tool_verify_decision(payload: Option<&Map<String, Value>>) -> Value {
     let tool_name = payload.get("tool_name").and_then(Value::as_str);
     let tool_input = hook_tool_input(payload);
 
-    if matches!(tool_name, Some("Edit" | "Write")) {
+    // Claude Code names its tools Edit / Write / Bash; Devin names the same
+    // tools edit / write / exec with the same input fields (A94).
+    if matches!(tool_name, Some("Edit" | "Write" | "edit" | "write")) {
         let file_path = tool_input
             .and_then(|input| input.get("file_path"))
             .and_then(Value::as_str);
@@ -153,7 +162,7 @@ fn post_tool_verify_decision(payload: Option<&Map<String, Value>>) -> Value {
         return empty_hook_result();
     }
 
-    if tool_name == Some("Bash") {
+    if matches!(tool_name, Some("Bash" | "exec")) {
         let command = tool_input
             .and_then(|input| input.get("command"))
             .and_then(Value::as_str);

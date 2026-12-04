@@ -415,5 +415,11 @@ live status remains in the active register.
     copyable call per MCP edit tool and a corrected decision table; detail
     moved to `REFERENCE.md`; the setup skill covers the result-channel
     variables; current docs describe the batch and result behavior.
+- [x] Encoding damage is reported where it happens (A94, ADR-0077)
+  - Complete 2026-12-05: `verify --changed` fails unmanaged files that no
+    longer decode, flipped encoding, or gained U+FFFD against the Git
+    baseline; reads flag `replacement_characters`; typed decode errors name
+    the first bad line; the hook core accepts Devin's tool names and block
+    format.
 
 Each checked item requires focused tests, relevant full regression, an ADR or ADR amendment, documentation/status updates, and a dedicated commit.

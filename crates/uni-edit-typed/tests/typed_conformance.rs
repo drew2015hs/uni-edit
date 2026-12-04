@@ -2632,3 +2632,56 @@ fn field_errors_name_the_next_step_and_the_accepted_fields() {
         "{message}"
     );
 }
+
+/// A94 (ADR-0077): a file that does not decode says where, and a file that
+/// holds replacement characters is flagged on every read.
+#[test]
+fn undecodable_files_say_where_and_replacement_characters_are_flagged() {
+    // No config: encoding is detected, as in an unconfigured repository.
+    let plain = std::env::temp_dir().join(format!("uni-edit-typed-damage-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&plain);
+    std::fs::create_dir_all(&plain).unwrap();
+    let workspace = Workspace::new("damage-host");
+
+    // Forty GBK lines, then one UTF-8 line written into the file.
+    let mut mixed: Vec<u8> = Vec::new();
+    for _ in 0..40 {
+        mixed.extend_from_slice(b"// \xd6\xd0\xce\xc4\xd7\xa2\xca\xcd\r\n");
+    }
+    mixed.extend_from_slice("// 新增\r\n".as_bytes());
+    let mixed_path = plain.join("mixed.cpp");
+    std::fs::write(&mixed_path, &mixed).unwrap();
+    let (payload, is_error) = workspace.call(
+        "uni_edit_read",
+        json!({"file": mixed_path.to_string_lossy(), "lines": "1-2"}),
+    );
+    assert!(is_error, "{payload}");
+    assert_eq!(payload["error"], json!("encoding_detection_failed"));
+    assert_eq!(
+        payload["undecodable_lines"]["gbk"],
+        json!({"first": 41, "count": 1})
+    );
+    assert_eq!(payload["undecodable_lines"]["utf-8"]["first"], json!(1));
+    let hint = payload["hint"].as_str().expect("hint");
+    assert!(
+        hint.contains("decodes as gbk except 1 line(s) (first: line 41)"),
+        "{hint}"
+    );
+
+    // A lossy re-save left U+FFFD in otherwise valid UTF-8.
+    let lossy_path = plain.join("lossy.cpp");
+    std::fs::write(&lossy_path, "int a;\n// \u{fffd}\u{fffd} ok\n").unwrap();
+    let (payload, is_error) = workspace.call(
+        "uni_edit_read",
+        json!({"file": lossy_path.to_string_lossy(), "lines": "1-2"}),
+    );
+    assert!(!is_error, "{payload}");
+    assert!(
+        payload["risks"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("replacement_characters")),
+        "{payload}"
+    );
+    let _ = std::fs::remove_dir_all(&plain);
+}

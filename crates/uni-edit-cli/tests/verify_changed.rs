@@ -248,3 +248,85 @@ fn agent_cli_projects_changed_verification_to_summary_and_failures() {
     assert_eq!(payload["files"][0]["baseline"]["source"], "HEAD");
     assert_eq!(payload["files"][0]["profile"]["newline"], "none");
 }
+
+/// A94 (ADR-0077): in a repository with no managed rule, `verify --changed`
+/// used to skip every file and answer ok. Damage that only a wrong-encoding
+/// save causes is now reported for unmanaged files too; ordinary edits and
+/// an ASCII file gaining non-ASCII text stay quiet.
+#[test]
+fn unmanaged_changed_files_report_encoding_damage_and_stay_quiet_otherwise() {
+    let workspace = GitWorkspace::new();
+    // "// 中文注释" in GBK, CRLF.
+    let gbk: &[u8] = b"int a;\r\n// \xd6\xd0\xce\xc4\xd7\xa2\xca\xcd\r\n";
+    for name in ["lossy.cpp", "mixed.cpp", "transcoded.cpp", "edited.cpp"] {
+        workspace.write(name, gbk);
+    }
+    workspace.write("plain.txt", b"plain ascii\n");
+    workspace.commit_all();
+
+    // Opened as UTF-8 and saved: every GBK byte pair became U+FFFD.
+    workspace.write(
+        "lossy.cpp",
+        b"int a;\r\n// \xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd\r\n",
+    );
+    // UTF-8 text appended to the GBK file.
+    let mut mixed = gbk.to_vec();
+    mixed.extend_from_slice("// 新增\r\n".as_bytes());
+    workspace.write("mixed.cpp", &mixed);
+    // Cleanly converted to UTF-8.
+    workspace.write("transcoded.cpp", "int a;\r\n// 中文注释\r\n".as_bytes());
+    // An ordinary edit that keeps the encoding, and ASCII gaining UTF-8.
+    workspace.write(
+        "edited.cpp",
+        b"int b;\r\n// \xd6\xd0\xce\xc4\xd7\xa2\xca\xcd\r\n",
+    );
+    workspace.write("plain.txt", "plain ascii, now 中文\n".as_bytes());
+
+    let result = run(&workspace, false);
+    assert_eq!(result["ok"], false);
+    assert_eq!(result["changed_count"], 5);
+    assert_eq!(result["count"], 3);
+    assert_eq!(result["skipped_unmanaged"], 2);
+    let files = result["files"].as_array().unwrap();
+    let entry = |name: &str| {
+        files
+            .iter()
+            .find(|file| file["relative_path"] == name)
+            .unwrap_or_else(|| panic!("{name} must be reported"))
+    };
+    for name in ["lossy.cpp", "mixed.cpp", "transcoded.cpp"] {
+        assert_eq!(entry(name)["ok"], false, "{name}");
+        assert_eq!(entry(name)["error"], "unmanaged_encoding_damage", "{name}");
+        assert_eq!(entry(name)["managed"], false, "{name}");
+    }
+    let lossy = issues(entry("lossy.cpp")).join(" | ");
+    assert!(lossy.contains("encoding changed: gbk -> utf-8"), "{lossy}");
+    assert!(lossy.contains("4 replacement character(s)"), "{lossy}");
+    assert!(issues(entry("mixed.cpp"))[0].contains("no longer decodes"));
+    assert_eq!(
+        issues(entry("transcoded.cpp")),
+        vec!["Git baseline (HEAD) encoding changed: gbk -> utf-8"]
+    );
+    assert!(
+        result.get("note").is_none(),
+        "a note only when nothing failed"
+    );
+}
+
+#[test]
+fn a_run_that_verified_nothing_says_so() {
+    let workspace = GitWorkspace::new();
+    workspace.write("sample.txt", b"hello\n");
+    workspace.commit_all();
+    workspace.write("sample.txt", b"hello again\n");
+    let result = run(&workspace, false);
+    assert_eq!(result["ok"], true);
+    assert_eq!(result["count"], 0);
+    assert_eq!(result["skipped_unmanaged"], 1);
+    assert!(
+        result["note"]
+            .as_str()
+            .expect("note")
+            .contains("No changed file is managed")
+    );
+}

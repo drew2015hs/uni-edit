@@ -482,6 +482,36 @@ server instructions 的宿主在每个会话里都能看到它，不依赖 skill
 改完 env 需重启该宿主的 server 实例。用 `uni_edit_doctor` 核对：结果里的
 `result_channel` 会回显当前的 `content` 模式与 `max_content_bytes`。
 
+### Devin 的 hooks（ADR-0077，尚未在真实 Devin 会话里验证）
+
+Devin 的工具名是 `edit` / `write` / `exec`，输入字段与 Claude Code 的
+`Edit` / `Write` / `Bash` 相同，所以现有 hook 可以直接复用。在消费者仓库放
+`.devin/hooks.v1.json`，把路径换成本机安装前缀下的 `share/uni-edit/hooks`：
+
+```json
+{
+  "SessionStart": [
+    {"hooks": [{"type": "command", "command": "\"C:/abs/share/uni-edit/hooks/run-hook.cmd\" session-start"}]}
+  ],
+  "PreToolUse": [
+    {"matcher": "^(edit|write)$",
+     "hooks": [{"type": "command", "command": "\"C:/abs/share/uni-edit/hooks/run-hook.cmd\" pre-tool-guard"}]},
+    {"matcher": "^exec$",
+     "hooks": [{"type": "command", "command": "\"C:/abs/share/uni-edit/hooks/run-hook.cmd\" pre-tool-bash-guard"}]}
+  ],
+  "PostToolUse": [
+    {"matcher": "^(edit|write|exec)$",
+     "hooks": [{"type": "command", "command": "\"C:/abs/share/uni-edit/hooks/run-hook.cmd\" post-tool-verify"}]}
+  ]
+}
+```
+
+- 拦截结果同时带 Claude Code 的 `hookSpecificOutput.permissionDecision` 和
+  Devin 文档规定的顶层 `decision: "block"`；
+- 和 Claude Code 一样，只有仓库里存在 `.uni-edit.toml` 且路径受管时才拦截；
+- Devin 的 `apply_patch` 工具没有单一的 `file_path`，目前不在拦截范围内；
+- `doctor --adapter` 还没有 `devin` 这一项，这份配置需要手工放置。
+
 ### 遥测（适用于所有 MCP 宿主，ADR-0067）
 
 给 MCP server 进程加一个环境变量即可开启旁路遥测（协议响应零变化，

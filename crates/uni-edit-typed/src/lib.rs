@@ -143,6 +143,57 @@ pub fn handle_line_with(line: &str, settings: &Settings) -> Option<String> {
     Some(serde_json::to_string(&message).unwrap())
 }
 
+/// A94 (ADR-0077): when a file does not decode, say where. For UTF-8 and
+/// GBK the error gains `undecodable_lines` - how many lines fail and the
+/// first one - and a `hint` naming the encoding the file mostly is. A GBK
+/// file with UTF-8 text written into it then reads "decodes as gbk except 1
+/// line (first: line 4012)" instead of a bare failure.
+fn describe_undecodable_file(payload: &mut Value, arguments: &Map<String, Value>) {
+    let Some(object) = payload.as_object_mut() else {
+        return;
+    };
+    let code = object.get("error").and_then(Value::as_str);
+    if !matches!(code, Some("decode_failed" | "encoding_detection_failed")) {
+        return;
+    }
+    let Some(path) = arguments
+        .get("file")
+        .and_then(Value::as_str)
+        .map(Path::new)
+        .filter(|path| path.is_absolute())
+    else {
+        return;
+    };
+    let Ok(raw) = profile::read_snapshot(path) else {
+        return;
+    };
+    let total = raw.split(|byte| *byte == b'\n').count();
+    let mut lines = Map::new();
+    let mut best: Option<(&str, usize, usize)> = None;
+    for encoding in ["utf-8", "gbk"] {
+        let Some((first, count)) = profile::undecodable_lines(&raw, encoding) else {
+            continue;
+        };
+        lines.insert(
+            encoding.to_string(),
+            json!({"first": first, "count": count}),
+        );
+        if count > 0 && best.is_none_or(|(_, _, fewest)| count < fewest) {
+            best = Some((encoding, first, count));
+        }
+    }
+    object.insert("undecodable_lines".to_string(), Value::Object(lines));
+    // Name an encoding only when the file is overwhelmingly that encoding.
+    if let Some((encoding, first, count)) = best.filter(|(_, _, count)| count * 10 <= total) {
+        object.insert(
+            "hint".to_string(),
+            json!(format!(
+                "The file decodes as {encoding} except {count} line(s) (first: line {first}). Those lines were probably written in another encoding."
+            )),
+        );
+    }
+}
+
 fn error_message(id: Value, code: i64, message: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
 }
@@ -163,7 +214,11 @@ fn tools_call(params: Option<&Value>, settings: &Settings) -> Result<Value, Valu
     let started = std::time::Instant::now();
     let (mut payload, mut exit) = match dispatch_tool(name, arguments, settings) {
         Ok(executed) => executed,
-        Err(error) => (error_json(&error), 1),
+        Err(error) => {
+            let mut payload = error_json(&error);
+            describe_undecodable_file(&mut payload, arguments);
+            (payload, 1)
+        }
     };
     let mut result = render_result(name, &payload, exit, settings.content);
     // Backstop for preview/diagnostic results: the frozen E0 typed result

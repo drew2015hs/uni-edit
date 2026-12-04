@@ -27,7 +27,32 @@ pub fn verify_changed(
         }
         let policy = profile::path_policy(&path, config_path)?;
         if policy.get("state").and_then(Value::as_str) == Some("unmanaged") && !all_files {
-            skipped_unmanaged += 1;
+            // A94 (ADR-0077): an unmanaged file is not checked against
+            // policy, but damage that only a wrong-encoding save causes is
+            // still reported instead of being skipped silently.
+            let damage = git::read_baseline(
+                runner,
+                &root,
+                &changed_path.relative,
+                changed_path.head_relative.as_deref(),
+            )
+            .ok()
+            .flatten()
+            .and_then(|baseline| unmanaged_damage(&path, config_path, &baseline));
+            match damage {
+                Some(mut result) => {
+                    result.insert(
+                        "path".to_string(),
+                        json!(crate::config::display_path(&path)),
+                    );
+                    result.insert(
+                        "relative_path".to_string(),
+                        json!(git::path_display(&changed_path.relative)),
+                    );
+                    files.push(Value::Object(result));
+                }
+                None => skipped_unmanaged += 1,
+            }
             continue;
         }
 
@@ -84,8 +109,76 @@ pub fn verify_changed(
     result.insert("skipped_unmanaged".to_string(), json!(skipped_unmanaged));
     result.insert("baseline_count".to_string(), json!(baseline_count));
     result.insert("all_files".to_string(), json!(all_files));
+    if files.is_empty() && skipped_unmanaged > 0 {
+        result.insert(
+            "note".to_string(),
+            json!(
+                "No changed file is managed by a .uni-edit.toml rule, so only encoding damage against the Git baseline was checked. Add rules, or use --all-files, for full profile checks."
+            ),
+        );
+    }
     result.insert("files".to_string(), Value::Array(files));
     Ok(result)
+}
+
+/// Damage check for an unmanaged changed file (A94, ADR-0077): the file no
+/// longer decodes, its encoding flipped between two non-ASCII encodings, or
+/// replacement characters appeared since the Git baseline. Returns a failing
+/// file entry, or `None` when nothing of the kind is found.
+fn unmanaged_damage(
+    path: &Path,
+    config_path: Option<&PathBuf>,
+    baseline: &git::GitBaseline,
+) -> Option<Map<String, Value>> {
+    let raw = profile::read_snapshot(path).ok()?;
+    // Pure ASCII can hold neither replacement characters nor a legacy
+    // encoding, so most files need no baseline comparison at all.
+    if raw.is_ascii() {
+        return None;
+    }
+    let (loaded_config, rule) = profile::resolve_config_rule(path, config_path).ok()?;
+    let before = profile::load_raw_file(
+        path.to_path_buf(),
+        baseline.raw.clone(),
+        loaded_config.clone(),
+        rule.clone(),
+    )
+    .ok()?;
+    if !before.profile.text_like {
+        return None;
+    }
+    let source = baseline.source;
+    let mut issues: Vec<String> = Vec::new();
+    match profile::load_raw_file(path.to_path_buf(), raw, loaded_config, rule) {
+        Err(error) => issues.push(format!(
+            "Git baseline ({source}) decodes as {}, but the file no longer decodes: {}",
+            before.profile.encoding, error.message
+        )),
+        Ok(after) => {
+            if before.profile.encoding != after.profile.encoding
+                && before.profile.encoding != "ascii"
+                && after.profile.encoding != "ascii"
+            {
+                issues.push(format!(
+                    "Git baseline ({source}) encoding changed: {} -> {}",
+                    before.profile.encoding, after.profile.encoding
+                ));
+            }
+            if after.profile.replacement_chars > before.profile.replacement_chars {
+                issues.push(format!(
+                    "{} replacement character(s) (U+FFFD) appeared since the Git baseline ({source}); text was lost in a wrong-encoding save",
+                    after.profile.replacement_chars - before.profile.replacement_chars
+                ));
+            }
+        }
+    }
+    if issues.is_empty() {
+        return None;
+    }
+    let mut result = failure(path, json!("unmanaged_encoding_damage"), Value::Null);
+    result.insert("issues".to_string(), json!(issues));
+    result.insert("managed".to_string(), json!(false));
+    Some(result)
 }
 
 fn verify_path_with_baseline(
@@ -267,6 +360,7 @@ mod tests {
             encoding_confidence: "certain".to_string(),
             encoding_requires_rule: false,
             encoding_evidence: json!({}),
+            replacement_chars: 0,
         }
     }
 

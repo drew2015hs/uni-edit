@@ -232,6 +232,11 @@ fn agent_verify_result(payload: &Map<String, Value>) -> Map<String, Value> {
         copy_field(&mut result, payload, "ok", "ok");
         result.insert("summary".to_string(), Value::Object(summary));
         result.insert("failures".to_string(), Value::Array(failures));
+        // A94: present only when nothing was managed, so nothing was
+        // verified against policy.
+        if let Some(note) = payload.get("note") {
+            result.insert("note".to_string(), note.clone());
+        }
         return result;
     }
 

@@ -275,3 +275,31 @@ fn native_post_tool_hook_deduplicates_changed_file_warning_per_session() {
     assert_eq!(invoke(), json!({}));
     fs::remove_dir_all(root).expect("remove fixture");
 }
+
+/// A94: Devin names the same tools edit / write / exec and sends the same
+/// input fields, so its PostToolUse events get the same verification.
+#[test]
+fn native_post_tool_hook_accepts_devin_tool_names() {
+    let root = temp_dir("post-devin");
+    write_config(&root, "[defaults]\nmanaged = true\n");
+    let target = root.join("corrupt.txt");
+    fs::write(&target, b"\x80").expect("write corrupt fixture");
+
+    for tool_name in ["write", "edit"] {
+        let response = hook_json(
+            "post-tool-verify",
+            &json!({
+                "hook_event_name": "PostToolUse",
+                "tool_name": tool_name,
+                "tool_input": {"file_path": target}
+            }),
+            &root,
+        );
+        let context = response["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{tool_name}: post-hook context"));
+        assert!(context.contains("verify failed"), "{tool_name}: {context}");
+        assert!(context.contains("corrupt.txt"), "{tool_name}: {context}");
+    }
+    fs::remove_dir_all(root).expect("remove fixture");
+}
