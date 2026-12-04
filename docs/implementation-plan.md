@@ -421,5 +421,11 @@ live status remains in the active register.
     baseline; reads flag `replacement_characters`; typed decode errors name
     the first bad line; the hook core accepts Devin's tool names and block
     format.
+- [x] Telemetry records what the host received, and a host-side audit covers the rest (A95, ADR-0078)
+  - Complete 2026-12-05: additive `wire_bytes` / `content` / batch `status`
+    event fields and one path spelling per file; the report measures
+    recovery, large responses and sessions ending in an error;
+    `scripts/host_session_audit.py` counts host-side effects per Devin
+    session.
 
 Each checked item requires focused tests, relevant full regression, an ADR or ADR amendment, documentation/status updates, and a dedicated commit.

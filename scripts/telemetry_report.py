@@ -44,6 +44,30 @@ WRITE_TOOLS = {
 }
 READ_TOOLS = {"uni_edit_read"}
 RECOVERY_WINDOW = 3
+# Results larger than this are cut by at least one host (about 10,000
+# characters shown to the model; ADR-0078).
+HOST_CUT_BYTES = 9000
+
+
+_BACKSLASH = chr(92)
+_VERBATIM = _BACKSLASH * 2 + "?" + _BACKSLASH
+_VERBATIM_UNC = _VERBATIM + "UNC" + _BACKSLASH
+
+
+def normalize_path(path: object) -> str:
+    """One spelling per file: failed calls used to log the raw argument and
+    successful ones the Windows verbatim form (ADR-0078)."""
+    if not isinstance(path, str) or not path:
+        return ""
+    text = path
+    if text.startswith(_VERBATIM_UNC):
+        text = _BACKSLASH * 2 + text[len(_VERBATIM_UNC):]
+    elif text.startswith(_VERBATIM):
+        text = text[len(_VERBATIM):]
+    text = text.replace(_BACKSLASH, "/")
+    if len(text) >= 2 and text[1] == ":":
+        text = text.lower()
+    return text
 
 
 def load_events(paths: list[Path]) -> list[dict]:
@@ -130,6 +154,9 @@ def analyze(events: list[dict]) -> dict:
     mechanical_rereads = 0
     last_write_by_session_path: dict[tuple[str, str], tuple[str, int]] = {}
     calls_by_session: dict[str, list[dict]] = defaultdict(list)
+    large_responses = 0
+    batch_status: Counter = Counter()
+    content_modes: Counter = Counter()
     per_client: dict[str, dict] = defaultdict(
         lambda: {
             "calls": 0,
@@ -162,9 +189,17 @@ def analyze(events: list[dict]) -> dict:
             error_codes[call.get("error_code", "unknown")] += 1
         if call.get("truncated"):
             truncated += 1
+        # wire_bytes is what the host received; older events carry only the
+        # logical payload size.
+        if call.get("wire_bytes", call.get("resp_bytes", 0)) > HOST_CUT_BYTES:
+            large_responses += 1
+        if call.get("status"):
+            batch_status[str(call["status"])] += 1
+        if call.get("content"):
+            content_modes[str(call["content"])] += 1
         for label in call.get("risks", []):
             risk_labels[label] += 1
-        path = call.get("path")
+        path = normalize_path(call.get("path"))
         revision = call.get("rev")
         credential = call.get("credential", "none")
         # Review issue 4: a call may emit several credentials at once
@@ -219,12 +254,16 @@ def analyze(events: list[dict]) -> dict:
 
     recovered = 0
     recoverable = 0
+    sessions_ending_in_error = 0
     for session, session_calls in calls_by_session.items():
+        if session_calls and not session_calls[-1].get("ok"):
+            sessions_ending_in_error += 1
         for index, call in enumerate(session_calls):
-            if call.get("ok") or not call.get("path"):
+            failed_path = normalize_path(call.get("path"))
+            if call.get("ok") or not failed_path:
                 continue
             for follower in session_calls[index + 1 : index + 1 + RECOVERY_WINDOW]:
-                if follower.get("path") == call.get("path"):
+                if normalize_path(follower.get("path")) == failed_path:
                     recoverable += 1
                     if follower.get("ok"):
                         recovered += 1
@@ -265,6 +304,11 @@ def analyze(events: list[dict]) -> dict:
         "mechanical_rereads": mechanical_rereads,
         "recovered": recovered,
         "recoverable": recoverable,
+        "large_responses": large_responses,
+        "batch_status": dict(batch_status),
+        "content_modes": dict(content_modes),
+        "sessions_with_calls": len(calls_by_session),
+        "sessions_ending_in_error": sessions_ending_in_error,
     }
 
 
@@ -338,6 +382,23 @@ def render(report: dict, plain: bool = False) -> str:
         f"truncated responses    {report['truncated']} "
         f"({_ratio(report['truncated'], report['calls'])})"
     )
+    lines.append(
+        f"responses > {HOST_CUT_BYTES} B     {report['large_responses']} "
+        f"({_ratio(report['large_responses'], report['calls'])}; a host that cuts "
+        "results near 10,000 characters loses part of each)"
+    )
+    lines.append(
+        f"sessions ending in error {report['sessions_ending_in_error']} "
+        f"({_ratio(report['sessions_ending_in_error'], report['sessions_with_calls'])} "
+        "of sessions with calls; a possible abandonment signal)"
+    )
+    for label, key in (("batch failure status", "batch_status"), ("content modes", "content_modes")):
+        if report[key]:
+            mix = ", ".join(
+                f"{name}={count}"
+                for name, count in sorted(report[key].items(), key=lambda item: -item[1])
+            )
+            lines.append(f"{label:22s} {mix}")
     if report["risk_labels"]:
         mix = ", ".join(
             f"{label}={count}"
@@ -457,6 +518,35 @@ def self_test() -> None:
         "same-path same-revision read in ANOTHER session must stay separate: "
         f"{reuse_report['mechanical_rereads']}"
     )
+    # A95 (ADR-0078): a failed call logged the raw path and the successful
+    # retry the Windows verbatim form; recovery must still be recognized.
+    # The batch failure status, the content mode, responses a host would
+    # cut, and a session that ends on an error are reported.
+    field = [
+        _event("session_start", seq=1, pid=9, _session="w1", surface="mcp",
+               client={"name": "delta", "version": "1.0"}),
+        _event("call", seq=2, pid=9, _session="w1", tool="uni_edit_read", ok=False,
+               dur_ms=3, path='C:\\w\\d.txt', credential="none",
+               error_code="response_too_large", resp_bytes=400, wire_bytes=500, content="json"),
+        _event("call", seq=3, pid=9, _session="w1", tool="uni_edit_read", ok=True,
+               dur_ms=4, path='\\\\?\\C:\\w\\d.txt', rev="rw1", credential="none",
+               resp_bytes=5000, wire_bytes=12000, content="json"),
+        _event("call", seq=4, pid=9, _session="w1", tool="uni_edit_batch", ok=False,
+               dur_ms=9, credential="none", error_code="target_not_found", steps=3,
+               write_steps=2, status="not_committed", resp_bytes=300, wire_bytes=700,
+               content="json"),
+    ]
+    field_report = analyze(field)
+    assert field_report["recovered"] == 1 and field_report["recoverable"] == 1, field_report
+    assert field_report["large_responses"] == 1
+    assert field_report["batch_status"] == {"not_committed": 1}
+    assert field_report["content_modes"] == {"json": 3}
+    assert field_report["sessions_ending_in_error"] == 1
+    assert field_report["sessions_with_calls"] == 1
+    field_text = render(field_report)
+    assert "sessions ending in error 1" in field_text
+    assert "batch failure status" in field_text and "not_committed=1" in field_text
+    assert normalize_path('\\\\?\\C:\\w\\d.txt') == normalize_path('C:\\w\\d.txt') == "c:/w/d.txt"
     assert "proof omission reasons" in render(report)
     text = render(report)
     assert "client-" in text and "alpha" not in text, "aliasing by default"

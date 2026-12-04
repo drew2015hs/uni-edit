@@ -89,6 +89,13 @@ pub struct ToolCallEvent<'a> {
     /// Write-step count (replace/patch/create) inside a batch call, so the
     /// offline analyzer can count batch writes and server-side chaining.
     pub write_steps: Option<usize>,
+    /// Bytes of the serialized tool result as sent to the host (A95,
+    /// ADR-0078); `response_bytes` stays the logical payload size.
+    pub wire_bytes: Option<usize>,
+    /// Result content mode of the server process: text, json, or summary.
+    pub content_mode: Option<&'a str>,
+    /// Commit status of a failed batch: not_committed or partial_commit.
+    pub batch_status: Option<&'a str>,
 }
 
 /// One open telemetry log file: append-only NDJSON with a byte cap.
@@ -360,6 +367,15 @@ pub fn tool_call(event: ToolCallEvent) {
     }
     if let Some(steps) = event.step_count {
         fields.insert("steps".to_string(), json!(steps));
+    }
+    if let Some(wire_bytes) = event.wire_bytes {
+        fields.insert("wire_bytes".to_string(), json!(wire_bytes));
+    }
+    if let Some(mode) = event.content_mode {
+        fields.insert("content".to_string(), json!(mode));
+    }
+    if let Some(status) = event.batch_status {
+        fields.insert("status".to_string(), json!(status));
     }
     if let Some(write_steps) = event.write_steps {
         fields.insert("write_steps".to_string(), json!(write_steps));

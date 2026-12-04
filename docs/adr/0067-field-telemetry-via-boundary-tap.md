@@ -2,7 +2,8 @@
 
 ## Status
 
-Accepted (2026-09-23)
+Accepted (2026-09-23; extended by ADR-0078 on 2026-12-05 with additive
+event fields, path normalization in the report, and a host-side audit)
 
 ## Context
 

@@ -236,6 +236,8 @@ fn tools_call(params: Option<&Value>, settings: &Settings) -> Result<Value, Valu
         &payload,
         exit,
         started.elapsed().as_millis(),
+        &result,
+        settings,
     );
     Ok(result)
 }
@@ -268,10 +270,19 @@ fn record_call(
     payload: &Value,
     exit: u8,
     duration_ms: u128,
+    result: &Value,
+    settings: &Settings,
 ) {
     if !uni_edit_rs::telemetry::enabled() {
         return;
     }
+    // A failed call has no resolved_path in its payload; resolve the file
+    // argument the same way so one file has one spelling in the log (A95).
+    let argument_path = arguments
+        .get("file")
+        .and_then(Value::as_str)
+        .and_then(|file| require_absolute_path("file", file).ok())
+        .map(|path| display_resolved(&path));
     let empty = Map::new();
     let payload = payload.as_object().unwrap_or(&empty);
     let credential = if arguments.contains_key("successor_proof") {
@@ -356,7 +367,7 @@ fn record_call(
         path: payload
             .get("resolved_path")
             .and_then(Value::as_str)
-            .or_else(|| arguments.get("file").and_then(Value::as_str)),
+            .or(argument_path.as_deref()),
         revision: payload.get("revision").and_then(Value::as_str),
         credential,
         proof_consumed,
@@ -375,6 +386,13 @@ fn record_call(
         risks: &risks,
         step_count,
         write_steps,
+        wire_bytes: Some(uni_edit_rs::jsonu::compact_json_line(result).len()),
+        content_mode: Some(match settings.content {
+            ContentMode::Text => "text",
+            ContentMode::Json => "json",
+            ContentMode::Summary => "summary",
+        }),
+        batch_status: payload.get("status").and_then(Value::as_str),
     });
 }
 
@@ -1913,7 +1931,7 @@ fn tool_definitions(settings: &Settings) -> Value {
         ),
         (
             "uni_edit_replace",
-            "Replace one exact occurrence of old with new. old must match exactly once, or give occurrence; a multi-line old may use \n for any line ending. Returns the new revision. A selection_token, candidate_token or successor_proof with text may stand in for old and new.".to_string(),
+            "Replace one exact occurrence of old with new. old must match exactly once, or give occurrence; a multi-line old may use \\n for any line ending. Returns the new revision. A selection_token, candidate_token or successor_proof with text may stand in for old and new.".to_string(),
             json!({
                 "type": "object",
                 "properties": {

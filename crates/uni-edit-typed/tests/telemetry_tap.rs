@@ -286,9 +286,16 @@ fn boundary_tap_records_the_full_conversation_content_free() {
         ]
     );
     assert_eq!(calls[5]["error_code"], "hash_mismatch");
+    // A95 (ADR-0078): a failed call logs the same path spelling as the
+    // successful ones, so recovery can be matched offline.
+    assert_eq!(calls[5]["path"], calls[4]["path"], "one spelling per file");
     for call in calls {
         assert!(call["resp_bytes"].as_u64().unwrap() > 0);
         assert!(call["dur_ms"].as_u64().is_some());
+        // The wire size is at least the logical payload, and the content
+        // mode of the server process is recorded.
+        assert!(call["wire_bytes"].as_u64().unwrap() >= call["resp_bytes"].as_u64().unwrap());
+        assert_eq!(call["content"], "summary");
     }
     for call in &calls[..6] {
         assert!(call["path"].is_string(), "resolved path on success");
@@ -301,10 +308,14 @@ fn boundary_tap_records_the_full_conversation_content_free() {
         calls[2].get("proof_omitted").is_none(),
         "proof-minting write has no omission reason"
     );
-    assert_eq!(
-        calls[5]["path"],
-        json!(target_arg),
-        "error events fall back to the requested path"
+    // A95 (ADR-0078): an error event resolves the requested path the way a
+    // success reports it, instead of logging the raw argument.
+    assert!(
+        calls[5]["path"]
+            .as_str()
+            .unwrap()
+            .ends_with(target_arg.as_str()),
+        "error events log the resolved requested path"
     );
     // Proof lifecycle: the digest emitted by the hash-bound write is the
     // digest the chained write presented.
