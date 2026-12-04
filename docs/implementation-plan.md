@@ -406,5 +406,9 @@ live status remains in the active register.
     out batch step shapes; typed errors gain next-step wording for proof,
     token, encoding and size failures, and shape errors list what is
     accepted.
+- [x] A committed multi-edit apply never panics while deriving its result (A92, ADR-0073)
+  - Complete 2026-12-05: `locate_replace_spans` uses checked slicing, so a
+    multi-edit CLI or legacy-spec apply on multi-byte text reports its
+    committed write instead of panicking after publication.
 
 Each checked item requires focused tests, relevant full regression, an ADR or ADR amendment, documentation/status updates, and a dedicated commit.

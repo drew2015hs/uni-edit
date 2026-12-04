@@ -252,11 +252,14 @@ pub fn locate_replace_spans(
             "produced span extends past the post-write text",
         ));
     }
-    // Sanity: prefix and suffix around the edit must match.
-    if before[..old_start] != after[..new_start] {
+    // Sanity: prefix and suffix around the edit must match. When the
+    // candidate holds more than this one replacement, the derived offsets
+    // can fall inside a multi-byte character of `after`; checked slicing
+    // reports that as drift instead of panicking after the write committed.
+    if after.get(..new_start) != Some(&before[..old_start]) {
         return Err(stale_proof("produced span prefix drifted"));
     }
-    if before[old_end..] != after[new_end..] {
+    if after.get(new_end..) != Some(&before[old_end..]) {
         return Err(stale_proof("produced span suffix drifted"));
     }
     Ok((old_start, old_end, new_start, new_end))
@@ -906,6 +909,18 @@ mod tests {
         let error = decode_successor_proof(&oversized).unwrap_err();
         assert_eq!(error.code, "successor_proof_too_large");
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn multi_edit_drift_on_multibyte_text_is_an_error_not_a_panic() {
+        // Two replacements were applied but only the last one is described:
+        // the derived offsets land inside a three-byte character.
+        let before = "甲乙丙丁\n中间一行\n戊己庚辛\n";
+        let after = "甲乙丙丁x\n中间一行\n戊己庚壬\n";
+        let error = locate_replace_spans(before, after, "辛", 1).unwrap_err();
+        assert_eq!(error.code, "successor_proof_stale");
+        let error = locate_replace_spans(after, before, "壬", 1).unwrap_err();
+        assert_eq!(error.code, "successor_proof_stale");
     }
 
     #[test]

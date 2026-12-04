@@ -2,8 +2,9 @@
 
 ## Status
 
-Accepted (2026-12-05) - implemented (A87, A88); amends ADR-0057 (read
-selection tokens) and ADR-0059 (successor-proof emission)
+Accepted (2026-12-05) - implemented (A87, A88; amended the same day for
+A92); amends ADR-0057 (read selection tokens) and ADR-0059 (successor-proof
+emission)
 
 ## Context
 
@@ -60,3 +61,14 @@ default credential.
 - Callers that used read tokens must pass `mint_token: true`; token
   validation and consumption are unchanged.
 - The pre-write budget guard remains as defense in depth.
+
+## Amendment (2026-12-05, A92)
+
+Deriving these result fields must never fail a write that has already been
+published. `locate_replace_spans` assumed one contiguous replacement; a CLI
+or legacy-spec `apply` with several edits passed only its last `old`, the
+derived offsets could land inside a multi-byte character of the new text,
+and the slice panicked after the file was written (exit 101, no response).
+The comparison now uses checked slicing and reports the mismatch as drift,
+so such a write returns `ok: true` with its revision and no changed range,
+as it already did for ASCII text.

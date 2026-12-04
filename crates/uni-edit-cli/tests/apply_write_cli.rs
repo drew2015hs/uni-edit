@@ -284,3 +284,35 @@ fn file_backed_apply_resolves_targets_from_the_spec_directory() {
         b"after\n"
     );
 }
+
+/// A92 field defect (found 2026-12-05 while editing this repository's own
+/// Chinese documentation): a multi-edit apply on multi-byte text committed
+/// the write and then panicked while deriving the response, because the
+/// single-replacement span arithmetic sliced the new text inside a
+/// character. The write must report its result.
+#[test]
+fn multi_edit_apply_on_multibyte_text_reports_its_committed_write() {
+    let workspace = Workspace::new();
+    let original = "甲乙丙丁\n中间一行\n戊己庚辛\n";
+    workspace.write("cjk.md", original.as_bytes());
+    let spec = json!({
+        "file": "cjk.md",
+        "expect_hash": workspace.revision("cjk.md"),
+        "edits": [
+            {"type": "replace", "old": "丙丁\n", "new": "丙丁x\n"},
+            {"type": "replace", "old": "辛", "new": "壬"},
+        ],
+    });
+    let output = workspace.run(
+        &["apply", "-", "--agent"],
+        Some(spec.to_string().as_bytes()),
+    );
+    let payload = parse_stdout(&output);
+    assert_eq!(payload["ok"], json!(true), "{payload}");
+    assert_eq!(payload["changed"], json!(true));
+    assert_eq!(
+        fs::read_to_string(workspace.path.join("cjk.md")).unwrap(),
+        "甲乙丙丁x\n中间一行\n戊己庚壬\n"
+    );
+    assert_eq!(payload["revision"], json!(workspace.revision("cjk.md")));
+}
