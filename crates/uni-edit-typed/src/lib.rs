@@ -1629,7 +1629,7 @@ fn tool_definitions() -> Value {
         ),
         (
             "uni_edit_batch",
-            "Run an ordered step list (read / replace / patch / create / verify) server-side. Write steps carry exactly one authorization: revision_of (the id of an earlier step) or expect_hash. Revision credentials thread between steps inside the process and never appear in the response; each step summary carries only id, kind, ok, and line counts/spans. mint_proof emits one successor proof for the last replace/patch step. 1-16 steps; exact step shapes are validated fail-closed in Rust.",
+            "Run an ordered step list (read / replace / patch / create / verify) server-side, all or nothing per file: every step is checked in memory first and each changed file is written once, so a failing step leaves no file half-edited. Write steps carry exactly one authorization: revision_of (the id of an earlier step on the same file) or expect_hash. revision_of continues the batch's own state of that file and does not limit where in the file the edit may land. Read steps return no text, only a line count; use uni_edit_read to view content. Each step summary carries id, kind, ok, and line counts/spans. 1-16 steps.",
             json!({
                 "type": "object",
                 "properties": {

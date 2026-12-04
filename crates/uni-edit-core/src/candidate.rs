@@ -97,7 +97,25 @@ pub fn prepare_text_candidate(
     match_count: usize,
     last_active_old: String,
 ) -> UeResult<PreparedCandidate> {
-    ensure_write_safe(&loaded)?;
+    prepare_candidate_after_safety(
+        loaded,
+        updated_text,
+        index,
+        match_count,
+        last_active_old,
+        ensure_write_safe,
+    )
+}
+
+fn prepare_candidate_after_safety(
+    loaded: LoadedFile,
+    updated_text: String,
+    index: usize,
+    match_count: usize,
+    last_active_old: String,
+    safety: fn(&LoadedFile) -> UeResult<()>,
+) -> UeResult<PreparedCandidate> {
+    safety(&loaded)?;
     let write_bom = verify::resolve_write_bom(&loaded.rule.encoding, &loaded.profile.bom)?;
     let output_bytes = verify::encode_text(&updated_text, &loaded.profile.encoding, write_bom)?;
     let candidate = profile::load_raw_file(
@@ -133,6 +151,40 @@ pub fn prepare_text_candidate(
 pub fn ensure_write_safe(loaded: &LoadedFile) -> UeResult<()> {
     semantic_diff::ensure_semantic_text_safe(loaded)?;
     fs_safety::ensure_supported_metadata(&loaded.path, loaded.metadata.as_ref())
+}
+
+/// `ensure_write_safe` for a batch plan state (ADR-0072). A state derived
+/// from an on-disk file carries that file's metadata snapshot and gets the
+/// full check; a file the batch itself is about to create has no metadata
+/// yet, so only the text-safety half applies until it is published.
+pub fn ensure_planned_write_safe(loaded: &LoadedFile) -> UeResult<()> {
+    if loaded.metadata.is_some() {
+        return ensure_write_safe(loaded);
+    }
+    semantic_diff::ensure_semantic_text_safe(loaded)
+}
+
+/// `prepare_text_candidate` for a batch plan state (ADR-0072): identical
+/// encoding, candidate profiling, and verification, with the metadata check
+/// relaxed only for a file that does not exist on disk yet.
+pub fn prepare_planned_text_candidate(
+    loaded: LoadedFile,
+    updated_text: String,
+    index: usize,
+    match_count: usize,
+    last_active_old: String,
+) -> UeResult<PreparedCandidate> {
+    if loaded.metadata.is_some() {
+        return prepare_text_candidate(loaded, updated_text, index, match_count, last_active_old);
+    }
+    prepare_candidate_after_safety(
+        loaded,
+        updated_text,
+        index,
+        match_count,
+        last_active_old,
+        ensure_planned_write_safe,
+    )
 }
 pub fn check_expected_hash(
     loaded: &LoadedFile,

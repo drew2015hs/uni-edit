@@ -379,5 +379,12 @@ live status remains in the active register.
     error-free failing verdicts and puts `status=` before error messages;
     batch failures carry `status` (`partial_commit` / `not_committed`) with
     a matching `next_action`.
+- [x] Batch plans in memory and publishes each file once (A86, ADR-0072)
+  - Complete 2026-12-05: `uni_edit_batch` plans every step against
+    in-memory file states and publishes each changed file once, so a
+    failing step leaves nothing half-written; `revision_of` threads one
+    file's state without a line scope; batch-internal reads are never
+    truncated by the response budget; failures name the failing step.
+    Field evidence in the 2026-12-04 Devin/Kiro session audit.
 
 Each checked item requires focused tests, relevant full regression, an ADR or ADR amendment, documentation/status updates, and a dedicated commit.

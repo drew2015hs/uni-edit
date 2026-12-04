@@ -917,22 +917,27 @@ fn batch_failure_summary_leads_with_the_commit_status() {
     let workspace = Workspace::new("batch-status");
     std::fs::write(workspace.file("a.txt"), "one\ntwo\nthree\n").unwrap();
     let target = workspace.abs("a.txt");
-    // w2's anchor exists but lies outside w1's produced span.
+    // w2's anchor does not exist: the plan fails before anything is
+    // published (ADR-0072), so the status is not_committed.
     let response = server.call(
         "uni_edit_batch",
         json!({"steps": [
             {"id": "r1", "read": {"file": target, "lines": "2-3"}},
             {"id": "w1", "replace": {"file": target, "old": "two\n", "new": "TWO\n", "revision_of": "r1"}},
-            {"id": "w2", "replace": {"file": target, "old": "one\n", "new": "ONE\n", "revision_of": "w1"}},
+            {"id": "w2", "replace": {"file": target, "old": "absent\n", "new": "ONE\n", "revision_of": "w1"}},
         ]}),
     );
     assert_eq!(
         response["result"]["structuredContent"]["status"],
-        json!("partial_commit")
+        json!("not_committed")
     );
     let text = response["result"]["content"][0]["text"].as_str().unwrap();
     assert!(
-        text.starts_with("error=successor_proof_out_of_scope status=partial_commit "),
+        text.starts_with("error=target_not_found status=not_committed "),
         "{text}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(workspace.file("a.txt")).unwrap(),
+        "one\ntwo\nthree\n"
     );
 }

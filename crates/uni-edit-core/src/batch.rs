@@ -1,25 +1,31 @@
-//! Declarative batch editing core (A83, ADR-0068).
+//! Declarative batch editing core (A83, ADR-0068; execution model amended
+//! by A86, ADR-0072).
 //!
 //! `uni_edit_batch` runs an ordered step list (read / replace / patch /
-//! create / verify) server-side, threading revision credentials between
-//! steps in process. Write steps authorized by `revision_of` resolve the
-//! reference by minting an in-memory successor proof through the existing
-//! construction and immediately consuming it through the existing
-//! validation path, so no new matching or security logic exists here and
-//! the proof envelope never leaves the process. The batch adds sequencing,
-//! reference resolution, and one curated envelope; every write goes through
-//! the unchanged publication pipeline.
+//! create / verify) server-side in two phases. PLAN: every step executes in
+//! order against an in-memory state of each file it touches, through the
+//! existing matching, patch, candidate-preflight, and verification code.
+//! COMMIT: only when the whole plan succeeded is each changed file published
+//! once through the unchanged publication pipeline, so a file is never left
+//! half-edited by a failing later step.
+//!
+//! `revision_of` threads the batch's own state of a file: it names an
+//! earlier step on the same file and carries no line-range restriction.
+//! `expect_hash` remains available on every write step and must equal the
+//! file's current (in-memory) revision. Both forms grant the same authority;
+//! exact unique anchors and zero-fuzz hunks remain the guard against editing
+//! the wrong place.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
-use crate::candidate;
+use crate::candidate::{self, PreparedCandidate};
 use crate::config;
 use crate::creation;
 use crate::narrowing::FindNarrowing;
-use crate::profile::{self, FileProfile, LoadedFile};
+use crate::profile::{self, LoadedFile};
 use crate::publication;
 use crate::read;
 use crate::semantic_diff;
@@ -32,9 +38,10 @@ use crate::{ReadArgs, UeResult, UniEditError};
 /// Upper bound on batch length (section 2 rule 5 of the A83 plan).
 pub const MAX_BATCH_STEPS: usize = 16;
 
-/// Failure wording mirroring the apply partial-commit guidance (ADR-0032):
-/// per-path atomicity, completed writes stay written.
-const PARTIAL_NEXT_ACTION: &str = "The batch stopped at the first failing step; completed writes stay written. Inspect each recovery_required path, then re-read and continue; the operation is atomic per path, not across paths.";
+/// Failure wording when publication stopped between two files (ADR-0072):
+/// every file is published atomically, so a listed path holds the batch's
+/// complete result for that file and an unlisted path is untouched.
+const PARTIAL_NEXT_ACTION: &str = "Publication stopped between files: each recovery_required path was written completely and every other file is unchanged. Re-read the listed paths, then rerun only the steps for the files that were not written; the operation is atomic per path, not across paths.";
 
 /// Failure wording when the batch stopped before any file changed.
 const NOT_COMMITTED_NEXT_ACTION: &str = "The batch stopped at the first failing step and no file was changed. Fix that step and rerun the whole batch.";
@@ -80,6 +87,8 @@ pub enum StepBody {
         file: PathBuf,
         old: String,
         new: String,
+        /// Explicit 1-based occurrence when the anchor repeats in the file.
+        occurrence: Option<i64>,
         auth: WriteAuth,
     },
     Patch {
@@ -276,7 +285,14 @@ fn parse_step_body(verb: &str, object: &Map<String, Value>, label: &str) -> UeRe
         "replace" => {
             reject_unknown_keys(
                 object,
-                &["file", "old", "new", "revision_of", "expect_hash"],
+                &[
+                    "file",
+                    "old",
+                    "new",
+                    "occurrence",
+                    "revision_of",
+                    "expect_hash",
+                ],
                 label,
             )?;
             let file = absolute_file(
@@ -289,6 +305,14 @@ fn parse_step_body(verb: &str, object: &Map<String, Value>, label: &str) -> UeRe
                 file,
                 old: require_string_field(object, "old", label)?,
                 new: require_string_field(object, "new", label)?,
+                occurrence: match optional_int_field(object, "occurrence", label)? {
+                    Some(value) if value < 1 => {
+                        return Err(invalid(format!(
+                            "{label}: occurrence must be a 1-based positive integer"
+                        )));
+                    }
+                    other => other,
+                },
                 auth: parse_authorization(object, label)?,
             })
         }
@@ -480,6 +504,19 @@ pub fn validate_steps(steps: &Value) -> UeResult<ValidatedSpec> {
                 }
                 _ => {}
             }
+            // ADR-0072: a reference threads one file's state, so it must
+            // name a step on the same file. Paths are known statically, so
+            // this fails before anything is planned or written.
+            let same_file = parsed.iter().any(|candidate| {
+                candidate.id.as_deref() == Some(reference.as_str())
+                    && candidate.file() == step.file()
+            });
+            if !same_file {
+                return Err(invalid(format!(
+                    "{}: revision_of references step '{reference}', which targets a different file; reference a step on the same file or use expect_hash",
+                    step.label()
+                )));
+            }
         }
         if let Some(id) = &step.id {
             earlier.insert(id.as_str());
@@ -489,20 +526,39 @@ pub fn validate_steps(steps: &Value) -> UeResult<ValidatedSpec> {
     Ok(ValidatedSpec { steps: parsed })
 }
 
-/// One referenced step's credential tuple (section 3): the revision the step
-/// observed or produced, the line span it returned or produced, and that
-/// span's text. The successor proof is minted from this tuple only when a
-/// later step consumes it, and the envelope never leaves the process.
-struct RefMaterial {
-    path: PathBuf,
-    profile: FileProfile,
-    observed: Option<(LineRange, String)>,
+/// What an earlier step established for later `revision_of` references
+/// (ADR-0072): the file it touched and, for read steps, the line window it
+/// selected together with the state generation that window belongs to.
+/// A reference threads the batch's own in-memory state of that file; the
+/// window never restricts an edit, it only disambiguates an anchor that
+/// repeats elsewhere in the file.
+struct StepRef {
+    path: String,
+    window: Option<(LineRange, u64)>,
 }
 
-struct StepOutcome {
-    summary: Map<String, Value>,
-    material: Option<RefMaterial>,
-    write_payload: Option<Map<String, Value>>,
+/// One file's evolving state while the batch is planned. After the first
+/// load nothing here touches the disk: every step reads and transforms
+/// `state`, and the commit phase publishes it once (ADR-0072).
+struct FilePlan {
+    path: PathBuf,
+    display: String,
+    /// On-disk snapshot at first touch; `None` when the batch creates the file.
+    base: Option<LoadedFile>,
+    /// In-memory state after every planned step so far.
+    state: LoadedFile,
+    /// Count of content-changing steps planned against this file.
+    generation: u64,
+    /// Ids of the steps that targeted this file, in order.
+    step_ids: Vec<String>,
+}
+
+struct Planner<'a> {
+    config_path: Option<&'a PathBuf>,
+    plans: Vec<FilePlan>,
+    refs: HashMap<String, StepRef>,
+    /// Successor fields of the last planned replace/patch step (mint_proof).
+    last_write: Option<Map<String, Value>>,
 }
 
 fn base_summary(step: &BatchStep) -> Map<String, Value> {
@@ -521,82 +577,26 @@ fn push_unique(values: &mut Vec<String>, value: String) {
     }
 }
 
-fn record_file(
-    files: &mut Vec<(String, String, bool)>,
-    path: &Path,
-    revision: &str,
-    changed: bool,
-) {
-    let display = config::display_path(path);
-    if let Some(entry) = files
-        .iter_mut()
-        .find(|(existing, _, _)| existing == &display)
-    {
-        entry.1 = revision.to_string();
-        entry.2 = entry.2 || changed;
-    } else {
-        files.push((display, revision.to_string(), changed));
-    }
-}
-
-/// The line span a read step returned, with that span's exact text. Mirrors
-/// the typed read-token projection: the requested window for linear reads,
-/// the matched span for finds, and only returned lines when truncated.
-fn observed_span(payload: &Map<String, Value>) -> Option<(LineRange, String)> {
+/// The line window a read step selected: first to last returned line. A
+/// find read includes its context lines; a full-file read covers every line.
+fn selected_window(payload: &Map<String, Value>) -> Option<LineRange> {
     if let Some(lines) = payload.get("lines").and_then(Value::as_array) {
-        if lines.is_empty() {
-            return None;
-        }
-        let mut start = lines
+        let start = lines
             .first()
             .and_then(|entry| entry.get("number"))
             .and_then(Value::as_i64)?;
-        let mut end = lines
+        let end = lines
             .last()
             .and_then(|entry| entry.get("number"))
             .and_then(Value::as_i64)?;
-        let mut text: String = lines
-            .iter()
-            .filter_map(|entry| entry.get("text").and_then(Value::as_str))
-            .collect();
-        let selected = payload.get("selected");
-        let span = (
-            selected.and_then(|s| s.get("line")).and_then(Value::as_i64),
-            selected
-                .and_then(|s| s.get("end_line"))
-                .and_then(Value::as_i64),
-        );
-        if let (Some(line), Some(end_line)) = span {
-            start = line;
-            end = end_line;
-            text = lines
-                .iter()
-                .filter(|entry| {
-                    matches!(
-                        entry.get("number").and_then(Value::as_i64),
-                        Some(number) if number >= line && number <= end_line
-                    )
-                })
-                .filter_map(|entry| entry.get("text").and_then(Value::as_str))
-                .collect();
-        }
-        if text.is_empty() {
-            return None;
-        }
-        return LineRange::new(start, end).ok().map(|scope| (scope, text));
+        return LineRange::new(start, end).ok();
     }
     let text = payload.get("text").and_then(Value::as_str)?;
-    // Truncated full-file observations never mint authority (ADR-0060 E4.4).
-    if payload.get("truncated").and_then(Value::as_bool) == Some(true) {
-        return None;
-    }
     let count = read::text_line_spans(text).len() as i64;
     if count == 0 {
         return None;
     }
-    LineRange::new(1, count)
-        .ok()
-        .map(|scope| (scope, text.to_string()))
+    LineRange::new(1, count).ok()
 }
 
 fn returned_line_count(payload: &Map<String, Value>) -> i64 {
@@ -610,468 +610,481 @@ fn returned_line_count(payload: &Map<String, Value>) -> i64 {
         .unwrap_or(0)
 }
 
-/// Resolve a `revision_of` reference for a replace step: mint the referenced
-/// step's successor proof in process and consume it through the existing
-/// validation path, then bind the anchor inside the observed span through the
-/// existing containment rule. Returns the anchor and its full-file occurrence.
-fn authorize_replace_within_scope(
-    loaded: &LoadedFile,
-    config_path: Option<&PathBuf>,
-    refs: &HashMap<String, RefMaterial>,
-    step: &BatchStep,
-    reference: &str,
-    old: &str,
-) -> UeResult<(String, i64)> {
-    let material = refs
-        .get(reference)
-        .ok_or_else(|| stale_reference(step, reference))?;
-    let Some((scope, scoped_text)) = &material.observed else {
-        return Err(stale_reference(step, reference));
-    };
-    // Existing successor-proof construction; the envelope stays in process.
-    let proof = successor_proof::mint_successor_proof(
-        &material.path,
-        config_path,
-        *scope,
-        scoped_text,
-        &material.profile,
-    )?;
-    // Existing successor-proof consumption: current revision must equal the
-    // referenced revision, bound to the same path, policy, and observed bytes.
-    let validated =
-        successor_proof::validate_successor_proof_against_loaded(loaded, config_path, &proof)?;
-    // Existing containment rule: the anchor must lie within the observed span.
-    successor_proof::locate_old_inside_scope(&loaded.text, validated.prior_scope, old, None)
-}
-
-/// Resolve a `revision_of` reference for a patch step through the same
-/// in-process proof construction and consumption, returning the validated
-/// byte span every hunk must lie within.
-fn authorize_patch_within_scope(
-    loaded: &LoadedFile,
-    config_path: Option<&PathBuf>,
-    refs: &HashMap<String, RefMaterial>,
-    step: &BatchStep,
-    reference: &str,
-) -> UeResult<(usize, usize)> {
-    let material = refs
-        .get(reference)
-        .ok_or_else(|| stale_reference(step, reference))?;
-    let Some((scope, scoped_text)) = &material.observed else {
-        return Err(stale_reference(step, reference));
-    };
-    let proof = successor_proof::mint_successor_proof(
-        &material.path,
-        config_path,
-        *scope,
-        scoped_text,
-        &material.profile,
-    )?;
-    let validated =
-        successor_proof::validate_successor_proof_against_loaded(loaded, config_path, &proof)?;
-    Ok((validated.byte_start, validated.byte_end))
-}
-
-fn stale_reference(step: &BatchStep, reference: &str) -> UniEditError {
-    UniEditError::new(
-        "successor_proof_stale",
-        format!(
-            "{}: referenced step '{reference}' produced no observable line span; re-read to continue editing",
-            step.label()
-        ),
-    )
-}
-
-fn finish_write(
-    step: &BatchStep,
-    file: &Path,
-    payload: &Map<String, Value>,
-    config_path: Option<&PathBuf>,
-    files: &mut Vec<(String, String, bool)>,
-    written: &mut Vec<String>,
-    any_changed: &mut bool,
-) -> UeResult<StepOutcome> {
-    let material = register_write(file, payload, config_path, files, written, any_changed)?;
-    let mut summary = base_summary(step);
-    let span = payload
-        .get("changed_range")
-        .and_then(Value::as_object)
-        .and_then(|range| {
-            Some((
-                range.get("line_start").and_then(Value::as_i64)?,
-                range.get("line_end").and_then(Value::as_i64)?,
-            ))
-        });
-    if let Some((start, end)) = span {
-        summary.insert(
-            "changed_span".to_string(),
-            json!({"start": start, "end": end}),
-        );
+/// Byte positions of every match of `old` in `text`: the exact literal
+/// first, then its newline-normalized form, mirroring the structured
+/// replace matcher so both paths agree on what an anchor matches.
+fn anchor_positions(text: &str, old: &str, target_newline: &str) -> UeResult<Vec<usize>> {
+    if old.is_empty() {
+        return Ok(Vec::new());
     }
-    Ok(StepOutcome {
-        summary,
-        material,
-        write_payload: Some(payload.clone()),
-    })
-}
-
-/// Record a completed write: files-map revision, recovery list, and the
-/// post-write reference material derived from the published changed_range.
-fn register_write(
-    file: &Path,
-    payload: &Map<String, Value>,
-    config_path: Option<&PathBuf>,
-    files: &mut Vec<(String, String, bool)>,
-    written: &mut Vec<String>,
-    any_changed: &mut bool,
-) -> UeResult<Option<RefMaterial>> {
-    let changed = payload.get("changed").and_then(Value::as_bool) == Some(true);
-    let revision = payload
-        .get("after_sha256")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string();
-    let observed = payload
-        .get("changed_range")
-        .and_then(Value::as_object)
-        .and_then(|range| {
-            let start = range.get("line_start")?.as_i64()?;
-            let end = range.get("line_end")?.as_i64()?;
-            let text = range.get("text")?.as_str()?;
-            Some((LineRange::new(start, end).ok()?, text.to_string()))
-        });
-    if changed {
-        *any_changed = true;
-        record_file(files, file, &revision, true);
-        push_unique(written, config::display_path(file));
-        // The publication pipeline already reloaded and verified these bytes;
-        // reload once more for the post-write profile that proof minting binds.
-        let refreshed = profile::load_file(file, config_path)?;
-        Ok(Some(RefMaterial {
-            path: refreshed.path,
-            profile: refreshed.profile,
-            observed,
-        }))
-    } else {
-        record_file(files, file, &revision, false);
-        Ok(None)
+    let exact: Vec<usize> = text.match_indices(old).map(|(index, _)| index).collect();
+    if !exact.is_empty() {
+        return Ok(exact);
     }
+    let normalized = structured_edit::normalize_newlines(old, target_newline)?;
+    Ok(text
+        .match_indices(normalized.as_str())
+        .map(|(index, _)| index)
+        .collect())
 }
 
-fn execute_step(
-    step: &BatchStep,
-    config_path: Option<&PathBuf>,
-    refs: &mut HashMap<String, RefMaterial>,
-    files: &mut Vec<(String, String, bool)>,
-    written: &mut Vec<String>,
-    any_changed: &mut bool,
-) -> UeResult<StepOutcome> {
-    match &step.body {
-        StepBody::Read {
-            file,
-            lines,
-            find,
-            occurrence,
-            context,
-        } => {
-            let read_args = ReadArgs {
-                file: Some(config::display_path(file)),
-                config: config_path.map(|path| config::display_path(path)),
-                lines: lines.clone(),
-                find: find.clone(),
-                continuation: None,
-                context: *context,
-                occurrence: *occurrence,
-                max_bytes: None,
-                max_tokens: None,
-                narrowing: FindNarrowing::default(),
-                agent: true,
-                json: false,
-            };
-            let output = read::read_output(read_args)?;
-            let profile = output.outcome.profile.clone();
-            let observed = observed_span(&output.outcome.payload);
-            let line_count = returned_line_count(&output.outcome.payload);
-            record_file(files, file, &profile.sha256, false);
-            let mut summary = base_summary(step);
-            summary.insert("lines".to_string(), json!(line_count));
-            Ok(StepOutcome {
-                summary,
-                material: Some(RefMaterial {
-                    path: file.clone(),
-                    profile,
-                    observed,
-                }),
-                write_payload: None,
-            })
+impl<'a> Planner<'a> {
+    fn new(config_path: Option<&'a PathBuf>) -> Self {
+        Planner {
+            config_path,
+            plans: Vec::new(),
+            refs: HashMap::new(),
+            last_write: None,
         }
-        StepBody::Replace {
-            file,
-            old,
-            new,
-            auth,
-        } => {
-            let loaded = profile::load_file(file, config_path)?;
-            let (bound_old, bound_new, occurrence) = match auth {
-                WriteAuth::ExpectHash(hash) => {
-                    candidate::check_expected_hash_for(&loaded, Some(&json!(hash)), true, file)?;
-                    (old.clone(), new.clone(), None)
-                }
-                WriteAuth::RevisionOf(reference) => {
-                    let (bound, occurrence) = authorize_replace_within_scope(
-                        &loaded,
-                        config_path,
-                        refs,
-                        step,
-                        reference,
-                        old,
-                    )?;
-                    (bound, new.clone(), Some(occurrence))
-                }
-            };
-            let mut edit = Map::new();
-            edit.insert("type".to_string(), json!("replace"));
-            edit.insert("old".to_string(), json!(bound_old));
-            edit.insert("new".to_string(), json!(bound_new));
-            if let Some(occurrence) = occurrence {
-                edit.insert("occurrence".to_string(), json!(occurrence));
+    }
+
+    fn find_plan(&self, file: &Path) -> Option<usize> {
+        let display = config::display_path(file);
+        self.plans.iter().position(|plan| plan.display == display)
+    }
+
+    /// The plan for `file`, loading the on-disk snapshot on first touch.
+    fn plan_index(&mut self, file: &Path) -> UeResult<usize> {
+        if let Some(index) = self.find_plan(file) {
+            return Ok(index);
+        }
+        let loaded = profile::load_file(file, self.config_path)?;
+        self.plans.push(FilePlan {
+            path: file.to_path_buf(),
+            display: config::display_path(file),
+            base: Some(loaded.clone()),
+            state: loaded,
+            generation: 0,
+            step_ids: Vec::new(),
+        });
+        Ok(self.plans.len() - 1)
+    }
+
+    fn note_step(&mut self, index: usize, step: &BatchStep, window: Option<LineRange>) {
+        if let Some(id) = &step.id {
+            let plan = &mut self.plans[index];
+            plan.step_ids.push(id.clone());
+            self.refs.insert(
+                id.clone(),
+                StepRef {
+                    path: plan.display.clone(),
+                    window: window.map(|range| (range, plan.generation)),
+                },
+            );
+        }
+    }
+
+    /// Authorize a write against the file's current in-memory state:
+    /// `expect_hash` must equal that state's revision; `revision_of` must
+    /// name an earlier step on the same file (validated statically, checked
+    /// again here as a fail-closed guard).
+    fn authorize(
+        &self,
+        step: &BatchStep,
+        auth: &WriteAuth,
+        loaded: &LoadedFile,
+        file: &Path,
+    ) -> UeResult<()> {
+        match auth {
+            WriteAuth::ExpectHash(hash) => {
+                candidate::check_expected_hash_for(loaded, Some(&json!(hash)), true, file)
             }
-            let transformed = structured_edit::prepare_structured_apply_text(&loaded, &[edit])?;
-            let mut prepared = candidate::prepare_text_candidate(
-                loaded,
-                transformed.text,
-                1,
-                transformed.match_count,
-                transformed.last_active_old,
-            )?;
-            if let Some(occurrence) = occurrence {
-                prepared.active_occurrence = occurrence as usize;
+            WriteAuth::RevisionOf(reference) => {
+                let display = config::display_path(file);
+                match self.refs.get(reference) {
+                    Some(target) if target.path == display => Ok(()),
+                    _ => Err(invalid(format!(
+                        "{}: revision_of references step '{reference}', which did not touch this file; reference a step on the same file or use expect_hash",
+                        step.label()
+                    ))),
+                }
             }
-            let payload = publication::publish_prepared_optionally_budgeted(&prepared, None)?;
-            finish_write(
-                step,
+        }
+    }
+
+    /// When the anchor repeats in the file and the referenced read step's
+    /// window (still valid for the current state) contains exactly one of
+    /// the matches, select that occurrence. Never rejects: any other shape
+    /// falls through to the standard matcher and its ambiguity report.
+    fn window_occurrence(
+        &self,
+        auth: &WriteAuth,
+        loaded: &LoadedFile,
+        generation: u64,
+        old: &str,
+    ) -> UeResult<Option<i64>> {
+        let WriteAuth::RevisionOf(reference) = auth else {
+            return Ok(None);
+        };
+        let Some((window, window_generation)) =
+            self.refs.get(reference).and_then(|target| target.window)
+        else {
+            return Ok(None);
+        };
+        if window_generation != generation {
+            return Ok(None);
+        }
+        let (_, target_newline) =
+            verify::parse_newline_policy(&loaded.rule.newline, &loaded.profile.dominant_newline)?;
+        let positions = anchor_positions(&loaded.text, old, &target_newline)?;
+        if positions.len() < 2 {
+            return Ok(None);
+        }
+        let spans = read::text_line_spans(&loaded.text);
+        if window.start < 1 || window.end as usize > spans.len() {
+            return Ok(None);
+        }
+        let window_start = spans[(window.start - 1) as usize].0;
+        let window_end = spans[(window.end - 1) as usize].1;
+        let inside: Vec<usize> = positions
+            .iter()
+            .enumerate()
+            .filter(|(_, position)| **position >= window_start && **position < window_end)
+            .map(|(index, _)| index)
+            .collect();
+        match inside.as_slice() {
+            [index] => Ok(Some(*index as i64 + 1)),
+            _ => Ok(None),
+        }
+    }
+
+    /// Record a planned write: derive the step summary and the successor
+    /// fields from the same construction the publication path uses, then
+    /// advance the file's in-memory state to the verified candidate.
+    fn finish_planned_write(
+        &mut self,
+        step: &BatchStep,
+        index: usize,
+        prepared: PreparedCandidate,
+    ) -> UeResult<Map<String, Value>> {
+        let mut fields = Map::new();
+        successor_proof::attach_successor_fields(
+            &mut fields,
+            &prepared,
+            &prepared.candidate,
+            self.config_path,
+        )?;
+        let mut summary = base_summary(step);
+        let span = fields
+            .get("changed_range")
+            .and_then(Value::as_object)
+            .and_then(|range| {
+                Some((
+                    range.get("line_start").and_then(Value::as_i64)?,
+                    range.get("line_end").and_then(Value::as_i64)?,
+                ))
+            });
+        if let Some((start, end)) = span {
+            summary.insert(
+                "changed_span".to_string(),
+                json!({"start": start, "end": end}),
+            );
+        }
+        if prepared.changed() {
+            let plan = &mut self.plans[index];
+            let metadata = plan.state.metadata.clone();
+            plan.state = prepared.candidate;
+            plan.state.metadata = metadata;
+            plan.generation += 1;
+        }
+        self.last_write = Some(fields);
+        self.note_step(index, step, None);
+        Ok(summary)
+    }
+
+    /// Plan one step against the in-memory file states. Nothing is written.
+    fn plan_step(&mut self, step: &BatchStep) -> UeResult<Map<String, Value>> {
+        match &step.body {
+            StepBody::Read {
                 file,
-                &payload,
-                config_path,
-                files,
-                written,
-                any_changed,
-            )
-        }
-        StepBody::Patch { file, diff, auth } => {
-            let loaded = profile::load_file(file, config_path)?;
-            let scope_limit = match auth {
-                WriteAuth::ExpectHash(hash) => {
-                    candidate::check_expected_hash_for(&loaded, Some(&json!(hash)), true, file)?;
-                    None
-                }
-                WriteAuth::RevisionOf(reference) => {
-                    let (start, end) =
-                        authorize_patch_within_scope(&loaded, config_path, refs, step, reference)?;
-                    Some((start, end))
-                }
-            };
-            candidate::ensure_write_safe(&loaded)?;
-            let patch = unified_diff::parse_unified_diff(diff)?;
-            let (newline_mode, target_newline) = verify::parse_newline_policy(
-                &loaded.rule.newline,
-                &loaded.profile.dominant_newline,
-            )?;
-            // Review issue 2: the hunk compiler runs for EVERY authorization
-            // form. The compiled spans feed both the containment check below
-            // and the candidate's edit_spans, so publication attaches
-            // successor fields (changed_range plus proof material) exactly
-            // the way the transactional apply path does for patch edits.
-            let hunk_spans =
-                unified_diff::compile_hunk_spans(&loaded.text, &patch, &target_newline)?;
-            if let Some((scope_start, scope_end)) = scope_limit {
-                for span in &hunk_spans {
-                    if span.byte_start < scope_start || span.byte_end > scope_end {
-                        return Err(UniEditError::new(
-                            "successor_proof_out_of_scope",
-                            format!(
-                                "{}: patch hunk lies outside the referenced scope; re-read first",
-                                step.label()
-                            ),
-                        ));
-                    }
-                }
+                lines,
+                find,
+                occurrence,
+                context,
+            } => {
+                let index = self.plan_index(file)?;
+                // The read returns no text to the caller, so the response
+                // budget does not apply: read the selection in full.
+                let read_args = ReadArgs {
+                    file: Some(config::display_path(file)),
+                    config: self.config_path.map(|path| config::display_path(path)),
+                    lines: lines.clone(),
+                    find: find.clone(),
+                    continuation: None,
+                    context: *context,
+                    occurrence: *occurrence,
+                    max_bytes: Some(i64::MAX),
+                    max_tokens: Some(i64::MAX),
+                    narrowing: FindNarrowing::default(),
+                    agent: true,
+                    json: false,
+                };
+                let output =
+                    read::read_output_for_loaded(self.plans[index].state.clone(), read_args)?;
+                let window = selected_window(&output.outcome.payload);
+                let mut summary = base_summary(step);
+                summary.insert(
+                    "lines".to_string(),
+                    json!(returned_line_count(&output.outcome.payload)),
+                );
+                self.note_step(index, step, window);
+                Ok(summary)
             }
-            // Snapshot-span evidence must be resolved before `loaded` moves
-            // into the candidate; hunk spans are whole lines matched exactly,
-            // mirroring the transactional patch arm. A ZERO-WIDTH pure
-            // insert has no old-line observation: line_range_for_byte_span
-            // would map the caret onto the ADJACENT old line and hand the
-            // credential authority over bytes that were never read (review
-            // recheck issue 1). Inserts carry only their produced region.
-            let span_evidence: Vec<(usize, usize, usize, Option<LineRange>)> = hunk_spans
-                .iter()
-                .map(|span| {
-                    let prior_scope: Option<LineRange> = if span.byte_start != span.byte_end {
-                        successor_proof::line_range_for_byte_span(
-                            &loaded.text,
+            StepBody::Replace {
+                file,
+                old,
+                new,
+                occurrence,
+                auth,
+            } => {
+                let index = self.plan_index(file)?;
+                let loaded = self.plans[index].state.clone();
+                let generation = self.plans[index].generation;
+                self.authorize(step, auth, &loaded, file)?;
+                let occurrence = match occurrence {
+                    Some(value) => Some(*value),
+                    None => self.window_occurrence(auth, &loaded, generation, old)?,
+                };
+                let mut edit = Map::new();
+                edit.insert("type".to_string(), json!("replace"));
+                edit.insert("old".to_string(), json!(old));
+                edit.insert("new".to_string(), json!(new));
+                if let Some(occurrence) = occurrence {
+                    edit.insert("occurrence".to_string(), json!(occurrence));
+                }
+                let transformed = structured_edit::prepare_structured_apply_text(&loaded, &[edit])?;
+                let mut prepared = candidate::prepare_planned_text_candidate(
+                    loaded,
+                    transformed.text,
+                    1,
+                    transformed.match_count,
+                    transformed.last_active_old,
+                )?;
+                if let Some(occurrence) = occurrence
+                    && occurrence >= 1
+                {
+                    prepared.active_occurrence = occurrence as usize;
+                }
+                self.finish_planned_write(step, index, prepared)
+            }
+            StepBody::Patch { file, diff, auth } => {
+                let index = self.plan_index(file)?;
+                let loaded = self.plans[index].state.clone();
+                self.authorize(step, auth, &loaded, file)?;
+                candidate::ensure_planned_write_safe(&loaded)?;
+                let patch = unified_diff::parse_unified_diff(diff)?;
+                let (newline_mode, target_newline) = verify::parse_newline_policy(
+                    &loaded.rule.newline,
+                    &loaded.profile.dominant_newline,
+                )?;
+                let hunk_spans =
+                    unified_diff::compile_hunk_spans(&loaded.text, &patch, &target_newline)?;
+                // Hunk spans are whole lines matched exactly. A ZERO-WIDTH
+                // pure insert has no old-line observation, so it carries only
+                // its produced region into any minted successor proof.
+                let span_evidence: Vec<(usize, usize, usize, Option<LineRange>)> = hunk_spans
+                    .iter()
+                    .map(|span| {
+                        let prior_scope: Option<LineRange> = if span.byte_start != span.byte_end {
+                            successor_proof::line_range_for_byte_span(
+                                &loaded.text,
+                                span.byte_start,
+                                span.byte_end,
+                            )
+                            .ok()
+                        } else {
+                            None
+                        };
+                        (
                             span.byte_start,
                             span.byte_end,
+                            span.new_text.len(),
+                            prior_scope,
                         )
-                        .ok()
-                    } else {
-                        None
-                    };
-                    (
-                        span.byte_start,
-                        span.byte_end,
-                        span.new_text.len(),
-                        prior_scope,
-                    )
-                })
-                .collect();
-            let application =
-                unified_diff::apply_unified_patch(&loaded.text, &patch, &target_newline)?;
-            if application.text == loaded.text {
-                return Err(UniEditError::new(
-                    "patch_no_change",
-                    "patch produces no content change",
-                ));
-            }
-            let updated_text = if newline_mode == "migrate" {
-                structured_edit::normalize_newlines(&application.text, &target_newline)?
-            } else {
-                application.text.clone()
-            };
-            let mut prepared = candidate::prepare_text_candidate(
-                loaded,
-                updated_text,
-                1,
-                application.hunk_count,
-                String::new(),
-            )?;
-            prepared.edit_spans = span_evidence
-                .into_iter()
-                .map(
-                    |(old_start, old_end, new_len, prior_scope)| candidate::EditSpan {
-                        old_start,
-                        old_end,
-                        new_len,
-                        // Only digest-verified old-line scopes count as
-                        // observed; zero-width inserts carry None and stay
-                        // unobserved (review recheck issue 1).
-                        scope_observed: prior_scope.is_some(),
-                        prior_scope,
-                    },
-                )
-                .collect();
-            let payload = publication::publish_prepared_optionally_budgeted(&prepared, None)?;
-            finish_write(
-                step,
-                file,
-                &payload,
-                config_path,
-                files,
-                written,
-                any_changed,
-            )
-        }
-        StepBody::Create {
-            file,
-            content,
-            encoding,
-            newline,
-        } => {
-            let (loaded_config, rule) = profile::resolve_config_rule(file, config_path)?;
-            creation::ensure_target_absent(file)?;
-            if content.starts_with('\u{feff}') {
-                return Err(UniEditError::new(
-                    "input_bom_not_allowed",
-                    "create content must not start with a BOM; output BOM is controlled by encoding policy",
-                ));
-            }
-            let selected_encoding = resolve_create_encoding(&rule.encoding, encoding.as_deref())?;
-            let selected_newline = resolve_create_newline(&rule.newline, newline.as_deref())?;
-            let output_text = match &selected_newline {
-                Some(style) => structured_edit::normalize_newlines(content, style)?,
-                None => content.clone(),
-            };
-            let (output_encoding, output_bom) = create_encoding_parts(&selected_encoding);
-            let output_bytes = verify::encode_text(&output_text, output_encoding, output_bom)?;
-            let candidate_loaded =
-                profile::load_raw_file(file.clone(), output_bytes.clone(), loaded_config, rule)?;
-            semantic_diff::ensure_semantic_text_safe(&candidate_loaded)?;
-            let mut issues = verify::verification_issues(&candidate_loaded)?;
-            if candidate_loaded.text != output_text {
-                issues.insert(0, "candidate encode/decode changed text".to_string());
-            }
-            if !issues.is_empty() {
-                return Err(UniEditError::new(
-                    "candidate_verification_failed",
-                    format!("candidate verification failed: {}", issues.join("; ")),
-                ));
-            }
-            let refreshed = creation::create_exclusive_verified(file, &output_bytes, |snapshot| {
-                publication::assert_configuration_unchanged(&candidate_loaded)?;
-                let mut reloaded = profile::load_raw_file(
-                    file.clone(),
-                    snapshot.raw.clone(),
-                    candidate_loaded.config.clone(),
-                    candidate_loaded.rule.clone(),
-                )?;
-                reloaded.metadata = Some(snapshot.metadata.clone());
-                let verification = verify::verify_loaded(&reloaded)?;
-                if verification.get("ok").and_then(Value::as_bool) != Some(true) {
+                    })
+                    .collect();
+                let application =
+                    unified_diff::apply_unified_patch(&loaded.text, &patch, &target_newline)?;
+                if application.text == loaded.text {
                     return Err(UniEditError::new(
-                        "post_write_verification_failed",
-                        format!("post-create verification failed for {}", file.display()),
+                        "patch_no_change",
+                        "patch produces no content change",
                     ));
                 }
-                Ok(reloaded)
-            })?;
-            let revision = refreshed.profile.sha256.clone();
-            let line_count = read::text_line_spans(&refreshed.text).len() as i64;
-            let observed = if line_count > 0 {
-                LineRange::new(1, line_count)
-                    .ok()
-                    .map(|scope| (scope, refreshed.text.clone()))
-            } else {
-                None
-            };
-            *any_changed = true;
-            record_file(files, file, &revision, true);
-            push_unique(written, config::display_path(file));
-            let mut summary = base_summary(step);
-            if line_count > 0 {
-                summary.insert(
-                    "changed_span".to_string(),
-                    json!({"start": 1, "end": line_count}),
-                );
+                let updated_text = if newline_mode == "migrate" {
+                    structured_edit::normalize_newlines(&application.text, &target_newline)?
+                } else {
+                    application.text.clone()
+                };
+                let mut prepared = candidate::prepare_planned_text_candidate(
+                    loaded,
+                    updated_text,
+                    1,
+                    application.hunk_count,
+                    String::new(),
+                )?;
+                prepared.edit_spans = span_evidence
+                    .into_iter()
+                    .map(
+                        |(old_start, old_end, new_len, prior_scope)| candidate::EditSpan {
+                            old_start,
+                            old_end,
+                            new_len,
+                            scope_observed: prior_scope.is_some(),
+                            prior_scope,
+                        },
+                    )
+                    .collect();
+                self.finish_planned_write(step, index, prepared)
             }
-            Ok(StepOutcome {
-                summary,
-                material: Some(RefMaterial {
+            StepBody::Create {
+                file,
+                content,
+                encoding,
+                newline,
+            } => {
+                if self.find_plan(file).is_some() {
+                    return Err(UniEditError::new(
+                        "path_exists",
+                        format!(
+                            "{}: create target already exists or was created earlier in this batch: {}",
+                            step.label(),
+                            config::display_path(file)
+                        ),
+                    ));
+                }
+                let (loaded_config, rule) = profile::resolve_config_rule(file, self.config_path)?;
+                creation::ensure_target_absent(file)?;
+                if content.starts_with('\u{feff}') {
+                    return Err(UniEditError::new(
+                        "input_bom_not_allowed",
+                        "create content must not start with a BOM; output BOM is controlled by encoding policy",
+                    ));
+                }
+                let selected_encoding =
+                    resolve_create_encoding(&rule.encoding, encoding.as_deref())?;
+                let selected_newline = resolve_create_newline(&rule.newline, newline.as_deref())?;
+                let output_text = match &selected_newline {
+                    Some(style) => structured_edit::normalize_newlines(content, style)?,
+                    None => content.clone(),
+                };
+                let (output_encoding, output_bom) = create_encoding_parts(&selected_encoding);
+                let output_bytes = verify::encode_text(&output_text, output_encoding, output_bom)?;
+                let candidate_loaded =
+                    profile::load_raw_file(file.clone(), output_bytes, loaded_config, rule)?;
+                semantic_diff::ensure_semantic_text_safe(&candidate_loaded)?;
+                let mut issues = verify::verification_issues(&candidate_loaded)?;
+                if candidate_loaded.text != output_text {
+                    issues.insert(0, "candidate encode/decode changed text".to_string());
+                }
+                if !issues.is_empty() {
+                    return Err(UniEditError::new(
+                        "candidate_verification_failed",
+                        format!("candidate verification failed: {}", issues.join("; ")),
+                    ));
+                }
+                let line_count = read::text_line_spans(&candidate_loaded.text).len() as i64;
+                self.plans.push(FilePlan {
                     path: file.clone(),
-                    profile: refreshed.profile,
-                    observed,
-                }),
-                write_payload: None,
-            })
-        }
-        StepBody::Verify { file } => {
-            let loaded = profile::load_file(file, config_path)?;
-            let verification = verify::verify_loaded(&loaded)?;
-            record_file(files, file, &loaded.profile.sha256, false);
-            if verification.get("ok").and_then(Value::as_bool) != Some(true) {
-                return Err(UniEditError::new(
-                    "batch_verification_failed",
-                    format!(
-                        "post-write verification failed for {}",
-                        config::display_path(file)
-                    ),
-                ));
+                    display: config::display_path(file),
+                    base: None,
+                    state: candidate_loaded,
+                    generation: 1,
+                    step_ids: Vec::new(),
+                });
+                let index = self.plans.len() - 1;
+                let mut summary = base_summary(step);
+                if line_count > 0 {
+                    summary.insert(
+                        "changed_span".to_string(),
+                        json!({"start": 1, "end": line_count}),
+                    );
+                }
+                self.note_step(index, step, None);
+                Ok(summary)
             }
-            Ok(StepOutcome {
-                summary: base_summary(step),
-                material: None,
-                write_payload: None,
-            })
+            StepBody::Verify { file } => {
+                let index = self.plan_index(file)?;
+                let verification = verify::verify_loaded(&self.plans[index].state)?;
+                if verification.get("ok").and_then(Value::as_bool) != Some(true) {
+                    return Err(UniEditError::new(
+                        "batch_verification_failed",
+                        format!("verification failed for {}", config::display_path(file)),
+                    ));
+                }
+                self.note_step(index, step, None);
+                Ok(base_summary(step))
+            }
         }
+    }
+
+    /// Publish every planned file state once, in first-touch order. Each
+    /// publication runs the unchanged pipeline (optimistic snapshot check,
+    /// staged replace, reload, verification). `written` and `files` report
+    /// what reached the disk even when a later file fails.
+    fn commit(
+        &self,
+        written: &mut Vec<String>,
+        files: &mut Vec<(String, String, bool)>,
+    ) -> UeResult<()> {
+        for plan in &self.plans {
+            match &plan.base {
+                None => {
+                    let state = &plan.state;
+                    let file = &plan.path;
+                    let refreshed =
+                        creation::create_exclusive_verified(file, &state.raw, |snapshot| {
+                            publication::assert_configuration_unchanged(state)?;
+                            let mut reloaded = profile::load_raw_file(
+                                file.clone(),
+                                snapshot.raw.clone(),
+                                state.config.clone(),
+                                state.rule.clone(),
+                            )?;
+                            reloaded.metadata = Some(snapshot.metadata.clone());
+                            let verification = verify::verify_loaded(&reloaded)?;
+                            if verification.get("ok").and_then(Value::as_bool) != Some(true) {
+                                return Err(UniEditError::new(
+                                    "post_write_verification_failed",
+                                    format!(
+                                        "post-create verification failed for {}",
+                                        file.display()
+                                    ),
+                                ));
+                            }
+                            Ok(reloaded)
+                        })?;
+                    push_unique(written, plan.display.clone());
+                    files.push((plan.display.clone(), refreshed.profile.sha256, true));
+                }
+                Some(base) if plan.state.raw != base.raw => {
+                    let prepared = PreparedCandidate {
+                        index: 1,
+                        loaded: base.clone(),
+                        updated_text: plan.state.text.clone(),
+                        output_bytes: plan.state.raw.clone(),
+                        candidate: plan.state.clone(),
+                        match_count: 0,
+                        last_active_old: String::new(),
+                        active_occurrence: 1,
+                        prior_scope: None,
+                        edit_spans: Vec::new(),
+                    };
+                    let payload = publication::publish_prepared(&prepared)?;
+                    let revision = payload
+                        .get("after_sha256")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+                    push_unique(written, plan.display.clone());
+                    files.push((plan.display.clone(), revision, true));
+                }
+                Some(base) => {
+                    files.push((plan.display.clone(), base.profile.sha256.clone(), false));
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -1232,9 +1245,18 @@ fn preflight_envelope_budget(spec: &ValidatedSpec, mint_proof: bool) -> UeResult
 
 fn failure_envelope(
     error: &UniEditError,
+    failed: Option<&BatchStep>,
     completed_steps: &[String],
     recovery_required: &[String],
 ) -> Value {
+    // Name the failing step in the message itself (A90): inner errors such
+    // as target_not_found carry no step label of their own.
+    let message = match failed {
+        Some(step) if !error.message.starts_with("step ") => {
+            format!("{}: {}", step.label(), error.message)
+        }
+        _ => error.message.clone(),
+    };
     let mut recovery: Vec<String> = recovery_required.to_vec();
     // A write that committed but could not be verified keeps its recovery
     // path visible (the existing committed_unverified detail).
@@ -1263,7 +1285,11 @@ fn failure_envelope(
         // Runtime error messages can echo attacker-sized inputs; clamp so
         // the envelope stays bounded and the recovery fields below always
         // survive (review recheck issue 3).
-        "message": clamp_message(&error.message),
+        "message": clamp_message(&message),
+        "failed_step": failed.map(|step| match &step.id {
+            Some(id) => json!(id),
+            None => json!(format!("#{}", step.position)),
+        }),
         "completed_steps": completed_steps,
         "recovery_required": recovery,
         "next_action": next_action,
@@ -1283,9 +1309,13 @@ fn clamp_message(message: &str) -> String {
     format!("{}…[{} bytes elided]", &message[..end], message.len() - end)
 }
 
-/// Execute a validated spec: strict order, first failing step aborts the
-/// remainder, completed writes stay written (per-path atomicity). Returns the
-/// section-5 envelope and the process exit code.
+/// Execute a validated spec in two phases (ADR-0072). PLAN: every step runs
+/// in order against in-memory file states; the first failing step aborts
+/// with `not_committed` and nothing has been written. COMMIT: each changed
+/// file is published once through the unchanged pipeline. A file is
+/// therefore never left half-edited; only a failure between two different
+/// files can still report `partial_commit`. Returns the section-5 envelope
+/// and the process exit code.
 pub fn execute(
     spec: &ValidatedSpec,
     config_path: Option<&PathBuf>,
@@ -1293,40 +1323,45 @@ pub fn execute(
 ) -> UeResult<(Value, u8)> {
     preflight_envelope_budget(spec, mint_proof)?;
 
-    let mut refs: HashMap<String, RefMaterial> = HashMap::new();
+    let mut planner = Planner::new(config_path);
     let mut completed_steps: Vec<String> = Vec::new();
-    let mut files: Vec<(String, String, bool)> = Vec::new();
-    let mut written: Vec<String> = Vec::new();
     let mut summaries: Vec<Value> = Vec::new();
-    let mut last_write: Option<Map<String, Value>> = None;
-    let mut any_changed = false;
 
     for step in &spec.steps {
-        let outcome = match execute_step(
-            step,
-            config_path,
-            &mut refs,
-            &mut files,
-            &mut written,
-            &mut any_changed,
-        ) {
-            Ok(outcome) => outcome,
-            Err(error) => {
-                return Ok((failure_envelope(&error, &completed_steps, &written), 1));
+        match planner.plan_step(step) {
+            Ok(summary) => {
+                if let Some(id) = &step.id {
+                    completed_steps.push(id.clone());
+                }
+                summaries.push(Value::Object(summary));
             }
-        };
-        if let Some(id) = &step.id {
-            completed_steps.push(id.clone());
-        }
-        if let (Some(id), Some(material)) = (&step.id, outcome.material) {
-            refs.insert(id.clone(), material);
-        }
-        summaries.push(Value::Object(outcome.summary));
-        if outcome.write_payload.is_some() {
-            last_write = outcome.write_payload;
+            Err(error) => {
+                return Ok((
+                    failure_envelope(&error, Some(step), &completed_steps, &[]),
+                    1,
+                ));
+            }
         }
     }
 
+    let mut written: Vec<String> = Vec::new();
+    let mut files: Vec<(String, String, bool)> = Vec::new();
+    if let Err(error) = planner.commit(&mut written, &mut files) {
+        // Only the steps whose file reached the disk count as completed.
+        let committed: Vec<String> = planner
+            .plans
+            .iter()
+            .filter(|plan| written.contains(&plan.display))
+            .flat_map(|plan| plan.step_ids.iter().cloned())
+            .collect();
+        let completed: Vec<String> = completed_steps
+            .into_iter()
+            .filter(|id| committed.contains(id))
+            .collect();
+        return Ok((failure_envelope(&error, None, &completed, &written), 1));
+    }
+
+    let any_changed = files.iter().any(|(_, _, changed)| *changed);
     let mut envelope = Map::new();
     envelope.insert("ok".to_string(), json!(true));
     envelope.insert("changed".to_string(), json!(any_changed));
@@ -1339,9 +1374,11 @@ pub fn execute(
         );
     }
     envelope.insert("files".to_string(), Value::Object(files_map));
-    // mint_proof surfaces the last replace/patch write's existing emission:
-    // either one successor proof or its explicit omission reason.
-    if mint_proof && let Some(payload) = &last_write {
+    // mint_proof surfaces the last replace/patch write's emission: either one
+    // successor proof or its explicit omission reason. The proof was minted
+    // against the planned state, which is byte-identical to what the commit
+    // phase published for that file.
+    if mint_proof && let Some(payload) = &planner.last_write {
         for key in ["successor_proof", "successor_proof_omitted"] {
             if let Some(value) = payload.get(key) {
                 envelope.insert(key.to_string(), value.clone());
@@ -1531,12 +1568,12 @@ mod tests {
     }
 
     #[test]
-    fn reference_tuples_bind_observed_spans_and_reject_out_of_scope_anchors() {
+    fn revision_of_threads_file_state_without_a_line_scope() {
         let root = temp_workspace("tuples");
         let path = root.join("a.txt");
         fs::write(&path, "alpha\nbeta\ngamma\n").unwrap();
 
-        // A replace anchored inside the referenced read span succeeds.
+        // A replace anchored inside the referenced read window succeeds.
         let spec = write_steps(json!([
             {"id": "r1", "read": {"file": path.to_string_lossy(), "lines": "2-2"}},
             {"id": "w1", "replace": {"file": path.to_string_lossy(),
@@ -1549,29 +1586,83 @@ mod tests {
         assert_eq!(envelope["changed"], json!(true));
         assert_eq!(fs::read_to_string(&path).unwrap(), "alpha\nBETA\ngamma\n");
 
-        // The same observed tuple rejects an anchor that exists outside it.
+        // ADR-0072: the read window is not an authority boundary. A unique
+        // anchor outside it is edited too, and both writes may reference the
+        // same read step even though the first one changed the file.
         fs::write(&path, "alpha\nbeta\ngamma\n").unwrap();
         let spec = write_steps(json!([
             {"id": "r1", "read": {"file": path.to_string_lossy(), "lines": "2-2"}},
             {"id": "w1", "replace": {"file": path.to_string_lossy(),
              "old": "gamma\n", "new": "GAMMA\n", "revision_of": "r1"}},
+            {"id": "w2", "replace": {"file": path.to_string_lossy(),
+             "old": "alpha\n", "new": "ALPHA\n", "revision_of": "r1"}},
+        ]))
+        .unwrap();
+        let (envelope, exit) = execute(&spec, None, false).unwrap();
+        assert_eq!(exit, 0, "envelope: {envelope}");
+        assert_eq!(envelope["ok"], json!(true));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "ALPHA\nbeta\nGAMMA\n");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn read_window_and_occurrence_disambiguate_a_repeated_anchor() {
+        let root = temp_workspace("window");
+        let path = root.join("a.txt");
+        fs::write(&path, "x = 1\nkeep\nx = 1\ntail\n").unwrap();
+        let target = path.to_string_lossy().to_string();
+
+        // The anchor repeats; the referenced window holds exactly one match.
+        let spec = write_steps(json!([
+            {"id": "r1", "read": {"file": target, "lines": "3-4"}},
+            {"id": "w1", "replace": {"file": target, "old": "x = 1\n", "new": "x = 2\n", "revision_of": "r1"}},
+        ]))
+        .unwrap();
+        let (envelope, exit) = execute(&spec, None, false).unwrap();
+        assert_eq!(exit, 0, "envelope: {envelope}");
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "x = 1\nkeep\nx = 2\ntail\n"
+        );
+        assert_eq!(
+            envelope["steps"][1]["changed_span"],
+            json!({"start": 3, "end": 3})
+        );
+
+        // A window holding both matches cannot choose: the standard
+        // ambiguity report applies and nothing is written.
+        fs::write(&path, "x = 1\nkeep\nx = 1\ntail\n").unwrap();
+        let spec = write_steps(json!([
+            {"id": "r1", "read": {"file": target}},
+            {"id": "w1", "replace": {"file": target, "old": "x = 1\n", "new": "x = 2\n", "revision_of": "r1"}},
         ]))
         .unwrap();
         let (envelope, exit) = execute(&spec, None, false).unwrap();
         assert_eq!(exit, 1);
-        assert_eq!(envelope["ok"], json!(false));
-        assert_eq!(envelope["error"], json!("successor_proof_out_of_scope"));
-        assert_eq!(envelope["completed_steps"], json!(["r1"]));
-        // Nothing was written before the failing step, so recovery is empty.
-        assert_eq!(envelope["recovery_required"], json!([]));
+        assert_eq!(envelope["error"], json!("ambiguous_match"));
         assert_eq!(envelope["status"], json!("not_committed"));
-        assert!(
-            envelope["next_action"]
-                .as_str()
-                .unwrap()
-                .contains("no file was changed")
+
+        // An explicit occurrence always decides.
+        let spec = write_steps(json!([
+            {"id": "r1", "read": {"file": target}},
+            {"id": "w1", "replace": {"file": target, "old": "x = 1\n", "new": "x = 9\n",
+             "occurrence": 1, "revision_of": "r1"}},
+        ]))
+        .unwrap();
+        let (envelope, exit) = execute(&spec, None, false).unwrap();
+        assert_eq!(exit, 0, "envelope: {envelope}");
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "x = 9\nkeep\nx = 1\ntail\n"
         );
-        assert_eq!(fs::read_to_string(&path).unwrap(), "alpha\nbeta\ngamma\n");
+        assert_eq!(
+            invalid_code(json!([
+                {"id": "w1", "replace": {"file": target, "old": "a", "new": "b",
+                 "occurrence": 0, "expect_hash": "0".repeat(64)}},
+            ])),
+            "invalid_arguments"
+        );
 
         let _ = fs::remove_dir_all(&root);
     }
@@ -1681,31 +1772,181 @@ mod tests {
     }
 
     #[test]
-    fn a_stop_after_a_committed_write_reports_partial_commit() {
-        let root = temp_workspace("partial");
+    fn a_failing_later_step_leaves_every_file_untouched() {
+        let root = temp_workspace("atomic");
         let path = root.join("a.txt");
         fs::write(&path, "one\ntwo\nthree\n").unwrap();
         let target = path.to_string_lossy().to_string();
-        // w2's anchor exists but lies outside w1's produced span.
+        // w1 would succeed on its own; w2's anchor does not exist. The plan
+        // fails before anything is published (ADR-0072).
         let spec = write_steps(json!([
             {"id": "r1", "read": {"file": target, "lines": "2-3"}},
             {"id": "w1", "replace": {"file": target, "old": "two\n", "new": "TWO\n", "revision_of": "r1"}},
-            {"id": "w2", "replace": {"file": target, "old": "one\n", "new": "ONE\n", "revision_of": "w1"}},
+            {"id": "w2", "replace": {"file": target, "old": "missing\n", "new": "x\n", "revision_of": "w1"}},
         ]))
         .unwrap();
         let (envelope, exit) = execute(&spec, None, false).unwrap();
         assert_eq!(exit, 1);
-        assert_eq!(envelope["error"], json!("successor_proof_out_of_scope"));
-        assert_eq!(envelope["status"], json!("partial_commit"));
+        assert_eq!(envelope["error"], json!("target_not_found"));
+        assert_eq!(envelope["status"], json!("not_committed"));
+        assert_eq!(envelope["failed_step"], json!("w2"));
         assert_eq!(envelope["completed_steps"], json!(["r1", "w1"]));
-        assert_eq!(envelope["recovery_required"].as_array().unwrap().len(), 1);
+        assert_eq!(envelope["recovery_required"], json!([]));
+        assert!(
+            envelope["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("step 'w2': ")
+        );
         assert!(
             envelope["next_action"]
                 .as_str()
                 .unwrap()
-                .contains("atomic per path")
+                .contains("no file was changed")
         );
-        assert_eq!(fs::read_to_string(&path).unwrap(), "one\nTWO\nthree\n");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "one\ntwo\nthree\n");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn interleaved_reads_and_writes_publish_once_or_not_at_all() {
+        let root = temp_workspace("interleave");
+        let path = root.join("a.txt");
+        fs::write(&path, "one\ntwo\nthree\n").unwrap();
+        let target = path.to_string_lossy().to_string();
+        // The field shape [read, write, read, write, ...]: the second read
+        // sees the planned state, and a failing last step leaves no trace.
+        let spec = write_steps(json!([
+            {"id": "r1", "read": {"file": target}},
+            {"id": "w1", "replace": {"file": target, "old": "one\n", "new": "1\nextra\n", "revision_of": "r1"}},
+            {"id": "r2", "read": {"file": target}},
+            {"id": "w2", "replace": {"file": target, "old": "three\n", "new": "3\n", "revision_of": "r2"}},
+            {"id": "w3", "replace": {"file": target, "old": "absent", "new": "x", "revision_of": "r2"}},
+        ]))
+        .unwrap();
+        let (envelope, exit) = execute(&spec, None, false).unwrap();
+        assert_eq!(exit, 1, "envelope: {envelope}");
+        assert_eq!(envelope["status"], json!("not_committed"));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "one\ntwo\nthree\n");
+
+        let spec = write_steps(json!([
+            {"id": "r1", "read": {"file": target}},
+            {"id": "w1", "replace": {"file": target, "old": "one\n", "new": "1\nextra\n", "revision_of": "r1"}},
+            {"id": "r2", "read": {"file": target}},
+            {"id": "w2", "replace": {"file": target, "old": "three\n", "new": "3\n", "revision_of": "r2"}},
+            {"id": "v1", "verify": {"file": target}},
+        ]))
+        .unwrap();
+        let (envelope, exit) = execute(&spec, None, false).unwrap();
+        assert_eq!(exit, 0, "envelope: {envelope}");
+        let steps = envelope["steps"].as_array().unwrap();
+        // The second read counted the planned four-line state.
+        assert_eq!(steps[0]["lines"], json!(3));
+        assert_eq!(steps[2]["lines"], json!(4));
+        assert_eq!(steps[3]["changed_span"], json!({"start": 4, "end": 4}));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "1\nextra\ntwo\n3\n");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn full_read_step_on_a_large_file_still_authorizes_writes() {
+        let root = temp_workspace("large");
+        let path = root.join("big.txt");
+        // Well past the 64 KiB / 8192-token agent read budget that used to
+        // truncate the batch-internal read (field failure 2026-12-01).
+        let mut body = String::new();
+        for index in 0..6000 {
+            body.push_str(&format!("line number {index:05} of the large fixture\n"));
+        }
+        fs::write(&path, &body).unwrap();
+        assert!(body.len() > 200_000);
+        let target = path.to_string_lossy().to_string();
+        let spec = write_steps(json!([
+            {"id": "r1", "read": {"file": target}},
+            {"id": "w1", "replace": {"file": target,
+             "old": "line number 05990 of the large fixture\n",
+             "new": "edited tail line\n", "revision_of": "r1"}},
+            {"id": "r2", "read": {"file": target, "lines": "1-5999"}},
+            {"id": "p1", "patch": {"file": target,
+             "diff": "@@ -5999,1 +5999,1 @@\n-line number 05998 of the large fixture\n+patched near the end\n",
+             "revision_of": "r2"}},
+        ]))
+        .unwrap();
+        let (envelope, exit) = execute(&spec, None, false).unwrap();
+        assert_eq!(exit, 0, "envelope: {envelope}");
+        let steps = envelope["steps"].as_array().unwrap();
+        assert_eq!(steps[0]["lines"], json!(6000));
+        assert_eq!(steps[2]["lines"], json!(5999));
+        let after = fs::read_to_string(&path).unwrap();
+        assert!(after.contains("edited tail line\n"));
+        assert!(after.contains("patched near the end\n"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn lf_anchor_matches_a_crlf_file_inside_a_batch() {
+        let root = temp_workspace("crlf");
+        let path = root.join("a.txt");
+        fs::write(&path, "one\r\ntwo\r\nthree\r\n").unwrap();
+        let target = path.to_string_lossy().to_string();
+        // The direct replace tool normalizes fragment newlines; the batch
+        // path must agree (field finding J).
+        let spec = write_steps(json!([
+            {"id": "r1", "read": {"file": target, "lines": "1-3"}},
+            {"id": "w1", "replace": {"file": target, "old": "one\ntwo\n",
+             "new": "one\nTWO\n", "revision_of": "r1"}},
+        ]))
+        .unwrap();
+        let (envelope, exit) = execute(&spec, None, false).unwrap();
+        assert_eq!(exit, 0, "envelope: {envelope}");
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            b"one\r\nTWO\r\nthree\r\n".to_vec()
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cross_file_reference_is_rejected_before_anything_runs() {
+        let root = temp_workspace("crossfile");
+        let source = root.join("s.txt");
+        let target = root.join("t.txt");
+        fs::write(&source, "alpha\n").unwrap();
+        fs::write(&target, "beta\n").unwrap();
+        let error = validate_steps(&json!([
+            {"id": "r1", "read": {"file": source.to_string_lossy(), "lines": "1-1"}},
+            {"id": "w1", "replace": {"file": target.to_string_lossy(), "old": "beta",
+             "new": "x", "revision_of": "r1"}},
+        ]))
+        .unwrap_err();
+        assert_eq!(error.code, "invalid_arguments");
+        assert!(
+            error.message.contains("different file"),
+            "{}",
+            error.message
+        );
+        assert_eq!(fs::read_to_string(&target).unwrap(), "beta\n");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn expect_hash_on_a_later_write_must_match_the_planned_state() {
+        let root = temp_workspace("hashplan");
+        let path = root.join("a.txt");
+        fs::write(&path, "one\ntwo\n").unwrap();
+        let target = path.to_string_lossy().to_string();
+        let base = profile::load_file(&path, None).unwrap().profile.sha256;
+        // The on-disk revision no longer describes the file after w1.
+        let spec = write_steps(json!([
+            {"id": "w1", "replace": {"file": target, "old": "one\n", "new": "1\n", "expect_hash": base}},
+            {"id": "w2", "replace": {"file": target, "old": "two\n", "new": "2\n", "expect_hash": base}},
+        ]))
+        .unwrap();
+        let (envelope, exit) = execute(&spec, None, false).unwrap();
+        assert_eq!(exit, 1);
+        assert_eq!(envelope["error"], json!("hash_mismatch"));
+        assert_eq!(envelope["status"], json!("not_committed"));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "one\ntwo\n");
         let _ = fs::remove_dir_all(&root);
     }
 }

@@ -51,6 +51,17 @@ pub struct ReadOutput {
 }
 
 pub fn read_output(args: ReadArgs) -> UeResult<ReadOutput> {
+    read_output_inner(args, None)
+}
+
+/// Run a read against an already-loaded snapshot instead of the on-disk
+/// file: identical selection, limits, and rendering to `read_output`. The
+/// batch planner uses this to read its in-memory file state (ADR-0072).
+pub fn read_output_for_loaded(loaded: LoadedFile, args: ReadArgs) -> UeResult<ReadOutput> {
+    read_output_inner(args, Some(loaded))
+}
+
+fn read_output_inner(args: ReadArgs, preloaded: Option<LoadedFile>) -> UeResult<ReadOutput> {
     if let Some(token) = &args.continuation {
         if args.file.is_some()
             || args.config.is_some()
@@ -116,7 +127,10 @@ pub fn read_output(args: ReadArgs) -> UeResult<ReadOutput> {
         args.occurrence,
     )?;
     let config_path = args.config.as_deref().map(PathBuf::from);
-    let loaded = profile::load_file(Path::new(&file), config_path.as_ref())?;
+    let loaded = match preloaded {
+        Some(loaded) => loaded,
+        None => profile::load_file(Path::new(&file), config_path.as_ref())?,
+    };
     let outcome = if let Some(literal) = &args.find {
         let context_lines = args.context.unwrap_or(DEFAULT_FIND_CONTEXT_LINES);
         read_literal_context(

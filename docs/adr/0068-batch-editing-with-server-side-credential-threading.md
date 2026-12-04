@@ -2,8 +2,9 @@
 
 ## Status
 
-Accepted (2026-09-24; amended by ADR-0071 on 2026-09-26) - implemented
-(A83), audited over five owner-run rounds (ADR-0069)
+Accepted (2026-09-24; amended by ADR-0071 on 2026-09-26 and by ADR-0072 on
+2026-12-05) - implemented (A83), audited over five owner-run rounds
+(ADR-0069)
 
 ## Context
 
@@ -81,3 +82,14 @@ Failure envelopes carry `status`: `partial_commit` when `recovery_required`
 is non-empty, `not_committed` when no step changed any file. The
 not-committed `next_action` says no file changed and asks for a rerun of the
 whole batch instead of repeating the partial-commit recovery wording.
+
+## Amendment (2026-12-05, ADR-0072)
+
+Field data replaced two parts of this decision. Execution is no longer
+"sequential verified publications": the batch plans every step in memory
+and publishes each changed file once, which is the same-file compilation
+this ADR deferred as v2. `revision_of` no longer resolves to an observed or
+produced line span validated by token-consumption rules: it threads the
+batch's own state of one file, with the same whole-file authority
+`expect_hash` already grants on the same step. The envelope shape and the
+`mint_proof` contract are unchanged.

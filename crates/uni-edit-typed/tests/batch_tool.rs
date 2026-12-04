@@ -247,7 +247,7 @@ fn t2_minted_proof_authorizes_a_follow_up_replace() {
 /// T3: the first failing step aborts the remainder; completed writes stay
 /// written and are reported for recovery.
 #[test]
-fn t3_fail_closed_stop_reports_completed_steps_and_recovery() {
+fn t3_chained_writes_reach_any_anchor_and_a_failing_step_commits_nothing() {
     let work = workspace("t3");
     let target = work.join("sample.txt");
     let target_arg = path_argument(&target);
@@ -270,28 +270,51 @@ fn t3_fail_closed_stop_reports_completed_steps_and_recovery() {
              "new": "ONE\n", "revision_of": "w1"}},
         ]}),
     );
-    // The third step's anchor exists but lies outside w1's produced span.
+    // ADR-0072: a chained write may edit any unique anchor in the file; the
+    // previous step's produced span is not an authority boundary.
+    assert!(
+        !error,
+        "chained writes anywhere in the file succeed: {batch}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&target).unwrap(),
+        "ONE\nTWO\nthree\n"
+    );
+
+    // A failing later step commits nothing: the plan fails before any file
+    // is published, so the earlier step's write is NOT on disk.
+    let (batch, error) = server.call(
+        "uni_edit_batch",
+        json!({"steps": [
+            {"id": "r1", "read": {"file": target_arg, "lines": "2-3"}},
+            {"id": "w1", "replace": {"file": target_arg, "old": "TWO\n",
+             "new": "two again\n", "revision_of": "r1"}},
+            {"id": "w2", "replace": {"file": target_arg, "old": "no such anchor",
+             "new": "x", "revision_of": "w1"}},
+        ]}),
+    );
     assert!(error, "failing batch reports isError");
     assert_eq!(batch["ok"], json!(false));
-    assert_eq!(batch["error"], json!("successor_proof_out_of_scope"));
-    assert_eq!(batch["status"], json!("partial_commit"));
+    assert_eq!(batch["error"], json!("target_not_found"));
+    assert_eq!(batch["status"], json!("not_committed"));
+    assert_eq!(batch["failed_step"], json!("w2"));
     assert_eq!(batch["completed_steps"], json!(["r1", "w1"]));
-    let recovery = batch["recovery_required"].as_array().expect("recovery");
-    assert_eq!(recovery.len(), 1, "the written file is listed once");
-    assert!(recovery[0].as_str().expect("path").ends_with("sample.txt"));
+    assert_eq!(batch["recovery_required"], json!([]));
     assert!(
         batch["next_action"]
             .as_str()
             .expect("wording")
-            .contains("atomic per path"),
-        "next_action mirrors the apply partial-commit wording"
+            .contains("no file was changed"),
+        "next_action states that nothing was written"
     );
-
-    // Step two's write IS present on disk.
     let (after, error) = server.call("uni_edit_read", json!({"file": target_arg, "lines": "2-2"}));
     assert!(!error, "follow-up read must succeed: {after}");
     let lines = after["lines"].as_array().expect("lines");
-    assert_eq!(lines[0]["text"], json!("TWO\n"));
+    assert_eq!(
+        lines[0]["text"],
+        json!("TWO\n"),
+        "step w1 must not be on disk"
+    );
     server.shut_down();
     let _ = std::fs::remove_dir_all(&work);
 }
@@ -514,18 +537,17 @@ fn t7_cross_file_reference_fails_closed_without_writes() {
     );
     assert!(error, "cross-file reference must fail");
     assert_eq!(payload["ok"], json!(false));
-    assert_eq!(payload["error"], json!("successor_proof_stale"));
+    // ADR-0072: paths are known statically, so the reference is rejected
+    // by validation before any step is planned.
+    assert_eq!(payload["error"], json!("invalid_arguments"));
     assert!(
         payload["message"]
             .as_str()
             .unwrap()
-            .contains("different path"),
+            .contains("different file"),
         "path binding must be the reported cause: {}",
         payload["message"]
     );
-    assert_eq!(payload["completed_steps"], json!(["r1"]));
-    assert_eq!(payload["recovery_required"], json!([]));
-    assert_eq!(payload["status"], json!("not_committed"));
     assert_eq!(
         std::fs::read(&target).unwrap(),
         b"other-content\n".to_vec(),
@@ -535,11 +557,12 @@ fn t7_cross_file_reference_fails_closed_without_writes() {
     let _ = std::fs::remove_dir_all(&work);
 }
 
-/// T8 (audit round 3): authority from a find read covers the matched span,
-/// not its context lines - an anchor in a context line is out of scope while
-/// an anchor inside the match stays in scope.
+/// T8 (ADR-0072, replacing the audit round-3 scope rule): a find read pins
+/// the file state for the write that references it. Its matched span and
+/// context lines are not an authority boundary - a unique anchor on a
+/// context line is edited exactly like one inside the match.
 #[test]
-fn t8_find_context_lines_grant_no_authority() {
+fn t8_find_context_lines_are_editable_under_revision_threading() {
     let work = workspace("t8");
     let target = work.join("t.txt");
     std::fs::write(&target, "match-here\ncontext-one\ncontext-two\n").unwrap();
@@ -555,12 +578,12 @@ fn t8_find_context_lines_grant_no_authority() {
              "new": "edited\n", "revision_of": "r1"}},
         ]}),
     );
-    assert!(error, "context-line anchor must be out of scope");
-    assert_eq!(payload["error"], json!("successor_proof_out_of_scope"));
+    // ADR-0072: the read step pins the file state; its window is not an
+    // authority boundary, so a unique anchor on a context line is edited.
+    assert!(!error, "context-line anchor must succeed: {payload}");
     assert_eq!(
         std::fs::read_to_string(&target).unwrap(),
-        "match-here\ncontext-one\ncontext-two\n",
-        "out-of-scope anchor must not write"
+        "match-here\ncontext-one\nedited\n\n"
     );
 
     let (payload, error) = server.call(
@@ -574,7 +597,7 @@ fn t8_find_context_lines_grant_no_authority() {
     assert!(!error, "in-scope anchor must succeed: {payload}");
     assert_eq!(
         std::fs::read_to_string(&target).unwrap(),
-        "matched\ncontext-one\ncontext-two\n"
+        "matched\ncontext-one\nedited\n\n"
     );
     server.shut_down();
     let _ = std::fs::remove_dir_all(&work);
@@ -846,13 +869,12 @@ fn t13_oversized_failures_stay_bounded_and_prevalidated() {
     let _ = std::fs::remove_dir_all(&work);
 }
 
-/// T11 (review issue 2): a patch step attaches successor fields (changed
-/// span plus proof material) like every other write, so later steps can
-/// chain onto the patch's produced lines, mint_proof works, and out-of
-/// scope anchors - including untouched middle lines between hunks - stay
-/// rejected.
+/// T11 (review issue 2, amended by ADR-0072): a patch step reports its
+/// changed span like every other write, later steps chain onto it, and
+/// mint_proof still mints for a patch. Chained anchors are no longer
+/// limited to the patch's produced lines.
 #[test]
-fn t11_patch_steps_carry_scope_credentials() {
+fn t11_patch_steps_chain_and_mint() {
     let work = workspace("t11");
     let target = work.join("p.txt");
     let target_arg = path_argument(&target);
@@ -929,9 +951,11 @@ fn t11_patch_steps_carry_scope_credentials() {
              "new": "TWO", "revision_of": "p"}},
         ]}),
     );
-    assert!(error, "untouched-line anchor must fail");
-    assert_eq!(payload["error"], json!("successor_proof_out_of_scope"));
-    assert_eq!(payload["completed_steps"], json!(["r", "p"]));
+    assert!(
+        !error,
+        "untouched-line anchor is editable (ADR-0072): {payload}"
+    );
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "ONE\nTWO\n");
 
     // D: a multi-hunk patch grants exactly its produced window - the
     // untouched middle line between hunks is produced, digest-verified
@@ -973,8 +997,63 @@ fn t11_patch_steps_carry_scope_credentials() {
              "new": "TAIL", "revision_of": "p"}},
         ]}),
     );
-    assert!(error, "an anchor outside the produced window must fail");
-    assert_eq!(payload["error"], json!("successor_proof_out_of_scope"));
+    assert!(
+        !error,
+        "an anchor outside the patched window chains too: {payload}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&target).unwrap(),
+        "aa\nMID\nbb\nTAIL\n"
+    );
+    server.shut_down();
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+/// T14 (A86, ADR-0072): the two field shapes that failed on 2026-11-30 and
+/// 2026-12-01. A batch-internal read is never truncated by the response
+/// budget, so a full-file or wide-range read step on a large file still
+/// authorizes its writes; and several writes may reference the same read.
+#[test]
+fn t14_large_file_reads_and_shared_references_work() {
+    let work = workspace("t14");
+    let target = work.join("big.txt");
+    let mut body = String::new();
+    for index in 0..4000 {
+        body.push_str(&format!("row {index:05} of the regression fixture file\n"));
+    }
+    std::fs::write(&target, &body).unwrap();
+    let target_arg = path_argument(&target);
+
+    let mut server = Server::spawn();
+    server.initialize();
+    let (payload, error) = server.call(
+        "uni_edit_batch",
+        json!({"steps": [
+            {"id": "h1", "read": {"file": target_arg}},
+            {"id": "h1w", "replace": {"file": target_arg,
+             "old": "row 00003 of the regression fixture file\n",
+             "new": "row 00003 edited\n", "revision_of": "h1"}},
+            {"id": "h2w", "replace": {"file": target_arg,
+             "old": "row 03990 of the regression fixture file\n",
+             "new": "row 03990 edited\n", "revision_of": "h1"}},
+            {"id": "r", "read": {"file": target_arg, "lines": "1000-3999"}},
+            {"id": "p", "patch": {"file": target_arg,
+             "diff": "@@ -3999,1 +3999,1 @@\n-row 03998 of the regression fixture file\n+row 03998 patched\n",
+             "revision_of": "r"}},
+        ]}),
+    );
+    assert!(!error, "field shapes must succeed: {payload}");
+    let steps = payload["steps"].as_array().unwrap();
+    assert_eq!(steps[0]["lines"], json!(4000), "full read is not truncated");
+    assert_eq!(
+        steps[3]["lines"],
+        json!(3000),
+        "wide range is not truncated"
+    );
+    let after = std::fs::read_to_string(&target).unwrap();
+    assert!(after.contains("row 00003 edited\n"));
+    assert!(after.contains("row 03990 edited\n"));
+    assert!(after.contains("row 03998 patched\n"));
     server.shut_down();
     let _ = std::fs::remove_dir_all(&work);
 }

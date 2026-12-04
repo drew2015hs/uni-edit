@@ -4,6 +4,14 @@ Implementation-ready specification. All design decisions are already
 made; follow this document mechanically. When something is ambiguous,
 fail closed and prefer the behavior of the existing tool it mirrors.
 
+> Amended 2026-12-05 by ADR-0072 (A86). Sections 3 and 4 below describe the
+> original v1 and are kept as history. Current behavior: every step is
+> planned in memory and each changed file is published once (a failing step
+> writes nothing); `revision_of` names an earlier step on the same file and
+> carries no line scope; read steps are never truncated; replace steps
+> accept `occurrence`; failures add `failed_step`. The "usage shapes" note
+> about chaining only onto produced lines no longer applies.
+
 ## 1. Goal and non-goals
 
 Goal: one new typed-MCP tool `uni_edit_batch` that runs an ordered step
