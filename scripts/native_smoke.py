@@ -195,6 +195,37 @@ def certify_functional(
     }
 
 
+def typed_payload(response: dict[str, object]) -> object:
+    """Return the payload of a typed tool result in any content mode.
+
+    ADR-0074: the default `text` mode sends no structuredContent; the first
+    line of content[0].text is a JSON object - the read metadata line, or the
+    whole compact payload of every other result.
+    """
+    result = response.get("result")
+    if not isinstance(result, dict):
+        return None
+    structured = result.get("structuredContent")
+    if isinstance(structured, dict):
+        return structured
+    content = result.get("content")
+    if not isinstance(content, list) or not content:
+        return None
+    first = content[0]
+    text = first.get("text") if isinstance(first, dict) else None
+    if not isinstance(text, str) or not text:
+        return None
+    try:
+        return json.loads(text.splitlines()[0])
+    except ValueError:
+        return None
+
+
+def typed_is_error(response: dict[str, object]) -> bool:
+    result = response.get("result")
+    return isinstance(result, dict) and result.get("isError") is True
+
+
 def certify_typed(bin_dir: Path, environment: dict[str, str]) -> dict[str, object]:
     suffix = ".exe" if os.name == "nt" else ""
     mcp = bin_dir / f"uni-edit-mcp{suffix}"
@@ -260,17 +291,17 @@ def certify_typed(bin_dir: Path, environment: dict[str, str]) -> dict[str, objec
         if handshake.get("result", {}).get("serverInfo", {}).get("name") != "uni-edit":
             raise CertificationError("typed handshake returned unexpected server info")
 
-        absolute_payload = absolute_read.get("result", {}).get("structuredContent")
-        if not isinstance(absolute_payload, dict) or absolute_read.get("result", {}).get("isError"):
+        absolute_payload = typed_payload(absolute_read)
+        if not isinstance(absolute_payload, dict) or typed_is_error(absolute_read):
             raise CertificationError(f"typed absolute read failed: {absolute_read!r}")
         revision = absolute_payload.get("revision")
         if not isinstance(revision, str) or len(revision) != 64:
             raise CertificationError("typed absolute read omitted a SHA-256 revision")
 
-        relative_payload = relative_read.get("result", {}).get("structuredContent")
+        relative_payload = typed_payload(relative_read)
         if (
             not isinstance(relative_payload, dict)
-            or relative_read.get("result", {}).get("isError") is not True
+            or not typed_is_error(relative_read)
             or relative_payload.get("error") != "relative_path_rejected"
         ):
             raise CertificationError(
@@ -309,10 +340,10 @@ def certify_typed(bin_dir: Path, environment: dict[str, str]) -> dict[str, objec
             replace_response = json.loads(completed.stdout.decode("utf-8").splitlines()[0])
         except (ValueError, IndexError, UnicodeDecodeError) as error:
             raise CertificationError(f"typed replace smoke produced no JSON: {error}") from error
-        replace_payload = replace_response.get("result", {}).get("structuredContent")
+        replace_payload = typed_payload(replace_response)
         if (
             not isinstance(replace_payload, dict)
-            or replace_response.get("result", {}).get("isError")
+            or typed_is_error(replace_response)
             or replace_payload.get("ok") is not True
             or target.read_bytes() != b"after\n"
         ):

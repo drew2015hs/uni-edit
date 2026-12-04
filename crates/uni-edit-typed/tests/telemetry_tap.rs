@@ -24,8 +24,13 @@ struct Server {
 impl Server {
     fn spawn(telemetry_dir: &str) -> Self {
         let mut command = Command::new(env!("CARGO_BIN_EXE_uni-edit-mcp"));
+        // The suite asserts on structuredContent, so it pins the `summary`
+        // content mode (ADR-0074).
         command
             .env("UNI_EDIT_TELEMETRY", format!("ndjson:{telemetry_dir}"))
+            .env("UNI_EDIT_TYPED_CONTENT", "summary")
+            .env_remove("UNI_EDIT_TYPED_LEGACY_TEXT")
+            .env_remove("UNI_EDIT_TYPED_MAX_CONTENT_BYTES")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());

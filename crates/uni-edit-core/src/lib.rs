@@ -69,6 +69,16 @@ impl UniEditError {
 
 pub type UeResult<T> = Result<T, UniEditError>;
 
+/// Measures the final output shape of a candidate read payload as
+/// `(bytes, estimated tokens)`. The typed MCP surface supplies one so that
+/// `max_bytes` / `max_tokens` bound what it actually returns (ADR-0074);
+/// the CLI leaves it unset and meters its compact `--agent` JSON line.
+pub type ReadMeter = std::sync::Arc<
+    dyn Fn(&serde_json::Map<String, serde_json::Value>, &profile::FileProfile) -> (usize, usize)
+        + Send
+        + Sync,
+>;
+
 #[derive(Default, Clone)]
 pub struct ReadArgs {
     pub file: Option<String>,
@@ -84,4 +94,10 @@ pub struct ReadArgs {
     pub narrowing: crate::narrowing::FindNarrowing,
     pub agent: bool,
     pub json: bool,
+    /// Output-shape meter for budgeted `agent` reads; `None` meters the
+    /// compact agent JSON line.
+    pub meter: Option<ReadMeter>,
+    /// Upper bound applied to this read's byte limit, including the limit
+    /// embedded in a continuation token (ADR-0074).
+    pub max_bytes_ceiling: Option<i64>,
 }

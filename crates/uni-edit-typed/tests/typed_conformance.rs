@@ -3,7 +3,14 @@
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use uni_edit_typed::handle_line;
+use uni_edit_typed::{ContentMode, Settings, handle_line, handle_line_with};
+
+/// This suite asserts on `structuredContent`, so it pins the `summary`
+/// content mode instead of the process environment (ADR-0074).
+const SUMMARY: Settings = Settings {
+    content: ContentMode::Summary,
+    max_content_bytes: None,
+};
 
 static TEMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -36,7 +43,7 @@ impl Workspace {
     }
 
     fn raw_call(&self, request: &Value) -> (Value, bool) {
-        let line = handle_line(&request.to_string()).expect("request must answer");
+        let line = handle_line_with(&request.to_string(), &SUMMARY).expect("request must answer");
         let response: Value = serde_json::from_str(&line).unwrap();
         let result = response.get("result").expect("tools/call result");
         let payload = result

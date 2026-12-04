@@ -5,7 +5,7 @@ use crate::config::{self, Config, Rule};
 use crate::jsonu;
 use crate::match_report::{MAX_FIND_MATCH_LOCATIONS, compact_match_locations};
 use crate::profile::{self, FileProfile, LoadedFile};
-use crate::{ReadArgs, UeResult, UniEditError};
+use crate::{ReadArgs, ReadMeter, UeResult, UniEditError};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::{Map, Value, json};
@@ -79,7 +79,12 @@ fn read_output_inner(args: ReadArgs, preloaded: Option<LoadedFile>) -> UeResult<
         if !(args.agent || args.json) {
             return Err(invalid_arguments("--continue requires --agent or --json"));
         }
-        let outcome = continue_read(token, args.agent)?;
+        let outcome = continue_read(
+            token,
+            args.agent,
+            args.meter.as_ref(),
+            args.max_bytes_ceiling,
+        )?;
         return Ok(ReadOutput {
             outcome,
             agent: args.agent,
@@ -118,6 +123,9 @@ fn read_output_inner(args: ReadArgs, preloaded: Option<LoadedFile>) -> UeResult<
             max_tokens = Some(DEFAULT_AGENT_MAX_READ_TOKENS);
         }
     }
+    if let Some(ceiling) = args.max_bytes_ceiling {
+        max_bytes = Some(max_bytes.map_or(ceiling, |limit| limit.min(ceiling)));
+    }
 
     validate_read_selection(
         line_start,
@@ -143,6 +151,7 @@ fn read_output_inner(args: ReadArgs, preloaded: Option<LoadedFile>) -> UeResult<
             max_tokens,
             args.agent,
             &args.narrowing,
+            args.meter.as_ref(),
         )?
     } else {
         let continuation_config = config_path
@@ -157,6 +166,7 @@ fn read_output_inner(args: ReadArgs, preloaded: Option<LoadedFile>) -> UeResult<
             continuation_config,
             false,
             args.agent,
+            args.meter.as_ref(),
         )?
     };
     Ok(ReadOutput {
@@ -426,6 +436,7 @@ fn read_loaded_linear(
     continuation_config: Option<PathBuf>,
     continuing: bool,
     metered: bool,
+    meter: Option<&ReadMeter>,
 ) -> UeResult<ReadOutcome> {
     let mut data = loaded.profile.to_map();
     let selected_text: String;
@@ -471,6 +482,7 @@ fn read_loaded_linear(
             max_tokens,
             continuation_config.as_ref(),
             continuing,
+            meter,
         );
     }
 
@@ -538,6 +550,7 @@ fn envelope_bounded_linear_result(
     max_tokens: Option<i64>,
     continuation_config: Option<&PathBuf>,
     continuing: bool,
+    custom_meter: Option<&ReadMeter>,
 ) -> UeResult<ReadOutcome> {
     let selected_lines = split_text_lines(selected_text);
     let total_lines = selected_lines.len();
@@ -559,6 +572,9 @@ fn envelope_bounded_linear_result(
         )
     };
     let meter = |candidate: &Map<String, Value>| -> (usize, usize) {
+        if let Some(custom) = custom_meter {
+            return custom(candidate, &loaded.profile);
+        }
         let projected = agent_read_result(candidate, &loaded.profile);
         jsonu::compact_json_line_metrics(&Value::Object(projected))
     };
@@ -1001,6 +1017,7 @@ fn read_literal_context(
     max_tokens: Option<i64>,
     metered: bool,
     narrowing: &crate::narrowing::FindNarrowing,
+    meter: Option<&ReadMeter>,
 ) -> UeResult<ReadOutcome> {
     validate_read_limits(max_bytes, max_tokens)?;
     crate::narrowing::validate_find_narrowing(narrowing)?;
@@ -1132,6 +1149,7 @@ fn read_literal_context(
             match_count,
             max_bytes,
             max_tokens,
+            meter,
         );
     }
 
@@ -1182,6 +1200,7 @@ fn envelope_bounded_literal_result(
     match_count: usize,
     max_bytes: Option<i64>,
     max_tokens: Option<i64>,
+    custom_meter: Option<&ReadMeter>,
 ) -> UeResult<ReadOutcome> {
     let requested_start = 0usize;
     let requested_end = layout.spans.len() - 1;
@@ -1202,6 +1221,9 @@ fn envelope_bounded_literal_result(
             )
         };
     let meter = |candidate: &Map<String, Value>| -> (usize, usize) {
+        if let Some(custom) = custom_meter {
+            return custom(candidate, &loaded.profile);
+        }
         let projected = agent_read_result(candidate, &loaded.profile);
         jsonu::compact_json_line_metrics(&Value::Object(projected))
     };
@@ -1779,7 +1801,12 @@ fn decode_read_continuation(token: &str) -> UeResult<ReadContinuation> {
     })
 }
 
-fn continue_read(token: &str, metered: bool) -> UeResult<ReadOutcome> {
+fn continue_read(
+    token: &str,
+    metered: bool,
+    meter: Option<&ReadMeter>,
+    max_bytes_ceiling: Option<i64>,
+) -> UeResult<ReadOutcome> {
     let continuation = decode_read_continuation(token)?;
     let requested_scope = if metered { "compact" } else { "content" };
     if continuation.budget_scope != requested_scope {
@@ -1843,15 +1870,24 @@ fn continue_read(token: &str, metered: bool) -> UeResult<ReadOutcome> {
     }
 
     let loaded = profile::load_raw_file(path, raw, loaded_config, rule)?;
+    let max_bytes = match max_bytes_ceiling {
+        Some(ceiling) => Some(
+            continuation
+                .max_bytes
+                .map_or(ceiling, |limit| limit.min(ceiling)),
+        ),
+        None => continuation.max_bytes,
+    };
     read_loaded_linear(
         loaded,
         Some(continuation.line_start),
         Some(continuation.line_end),
-        continuation.max_bytes,
+        max_bytes,
         continuation.max_tokens,
         continuation.config_path.clone(),
         true,
         metered,
+        meter,
     )
 }
 

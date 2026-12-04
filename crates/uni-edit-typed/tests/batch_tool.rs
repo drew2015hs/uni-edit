@@ -34,7 +34,17 @@ impl Server {
     /// telemetry).
     fn spawn_with_envs(extra: Option<(&str, String)>) -> Self {
         let mut command = Command::new(env!("CARGO_BIN_EXE_uni-edit-mcp"));
+        // The suite asserts on structuredContent, so it pins the `summary`
+        // content mode (ADR-0074). A test that sets the legacy variable or
+        // a mode of its own replaces the pin.
+        command
+            .env("UNI_EDIT_TYPED_CONTENT", "summary")
+            .env_remove("UNI_EDIT_TYPED_LEGACY_TEXT")
+            .env_remove("UNI_EDIT_TYPED_MAX_CONTENT_BYTES");
         if let Some((key, value)) = extra {
+            if key == "UNI_EDIT_TYPED_LEGACY_TEXT" {
+                command.env_remove("UNI_EDIT_TYPED_CONTENT");
+            }
             command.env(key, value);
         }
         command

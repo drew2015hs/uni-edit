@@ -818,6 +818,8 @@ impl<'a> Planner<'a> {
                     narrowing: FindNarrowing::default(),
                     agent: true,
                     json: false,
+                    meter: None,
+                    max_bytes_ceiling: None,
                 };
                 let output =
                     read::read_output_for_loaded(self.plans[index].state.clone(), read_args)?;

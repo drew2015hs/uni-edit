@@ -392,5 +392,12 @@ live status remains in the active register.
     `uni_edit_apply` edits and large replacements are written instead of
     refused; the pre-write estimate measures the typed projection;
     `uni_edit_read` mints selection tokens only on `mint_token: true`.
+- [x] Text is the default result channel and reads page to fit the host (A89, ADR-0074)
+  - Complete 2026-12-05: `UNI_EDIT_TYPED_CONTENT` = `text` (default, one
+    complete channel) / `json` / `summary`; text-mode reads are a JSON
+    metadata line plus `NUMBER|text` lines with an exact-JSON fallback;
+    typed reads are budgeted by the serialized result, honor
+    `UNI_EDIT_TYPED_MAX_CONTENT_BYTES`, and page instead of failing with
+    `response_too_large`.
 
 Each checked item requires focused tests, relevant full regression, an ADR or ADR amendment, documentation/status updates, and a dedicated commit.

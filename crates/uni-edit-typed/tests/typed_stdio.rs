@@ -27,7 +27,17 @@ impl Server {
 
     fn spawn_with_env(extra_env: &[(&str, &str)]) -> Self {
         let mut command = Command::new(env!("CARGO_BIN_EXE_uni-edit-mcp"));
+        // The suite asserts on structuredContent, so it pins the `summary`
+        // content mode (ADR-0074). A test that sets the legacy variable or
+        // a mode of its own replaces the pin.
+        command
+            .env("UNI_EDIT_TYPED_CONTENT", "summary")
+            .env_remove("UNI_EDIT_TYPED_LEGACY_TEXT")
+            .env_remove("UNI_EDIT_TYPED_MAX_CONTENT_BYTES");
         for (key, value) in extra_env {
+            if *key == "UNI_EDIT_TYPED_LEGACY_TEXT" {
+                command.env_remove("UNI_EDIT_TYPED_CONTENT");
+            }
             command.env(key, value);
         }
         let mut child = command
@@ -233,7 +243,9 @@ fn continuation_read_mints_a_token_that_edits_without_re_path() {
 
     let (first, is_error) = server.result_of(
         "uni_edit_read",
-        json!({"file": workspace.abs("a.txt"), "max_bytes": 1400}),
+        // ADR-0074: max_bytes bounds the whole serialized result, including
+        // the selection token the continuation page is asked to mint.
+        json!({"file": workspace.abs("a.txt"), "max_bytes": 3000}),
     );
     assert!(!is_error, "{first}");
     assert_eq!(first["truncated"], json!(true));
@@ -783,9 +795,11 @@ fn run_workflow(workflow: &str) -> (usize, u128, usize) {
 }
 
 #[test]
-fn content_text_is_a_one_line_summary_and_legacy_text_restores_the_json() {
-    // A80/P4: modern clients read structuredContent, so content[0].text is a
-    // one-line summary; UNI_EDIT_TYPED_LEGACY_TEXT=1 restores the full copy.
+fn summary_mode_content_text_is_one_line_and_legacy_text_restores_the_json() {
+    // A80/P4, amended by ADR-0074: in the `summary` content mode (pinned by
+    // this suite; no longer the default) content[0].text is a one-line
+    // summary for hosts that forward structuredContent to the model.
+    // UNI_EDIT_TYPED_LEGACY_TEXT=1 still selects the full JSON copy.
     let mut server = Server::spawn();
     let workspace = Workspace::new("content-summary");
     std::fs::write(workspace.file("a.txt"), "alpha\nbeta\ngamma\n").unwrap();

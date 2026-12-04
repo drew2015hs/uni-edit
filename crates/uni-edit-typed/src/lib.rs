@@ -32,9 +32,71 @@ pub const PROTOCOL_VERSION: &str = "2025-06-18";
 pub const SERVER_NAME: &str = "uni-edit";
 pub const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Handle one incoming JSON-RPC line. Returns the JSON-RPC response line,
-/// or None for notifications and unparsable noise.
+/// How tool results are carried to the host (ADR-0074).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContentMode {
+    /// `content[0].text` is the single complete channel and no
+    /// `structuredContent` is sent: a read is one JSON metadata line
+    /// followed by numbered lines, every other result is the compact JSON
+    /// payload. Works on hosts that forward only `content` and on hosts
+    /// that prefer `structuredContent` when it is present.
+    Text,
+    /// The complete payload in `structuredContent` and again as compact
+    /// JSON in `content[0].text` (the former `UNI_EDIT_TYPED_LEGACY_TEXT=1`).
+    Json,
+    /// The complete payload in `structuredContent` plus a one-line summary
+    /// in `content[0].text` (the A80 default), for hosts known to forward
+    /// `structuredContent` to the model.
+    Summary,
+}
+
+/// Smallest accepted host result cap: room for the metadata line, a
+/// continuation token, and at least one ordinary line.
+pub const MIN_CONTENT_CAP_BYTES: usize = 2048;
+
+/// Result-channel settings of one server process (ADR-0074).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Settings {
+    pub content: ContentMode,
+    /// Upper bound in bytes for one serialized `uni_edit_read` result. A
+    /// read returns fewer lines plus a continuation instead of exceeding it.
+    pub max_content_bytes: Option<usize>,
+}
+
+impl Settings {
+    /// `UNI_EDIT_TYPED_CONTENT` selects `text` (default), `json`, or
+    /// `summary`; the older `UNI_EDIT_TYPED_LEGACY_TEXT=1` still selects
+    /// `json`. `UNI_EDIT_TYPED_MAX_CONTENT_BYTES` sets the host result cap.
+    pub fn from_env() -> Self {
+        let legacy =
+            std::env::var_os("UNI_EDIT_TYPED_LEGACY_TEXT").is_some_and(|value| value == "1");
+        let content = match std::env::var("UNI_EDIT_TYPED_CONTENT").ok().as_deref() {
+            Some("text") => ContentMode::Text,
+            Some("json") => ContentMode::Json,
+            Some("summary") => ContentMode::Summary,
+            _ if legacy => ContentMode::Json,
+            _ => ContentMode::Text,
+        };
+        let max_content_bytes = std::env::var("UNI_EDIT_TYPED_MAX_CONTENT_BYTES")
+            .ok()
+            .and_then(|value| value.trim().parse::<usize>().ok())
+            .map(|value| value.max(MIN_CONTENT_CAP_BYTES));
+        Settings {
+            content,
+            max_content_bytes,
+        }
+    }
+}
+
+/// Handle one incoming JSON-RPC line with the process environment's
+/// result-channel settings. Returns the JSON-RPC response line, or None for
+/// notifications and unparsable noise.
 pub fn handle_line(line: &str) -> Option<String> {
+    handle_line_with(line, &Settings::from_env())
+}
+
+/// `handle_line` with explicit result-channel settings.
+pub fn handle_line_with(line: &str, settings: &Settings) -> Option<String> {
     let message: Value = match serde_json::from_str(line) {
         Ok(value) => value,
         Err(_) => {
@@ -59,7 +121,7 @@ pub fn handle_line(line: &str) -> Option<String> {
         }
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({"tools": tool_definitions()})),
-        "tools/call" => tools_call(message.get("params")),
+        "tools/call" => tools_call(message.get("params"), settings),
         other => Err(error_message(
             id.clone(),
             -32601,
@@ -84,7 +146,7 @@ fn error_message(id: Value, code: i64, message: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
 }
 
-fn tools_call(params: Option<&Value>) -> Result<Value, Value> {
+fn tools_call(params: Option<&Value>, settings: &Settings) -> Result<Value, Value> {
     let params = params
         .and_then(Value::as_object)
         .ok_or_else(|| error_message(Value::Null, -32602, "tools/call requires params"))?;
@@ -98,20 +160,27 @@ fn tools_call(params: Option<&Value>) -> Result<Value, Value> {
         .and_then(Value::as_object)
         .unwrap_or(&empty);
     let started = std::time::Instant::now();
-    let executed = dispatch_tool(name, arguments).and_then(|(payload, exit)| {
-        // Backstop for read/preview/diagnostic results: the frozen E0 typed
-        // result budget applies to every response. Write paths enforce the
-        // budget before publication; nothing can have been written when a
-        // non-write result is rejected here.
-        let result = tool_result(payload, exit);
-        enforce_result_budget(&result)?;
-        Ok(result)
-    });
-    let result = match executed {
-        Ok(result) => result,
-        Err(error) => tool_result(error_json(&error), 1),
+    let (mut payload, mut exit) = match dispatch_tool(name, arguments, settings) {
+        Ok(executed) => executed,
+        Err(error) => (error_json(&error), 1),
     };
-    record_call(name, arguments, &result, started.elapsed().as_millis());
+    let mut result = render_result(name, &payload, exit, settings.content);
+    // Backstop for preview/diagnostic results: the frozen E0 typed result
+    // budget applies to every response. Reads page to fit and write paths
+    // enforce the budget before publication, so nothing can have been
+    // written when a result is rejected here.
+    if let Err(error) = enforce_result_budget(&result) {
+        payload = error_json(&error);
+        exit = 1;
+        result = render_result(name, &payload, exit, settings.content);
+    }
+    record_call(
+        name,
+        arguments,
+        &payload,
+        exit,
+        started.elapsed().as_millis(),
+    );
     Ok(result)
 }
 
@@ -137,15 +206,18 @@ fn record_session_start(params: Option<&Value>) {
 /// call, extracted from the final result envelope after dispatch. The
 /// whitelist keeps file text, anchors, raw token envelopes, and error
 /// message strings out of the log.
-fn record_call(name: &str, arguments: &Map<String, Value>, result: &Value, duration_ms: u128) {
+fn record_call(
+    name: &str,
+    arguments: &Map<String, Value>,
+    payload: &Value,
+    exit: u8,
+    duration_ms: u128,
+) {
     if !uni_edit_rs::telemetry::enabled() {
         return;
     }
     let empty = Map::new();
-    let payload = result
-        .get("structuredContent")
-        .and_then(Value::as_object)
-        .unwrap_or(&empty);
+    let payload = payload.as_object().unwrap_or(&empty);
     let credential = if arguments.contains_key("successor_proof") {
         uni_edit_rs::telemetry::Credential::SuccessorProof
     } else if arguments.contains_key("candidate_token") {
@@ -220,13 +292,9 @@ fn record_call(name: &str, arguments: &Map<String, Value>, result: &Value, durat
         });
     uni_edit_rs::telemetry::tool_call(uni_edit_rs::telemetry::ToolCallEvent {
         tool: name,
-        // The envelope flag is authoritative: success payloads like reads
-        // carry no `ok` field at all.
-        ok: result
-            .get("isError")
-            .and_then(Value::as_bool)
-            .map(|is_error| !is_error)
-            .unwrap_or(false),
+        // The exit code behind the envelope's isError flag is authoritative:
+        // success payloads like reads carry no `ok` field at all.
+        ok: exit == 0,
         error_code: payload.get("error").and_then(Value::as_str),
         duration_ms,
         path: payload
@@ -258,24 +326,143 @@ fn record_call(name: &str, arguments: &Map<String, Value>, result: &Value, durat
 /// display text for legacy clients, never a data channel.
 const MAX_CONTENT_SUMMARY_BYTES: usize = 195;
 
-fn tool_result(payload: Value, exit: u8) -> Value {
-    let text = if legacy_content_text() {
-        String::from_utf8_lossy(&uni_edit_rs::jsonu::compact_json_line(&payload)).to_string()
+/// Build the MCP tool result for `payload` in the given content mode
+/// (ADR-0074).
+fn render_result(name: &str, payload: &Value, exit: u8, mode: ContentMode) -> Value {
+    match mode {
+        ContentMode::Text => json!({
+            "content": [{"type": "text", "text": model_text(name, payload, exit)}],
+            "isError": exit != 0,
+        }),
+        ContentMode::Json => json!({
+            "content": [{"type": "text", "text": compact_text(payload)}],
+            "structuredContent": payload,
+            "isError": exit != 0,
+        }),
+        ContentMode::Summary => json!({
+            "content": [{"type": "text", "text": content_summary(payload)}],
+            "structuredContent": payload,
+            "isError": exit != 0,
+        }),
+    }
+}
+
+fn compact_text(payload: &Value) -> String {
+    String::from_utf8_lossy(&uni_edit_rs::jsonu::compact_json_line(payload)).to_string()
+}
+
+/// The complete model-oriented text of a result: a successful read as a
+/// metadata line plus numbered lines when that loses nothing, otherwise the
+/// compact JSON payload.
+fn model_text(name: &str, payload: &Value, exit: u8) -> String {
+    if name == "uni_edit_read"
+        && exit == 0
+        && let Some(object) = payload.as_object()
+        && let Some(text) = read_text_projection(object)
+    {
+        return text;
+    }
+    compact_text(payload).trim_end().to_string()
+}
+
+fn split_terminator(line: &str) -> (&str, &str) {
+    if let Some(body) = line.strip_suffix("\r\n") {
+        (body, "\r\n")
+    } else if let Some(body) = line.strip_suffix('\n') {
+        (body, "\n")
+    } else if let Some(body) = line.strip_suffix('\r') {
+        (body, "\r")
     } else {
-        content_summary(&payload)
-    };
-    json!({
-        "content": [{"type": "text", "text": text}],
-        "structuredContent": payload,
-        "isError": exit != 0,
+        (line, "")
+    }
+}
+
+/// True when showing the line as plain text loses nothing: no control
+/// character except TAB, no Unicode line or paragraph separator, no BOM.
+fn is_plain_line(body: &str) -> bool {
+    body.chars().all(|character| {
+        character == '\t'
+            || !(character.is_control()
+                || matches!(character, '\u{2028}' | '\u{2029}' | '\u{feff}'))
     })
 }
 
-/// Legacy opt-out (A80/P4): `UNI_EDIT_TYPED_LEGACY_TEXT=1` restores the full
-/// payload JSON copy in `content[0].text` for clients that predate
-/// structuredContent support. Default off.
-fn legacy_content_text() -> bool {
-    std::env::var_os("UNI_EDIT_TYPED_LEGACY_TEXT").is_some_and(|value| value == "1")
+/// Render a successful read as one JSON metadata line followed by
+/// `NUMBER|text` lines (ADR-0074). The metadata line carries every field of
+/// the payload except the line text, plus the shown line range and the
+/// shared line terminator. Returns None when plain text would lose
+/// information - control characters, Unicode line separators, or line
+/// terminators that differ within the returned range - so the caller falls
+/// back to the exact JSON payload.
+fn read_text_projection(payload: &Map<String, Value>) -> Option<String> {
+    let mut entries: Vec<(i64, &str)> = Vec::new();
+    if let Some(lines) = payload.get("lines").and_then(Value::as_array) {
+        for entry in lines {
+            entries.push((entry.get("number")?.as_i64()?, entry.get("text")?.as_str()?));
+        }
+    } else {
+        let text = payload.get("text")?.as_str()?;
+        for (index, (start, end)) in read::text_line_spans(text).into_iter().enumerate() {
+            entries.push((index as i64 + 1, &text[start..end]));
+        }
+    }
+    let mut newline: Option<&str> = None;
+    let mut final_newline = true;
+    let mut bodies: Vec<(i64, &str)> = Vec::with_capacity(entries.len());
+    for (index, (number, line)) in entries.iter().enumerate() {
+        let (body, terminator) = split_terminator(line);
+        if !is_plain_line(body) {
+            return None;
+        }
+        if terminator.is_empty() {
+            if index + 1 != entries.len() {
+                return None;
+            }
+            final_newline = false;
+        } else {
+            match newline {
+                None => newline = Some(terminator),
+                Some(seen) if seen != terminator => return None,
+                Some(_) => {}
+            }
+        }
+        bodies.push((*number, body));
+    }
+
+    let mut header = Map::new();
+    header.insert(
+        "revision".to_string(),
+        payload.get("revision").cloned().unwrap_or(Value::Null),
+    );
+    let shown = match (bodies.first(), bodies.last()) {
+        (Some((first, _)), Some((last, _))) => format!("{first}-{last}"),
+        _ => String::new(),
+    };
+    header.insert("lines".to_string(), json!(shown));
+    if let Some(terminator) = newline {
+        let name = match terminator {
+            "\r\n" => "crlf",
+            "\r" => "cr",
+            _ => "lf",
+        };
+        header.insert("newline".to_string(), json!(name));
+    }
+    if !final_newline {
+        header.insert("final_newline".to_string(), json!(false));
+    }
+    for (key, value) in payload {
+        if !matches!(key.as_str(), "revision" | "lines" | "text") {
+            header.insert(key.clone(), value.clone());
+        }
+    }
+    let mut rendered = compact_text(&Value::Object(header)).trim_end().to_string();
+    for (number, body) in bodies {
+        rendered.push('\n');
+        rendered.push_str(&number.to_string());
+        rendered.push('|');
+        rendered.push_str(body);
+    }
+    Some(rendered)
 }
 
 /// One-line summary derived from the payload: modern clients read
@@ -388,10 +575,134 @@ fn error_json(error: &UniEditError) -> Value {
     Value::Object(payload)
 }
 
+/// Bytes kept free for the `{"jsonrpc":"2.0","id":...,"result":...}` wrapper
+/// around a tool result.
+const JSON_RPC_WRAPPER_RESERVE: usize = 64;
+
+/// Largest serialized `uni_edit_read` result this server returns: the
+/// frozen typed result budget less the JSON-RPC wrapper, lowered to the
+/// host result cap when one is configured (ADR-0074).
+fn read_result_ceiling(settings: &Settings) -> i64 {
+    let wire = MAX_TYPED_RESULT_BYTES - JSON_RPC_WRAPPER_RESERVE;
+    settings.max_content_bytes.map_or(wire, |cap| cap.min(wire)) as i64
+}
+
+/// Typed wording for continuing a truncated linear read; the core wording
+/// names CLI flags.
+fn typed_read_next_action(payload: &Map<String, Value>, ceiling: i64) -> Option<String> {
+    if payload.get("truncated") != Some(&json!(true)) || payload.contains_key("selected") {
+        return None;
+    }
+    let next_line = payload.get("next_line")?.as_i64()?;
+    let returned = payload.get("returned")?.get("lines")?.as_i64()?;
+    if returned == 0 {
+        return Some(format!(
+            "No complete line fits at line {next_line}. Call uni_edit_read with lines \"{next_line}-{next_line}\" and a higher max_bytes or max_tokens; this server returns at most {ceiling} bytes per read."
+        ));
+    }
+    if payload
+        .get("continuation")
+        .is_some_and(|value| !value.is_null())
+    {
+        return Some(
+            "More lines follow. Call uni_edit_read with only the continuation value: {\"continuation\": \"...\"}."
+                .to_string(),
+        );
+    }
+    let total = payload.get("total")?.get("lines")?.as_i64()?;
+    let last = next_line + total - returned - 1;
+    Some(format!(
+        "More lines follow. Call uni_edit_read with lines \"{next_line}-{last}\", or with find when the exact target literal is known."
+    ))
+}
+
+/// Typed presentation of a read payload (ADR-0074): typed continuation
+/// wording, the resolved path, and the bulky `lines` / `text` field moved
+/// last so truncation metadata survives a host that cuts the result.
+fn shape_read_payload(
+    mut payload: Map<String, Value>,
+    resolved: Option<&Path>,
+    ceiling: i64,
+) -> Map<String, Value> {
+    if let Some(action) = typed_read_next_action(&payload, ceiling) {
+        payload.insert("next_action".to_string(), json!(action));
+    }
+    if let Some(path) = resolved {
+        payload.insert("resolved_path".to_string(), json!(display_resolved(path)));
+    }
+    for key in ["lines", "text"] {
+        if let Some(value) = payload.shift_remove(key) {
+            payload.insert(key.to_string(), value);
+        }
+    }
+    payload
+}
+
+/// What one `uni_edit_read` call needs to turn a core read payload into
+/// the payload this surface returns.
+#[derive(Clone)]
+struct ReadContext {
+    file: Option<PathBuf>,
+    config_path: Option<PathBuf>,
+    continuation: Option<String>,
+    mint_token: bool,
+    ceiling: i64,
+}
+
+/// The typed read payload for a core read payload: agent projection, the
+/// selection token when one was requested, then the typed presentation.
+/// The meter and the final result both go through this function, so the
+/// budgeted shape is exactly the returned shape.
+fn typed_read_payload(
+    raw: &Map<String, Value>,
+    file_profile: &profile::FileProfile,
+    context: &ReadContext,
+) -> Map<String, Value> {
+    let mut payload = read::agent_read_result(raw, file_profile);
+    // ADR-0073: a selection token is minted only on request. Field telemetry
+    // showed 230 emitted and none consumed, at about 640 bytes per read; the
+    // returned revision already authorizes the next write via expect_hash.
+    if context.mint_token
+        && let Ok(Some(token)) = mint_read_token(
+            context.file.as_deref(),
+            context.config_path.as_ref(),
+            context.continuation.as_deref(),
+            raw,
+            file_profile,
+        )
+    {
+        payload.insert("selection_token".to_string(), json!(token));
+    }
+    shape_read_payload(payload, context.file.as_deref(), context.ceiling)
+}
+
+/// Meter a candidate read by what this surface actually returns for it:
+/// the serialized tool result in bytes and the model-facing text in
+/// estimated tokens (ADR-0074).
+fn typed_read_meter(context: ReadContext, mode: ContentMode) -> uni_edit_rs::ReadMeter {
+    std::sync::Arc::new(
+        move |candidate: &Map<String, Value>, file_profile: &profile::FileProfile| {
+            let payload = Value::Object(typed_read_payload(candidate, file_profile, &context));
+            let result = render_result("uni_edit_read", &payload, 0, mode);
+            let wire = uni_edit_rs::jsonu::compact_json_line(&result).len();
+            let tokens = match mode {
+                ContentMode::Summary => uni_edit_rs::jsonu::compact_json_line_metrics(&payload).1,
+                ContentMode::Text | ContentMode::Json => {
+                    let text = result["content"][0]["text"].as_str().unwrap_or_default();
+                    uni_edit_rs::jsonu::estimate_read_tokens_from_counts(
+                        text.len(),
+                        text.chars().count(),
+                    )
+                }
+            };
+            (wire, tokens)
+        },
+    )
+}
+
 /// Frozen E0 typed result budget: the full JSON-RPC response line
-/// (corpus/typed_contract.json). Since A80/P4 the line carries the payload
-/// once plus a one-line summary (or a legacy full copy under
-/// UNI_EDIT_TYPED_LEGACY_TEXT=1), so the same budget strictly widened.
+/// (corpus/typed_contract.json). The line carries the payload once in the
+/// `text` and `summary` content modes and twice in `json` mode (ADR-0074).
 pub const MAX_TYPED_RESULT_BYTES: usize = 65_536;
 
 fn enforce_result_budget(result: &Value) -> UeResult<()> {
@@ -557,7 +868,11 @@ fn reject_relative_spec_targets(spec_text: &str) -> UeResult<()> {
     Ok(())
 }
 
-fn dispatch_tool(name: &str, args: &Map<String, Value>) -> UeResult<(Value, u8)> {
+fn dispatch_tool(
+    name: &str,
+    args: &Map<String, Value>,
+    settings: &Settings,
+) -> UeResult<(Value, u8)> {
     let allowed: &[&str] = match name {
         "uni_edit_read" => &[
             "file",
@@ -630,14 +945,14 @@ fn dispatch_tool(name: &str, args: &Map<String, Value>) -> UeResult<(Value, u8)>
     };
     reject_unknown_args(args, allowed)?;
     match name {
-        "uni_edit_read" => tool_read(args),
+        "uni_edit_read" => tool_read(args, settings),
         "uni_edit_create" => tool_create(args),
         "uni_edit_replace" => tool_replace(args),
         "uni_edit_patch" => tool_patch(args),
         "uni_edit_resolve_patch" => tool_resolve_patch(args),
         "uni_edit_apply" => tool_apply(args, false),
         "uni_edit_preview" => tool_apply(args, true),
-        "uni_edit_batch" => tool_batch(args),
+        "uni_edit_batch" => tool_batch(args, settings),
         "uni_edit_verify" => cli_tool(args, "verify", diagnostic_cli::verify_output),
         "uni_edit_explain" => cli_tool(args, "explain", diagnostic_cli::explain_output),
         // A doctor verdict is a finding, not a transport failure: the typed
@@ -647,6 +962,24 @@ fn dispatch_tool(name: &str, args: &Map<String, Value>) -> UeResult<(Value, u8)>
             let mut output = doctor_cli::doctor_output(rest)?;
             output.exit = 0;
             Ok(output)
+        })
+        .map(|(mut payload, exit)| {
+            // ADR-0074: echo how this server process returns results, so a
+            // setup check can confirm the host configuration took effect.
+            if let Some(object) = payload.as_object_mut() {
+                object.insert(
+                    "result_channel".to_string(),
+                    json!({
+                        "content": match settings.content {
+                            ContentMode::Text => "text",
+                            ContentMode::Json => "json",
+                            ContentMode::Summary => "summary",
+                        },
+                        "max_content_bytes": settings.max_content_bytes,
+                    }),
+                );
+            }
+            (payload, exit)
         }),
         "uni_edit_diff" => cli_tool(args, "diff", diff_cli::diff_output),
         _ => Err(UniEditError::new(
@@ -682,7 +1015,7 @@ fn find_narrowing_from_args(
     Ok(narrowing)
 }
 
-fn tool_read(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
+fn tool_read(args: &Map<String, Value>, settings: &Settings) -> UeResult<(Value, u8)> {
     for key in [
         "occurrence",
         "context",
@@ -695,6 +1028,7 @@ fn tool_read(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
     let file = optional_absolute_path("file", args.get("file"))?;
     let config_path = optional_absolute_path("config", args.get("config"))?;
     let mint_token = bool_arg(args, "mint_token")?.unwrap_or(false);
+    let ceiling = read_result_ceiling(settings);
     let insert_before = int_arg(args, "insert_before");
     if let Some(caret_line) = insert_before {
         if caret_line < 1 {
@@ -734,6 +1068,8 @@ fn tool_read(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
             narrowing: Default::default(),
             agent: true,
             json: false,
+            meter: None,
+            max_bytes_ceiling: None,
         };
         let output = match read::read_output(read_args) {
             Ok(output) => output,
@@ -752,6 +1088,8 @@ fn tool_read(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
                     narrowing: Default::default(),
                     agent: true,
                     json: false,
+                    meter: None,
+                    max_bytes_ceiling: None,
                 };
                 read::read_output(fallback)?
             }
@@ -779,6 +1117,13 @@ fn tool_read(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
         return Ok((value, 0));
     }
 
+    let context = ReadContext {
+        file: file.clone(),
+        config_path: config_path.clone(),
+        continuation: string_arg(args, "continuation").map(String::from),
+        mint_token,
+        ceiling,
+    };
     let read_args = ReadArgs {
         file: file.as_ref().map(|path| display_resolved(path)),
         config: config_path.as_ref().map(|path| display_resolved(path)),
@@ -792,27 +1137,16 @@ fn tool_read(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
         narrowing: find_narrowing_from_args(args)?,
         agent: true,
         json: false,
+        // ADR-0074: the limits bound what this surface returns - the
+        // serialized result and its model-facing text - and never exceed
+        // the frozen result budget or the configured host cap, so a read
+        // pages instead of failing with response_too_large.
+        meter: Some(typed_read_meter(context.clone(), settings.content)),
+        max_bytes_ceiling: Some(ceiling),
     };
     let output = read::read_output(read_args)?;
-    let mut payload = read::agent_read_result(&output.outcome.payload, &output.outcome.profile);
-    // ADR-0073: a selection token is minted only on request. Field telemetry
-    // showed 230 emitted and none consumed, at about 640 bytes per read; the
-    // returned revision already authorizes the next write via expect_hash.
-    if mint_token
-        && let Ok(Some(token)) = mint_read_token(
-            file.as_deref(),
-            config_path.as_ref(),
-            string_arg(args, "continuation"),
-            &output,
-        )
-    {
-        payload.insert("selection_token".to_string(), json!(token));
-    }
-    let mut value = Value::Object(payload);
-    if let Some(path) = file.as_ref() {
-        value = with_resolved_path(value, path);
-    }
-    Ok((value, 0))
+    let payload = typed_read_payload(&output.outcome.payload, &output.outcome.profile, &context);
+    Ok((Value::Object(payload), 0))
 }
 
 /// Mint a selection token covering the complete selection the read actually
@@ -828,7 +1162,8 @@ fn mint_read_token(
     file: Option<&Path>,
     config_path: Option<&PathBuf>,
     continuation: Option<&str>,
-    output: &read::ReadOutput,
+    payload: &Map<String, Value>,
+    file_profile: &profile::FileProfile,
 ) -> UeResult<Option<String>> {
     let continuation_target = match (file, continuation) {
         (Some(_), _) => None,
@@ -842,7 +1177,6 @@ fn mint_read_token(
             config_path.map(|value| value.as_path()),
         ),
     };
-    let payload = &output.outcome.payload;
     let truncated = payload.get("truncated").and_then(Value::as_bool) == Some(true);
     let (line_start, line_end, selection_text) =
         if let Some(lines) = payload.get("lines").and_then(Value::as_array) {
@@ -914,7 +1248,7 @@ fn mint_read_token(
         line_start,
         line_end,
         &selection_text,
-        &output.outcome.profile,
+        file_profile,
     )?;
     Ok(Some(token))
 }
@@ -1380,18 +1714,10 @@ fn tool_apply_transactional(
 fn preflight_final_batch_envelope(
     spec: &uni_edit_rs::batch::ValidatedSpec,
     mint_proof: bool,
+    mode: ContentMode,
 ) -> UeResult<()> {
     let payload = Value::Object(uni_edit_rs::batch::worst_case_payload(spec, mint_proof));
-    let text = if legacy_content_text() {
-        String::from_utf8_lossy(&uni_edit_rs::jsonu::compact_json_line(&payload)).to_string()
-    } else {
-        content_summary(&payload)
-    };
-    let result = json!({
-        "content": [{"type": "text", "text": text}],
-        "structuredContent": payload,
-        "isError": false,
-    });
+    let result = render_result("uni_edit_batch", &payload, 0, mode);
     let envelope = json!({"jsonrpc": "2.0", "id": 1, "result": result});
     let size = uni_edit_rs::jsonu::compact_json_line(&envelope).len();
     if size > MAX_TYPED_RESULT_BYTES {
@@ -1408,7 +1734,7 @@ fn preflight_final_batch_envelope(
 /// A83/ADR-0068: server-side batch execution. The whole spec is validated
 /// before anything executes; the core executor threads revision credentials
 /// between steps in process and returns one curated section-5 envelope.
-fn tool_batch(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
+fn tool_batch(args: &Map<String, Value>, settings: &Settings) -> UeResult<(Value, u8)> {
     let config_path = optional_absolute_path("config", args.get("config"))?;
     let mint_proof = bool_arg(args, "mint_proof")?.unwrap_or(false);
     let steps = args.get("steps").ok_or_else(|| {
@@ -1418,7 +1744,7 @@ fn tool_batch(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
         )
     })?;
     let spec = uni_edit_rs::batch::validate_steps(steps)?;
-    preflight_final_batch_envelope(&spec, mint_proof)?;
+    preflight_final_batch_envelope(&spec, mint_proof, settings.content)?;
     let (mut envelope, exit) =
         uni_edit_rs::batch::execute(&spec, config_path.as_ref(), mint_proof)?;
     // Section 6.3: with_resolved_path per file entry. The files keys stay

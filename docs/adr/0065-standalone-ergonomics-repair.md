@@ -2,7 +2,8 @@
 
 ## Status
 
-Accepted (2026-09-18; amended by ADR-0071 on 2026-09-26)
+Accepted (2026-09-18; amended by ADR-0071 on 2026-09-26 and by ADR-0074 on
+2026-12-05)
 
 ## Context
 
@@ -125,3 +126,12 @@ The one-line summary no longer opens with `ok` for a payload that is
 `ok: false` without an `error` code (doctor, verify): it opens with
 `ok=false` and lists non-empty `failures` and `warnings`. Error summaries
 carry `status=<status>` before the message when the payload has one.
+
+## Amendment (2026-12-05, ADR-0074)
+
+The one-line summary is no longer the default. Field sessions showed that
+most hosts forward only `content` text, so the summary default delivered no
+file text to the model. The summary remains available as
+`UNI_EDIT_TYPED_CONTENT=summary` for hosts that forward `structuredContent`;
+the default is the single `text` channel, and `UNI_EDIT_TYPED_LEGACY_TEXT=1`
+selects the `json` mode.
