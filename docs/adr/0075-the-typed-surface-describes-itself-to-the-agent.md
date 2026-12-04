@@ -51,8 +51,8 @@ server instructions show it in every session, with no skill and no listing.
 - The `uni_edit_read` description states the output format of the active
   content mode (ADR-0074).
 
-The listing is 13,124 characters pretty-printed (was 14,537) and 7,796 bytes
-on the wire (was 9,448); the six edit-path tools end at 8,892.
+The listing is 13,125 characters pretty-printed (was 14,537) and 7,797 bytes
+on the wire (was 9,448); the six edit-path tools end at 8,893.
 
 ### Errors say what to do and what is accepted
 
