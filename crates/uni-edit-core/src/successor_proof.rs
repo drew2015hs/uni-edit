@@ -20,6 +20,9 @@ use crate::{UeResult, UniEditError};
 pub const SUCCESSOR_PROOF_PREFIX: &str = "uesp1";
 pub const SUCCESSOR_PROOF_VERSION: i64 = 1;
 pub const MAX_SUCCESSOR_PROOF_BYTES: usize = 512;
+/// Largest produced span echoed back through `changed_range.text`
+/// (ADR-0073). Larger spans report line numbers only.
+pub const MAX_CHANGED_RANGE_ECHO_BYTES: usize = 2048;
 const MAX_SUCCESSOR_PAYLOAD_BYTES: usize = 384;
 
 /// Inclusive 1-based line range covering produced or observed text.
@@ -737,6 +740,28 @@ pub fn attach_successor_fields(
         };
         changed_range.insert("line_start".to_string(), json!(produced.start));
         changed_range.insert("line_end".to_string(), json!(produced.end));
+        if produced_text.len() > MAX_CHANGED_RANGE_ECHO_BYTES {
+            // ADR-0073: a large produced span - one big replacement, or the
+            // hull between scattered edits - is reported by line numbers
+            // only. Without the echoed text there is no observed evidence
+            // for a successor scope, so the proof is omitted explicitly.
+            changed_range.insert("text_omitted".to_string(), json!(true));
+            payload.insert("changed_range".to_string(), Value::Object(changed_range));
+            if spans.len() > 1 {
+                payload.insert(
+                    "changed_ranges".to_string(),
+                    Value::Array(produced_line_ranges(&refreshed.text, &spans)),
+                );
+            }
+            payload.insert(
+                "successor_proof_omitted".to_string(),
+                json!({
+                    "reason": "changed_range_not_echoed",
+                    "message": "the changed range is too large to echo back; continue with expect_hash set to the returned revision",
+                }),
+            );
+            return Ok(());
+        }
         changed_range.insert("text".to_string(), json!(produced_text));
     } else {
         let boundary_line = if produced_region.0 == 0 {
@@ -832,6 +857,29 @@ pub fn attach_successor_fields(
 /// Map a snapshot byte offset to the post-write text offset given compiled
 /// spans `(old_start, old_end, new_len)` sorted by `old_start`. The offset
 /// must lie outside every span; observed scope line boundaries do.
+/// Post-write line range of every compiled edit span, in file order
+/// (ADR-0073). A pure deletion reports the line now at its boundary.
+fn produced_line_ranges(text: &str, spans: &[(usize, usize, usize)]) -> Vec<Value> {
+    let mut delta: i64 = 0;
+    let mut ranges = Vec::with_capacity(spans.len());
+    for &(old_start, old_end, new_len) in spans {
+        let start = (old_start as i64 + delta).max(0) as usize;
+        delta += new_len as i64 - (old_end - old_start) as i64;
+        let end = if new_len > 0 {
+            start + new_len
+        } else {
+            (start + 1).min(text.len())
+        };
+        if end <= start {
+            continue;
+        }
+        if let Ok(range) = line_range_for_byte_span(text, start, end) {
+            ranges.push(json!({"line_start": range.start, "line_end": range.end}));
+        }
+    }
+    ranges
+}
+
 fn mapped_region_start(spans: &[(usize, usize, usize)], offset: usize) -> usize {
     // Signed arithmetic: a replacement may shrink the text, so the cumulative
     // delta can be negative before later offsets are mapped.

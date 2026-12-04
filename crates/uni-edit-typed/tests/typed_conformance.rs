@@ -417,7 +417,7 @@ k2
 fn read_token(workspace: &Workspace, file: &str, lines: &str) -> (String, String) {
     let (payload, is_error) = workspace.call(
         "uni_edit_read",
-        json!({"file": wp(workspace, file), "lines": lines}),
+        json!({"file": wp(workspace, file), "lines": lines, "mint_token": true}),
     );
     assert!(!is_error, "{payload}");
     let token = payload["selection_token"]

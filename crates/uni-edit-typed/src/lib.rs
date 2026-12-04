@@ -575,6 +575,7 @@ fn dispatch_tool(name: &str, args: &Map<String, Value>) -> UeResult<(Value, u8)>
             "max_tokens",
             "continuation",
             "insert_before",
+            "mint_token",
             "config",
         ],
         "uni_edit_create" => &["file", "content", "encoding", "newline", "config"],
@@ -693,6 +694,7 @@ fn tool_read(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
     }
     let file = optional_absolute_path("file", args.get("file"))?;
     let config_path = optional_absolute_path("config", args.get("config"))?;
+    let mint_token = bool_arg(args, "mint_token")?.unwrap_or(false);
     let insert_before = int_arg(args, "insert_before");
     if let Some(caret_line) = insert_before {
         if caret_line < 1 {
@@ -793,12 +795,17 @@ fn tool_read(args: &Map<String, Value>) -> UeResult<(Value, u8)> {
     };
     let output = read::read_output(read_args)?;
     let mut payload = read::agent_read_result(&output.outcome.payload, &output.outcome.profile);
-    if let Ok(Some(token)) = mint_read_token(
-        file.as_deref(),
-        config_path.as_ref(),
-        string_arg(args, "continuation"),
-        &output,
-    ) {
+    // ADR-0073: a selection token is minted only on request. Field telemetry
+    // showed 230 emitted and none consumed, at about 640 bytes per read; the
+    // returned revision already authorizes the next write via expect_hash.
+    if mint_token
+        && let Ok(Some(token)) = mint_read_token(
+            file.as_deref(),
+            config_path.as_ref(),
+            string_arg(args, "continuation"),
+            &output,
+        )
+    {
         payload.insert("selection_token".to_string(), json!(token));
     }
     let mut value = Value::Object(payload);
@@ -1490,6 +1497,7 @@ fn tool_definitions() -> Value {
                     "max_tokens": {"type": "integer"},
                     "continuation": {"type": "string"},
                     "insert_before": {"type": "integer", "description": "E4.3: mint a zero-width caret token before this 1-based line (line_count+1 for EOF). Mutually exclusive with lines, find, continuation, and narrowing."},
+                    "mint_token": {"type": "boolean", "description": "Also return a selection_token for the returned lines (default false). Not needed for normal edits: pass the returned revision as expect_hash."},
                     "config": {"type": "string", "description": "Absolute filesystem path. Relative paths are rejected (ADR-0058)."}
                 }
             }),

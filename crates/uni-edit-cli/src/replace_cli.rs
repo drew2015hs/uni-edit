@@ -201,6 +201,10 @@ pub fn agent_write_result(payload: &Map<String, Value>) -> Map<String, Value> {
     copy_field(&mut result, payload, "after_sha256", "revision");
     copy_field(&mut result, payload, "match_count", "matches");
     copy_field(&mut result, payload, "changed_range", "changed_range");
+    // Present only when a large produced span was not echoed (ADR-0073).
+    if let Some(ranges) = payload.get("changed_ranges") {
+        result.insert("changed_ranges".to_string(), ranges.clone());
+    }
     copy_field(&mut result, payload, "successor_proof", "successor_proof");
     // Degraded-proof reason must survive the projection exactly as the
     // budget-estimation view does (R05).

@@ -242,8 +242,10 @@ fn continuation_read_mints_a_token_that_edits_without_re_path() {
         .expect("continuation token")
         .to_string();
 
-    let (second, is_error) =
-        server.result_of("uni_edit_read", json!({"continuation": continuation}));
+    let (second, is_error) = server.result_of(
+        "uni_edit_read",
+        json!({"continuation": continuation, "mint_token": true}),
+    );
     assert!(!is_error, "{second}");
     let token = second["selection_token"]
         .as_str()
@@ -287,9 +289,11 @@ fn continuation_read_mints_a_token_that_edits_without_re_path() {
 }
 
 #[test]
-fn oversized_replacement_is_refused_before_write() {
-    // F10: a replacement whose typed result cannot fit the frozen 65,536-byte
-    // response budget fails before publication; the file is untouched.
+fn large_replacement_is_written_and_reported_without_echo() {
+    // F10, amended by ADR-0073: the pre-write budget guard measures the
+    // projected typed result, and a produced span above the echo cap is
+    // reported by line numbers, so a large replacement is a legal write
+    // with a small response instead of a `response_too_large` refusal.
     let mut server = Server::spawn();
     let workspace = Workspace::new("f10-budget");
     std::fs::write(workspace.file("a.txt"), "old\n").unwrap();
@@ -310,20 +314,27 @@ fn oversized_replacement_is_refused_before_write() {
             "expect_hash": revision,
         }),
     );
-    assert!(is_error, "oversized response must be refused");
-    assert_eq!(payload["error"], json!("response_too_large"));
+    assert!(!is_error, "a large replacement must be written: {payload}");
+    assert_eq!(payload["ok"], json!(true));
+    assert_eq!(payload["changed_range"]["text_omitted"], json!(true));
+    assert!(payload["changed_range"].get("text").is_none());
     assert_eq!(
-        std::fs::read_to_string(workspace.file("a.txt")).unwrap(),
-        "old\n",
-        "the file must be unchanged after the budget refusal"
+        payload["successor_proof_omitted"]["reason"],
+        json!("changed_range_not_echoed")
+    );
+    assert_eq!(
+        std::fs::read_to_string(workspace.file("a.txt"))
+            .unwrap()
+            .len(),
+        70_001
     );
 }
 
 #[test]
-fn legacy_spec_apply_oversized_response_is_refused_before_write() {
-    // R02: the legacy spec= apply entry must plan the typed response before
-    // publication like every budgeted write path; a response that cannot fit
-    // the frozen budget must never commit the write and then fail.
+fn legacy_spec_apply_large_replacement_is_written_with_a_small_response() {
+    // R02, amended by ADR-0073: the legacy spec= apply entry plans the typed
+    // response before publication like every budgeted write path. Its
+    // response carries no echoed text, so a large replacement fits.
     let mut server = Server::spawn();
     let workspace = Workspace::new("r02-legacy-budget");
     std::fs::write(workspace.file("a.txt"), "old\n").unwrap();
@@ -341,12 +352,13 @@ fn legacy_spec_apply_oversized_response_is_refused_before_write() {
         "uni_edit_apply",
         json!({"spec": serde_json::to_string(&spec).unwrap()}),
     );
-    assert!(is_error, "oversized legacy apply response must be refused");
-    assert_eq!(payload["error"], json!("response_too_large"));
+    assert!(!is_error, "a large legacy apply must be written: {payload}");
+    assert_eq!(payload["ok"], json!(true));
     assert_eq!(
-        std::fs::read_to_string(workspace.file("a.txt")).unwrap(),
-        "old\n",
-        "the file must be unchanged after the budget refusal"
+        std::fs::read_to_string(workspace.file("a.txt"))
+            .unwrap()
+            .len(),
+        70_001
     );
 }
 
@@ -940,4 +952,80 @@ fn batch_failure_summary_leads_with_the_commit_status() {
         std::fs::read_to_string(workspace.file("a.txt")).unwrap(),
         "one\ntwo\nthree\n"
     );
+}
+
+/// A87 (ADR-0073): scattered edits and large replacements no longer echo the
+/// produced text. Field failure 2026-12: two `uni_edit_apply` edits about
+/// 300 lines apart returned `response_too_large` because `changed_range`
+/// carried the whole hull between them.
+#[test]
+fn large_changed_ranges_report_line_numbers_instead_of_text() {
+    let mut server = Server::spawn();
+    let workspace = Workspace::new("echo-cap");
+    let mut body = String::new();
+    for index in 0..3000 {
+        body.push_str(&format!("fixture line {index:05} with some padding text\n"));
+    }
+    std::fs::write(workspace.file("big.txt"), &body).unwrap();
+    let target = workspace.abs("big.txt");
+    let read = server.call("uni_edit_read", json!({"file": target, "lines": "1-1"}));
+    let revision = read["result"]["structuredContent"]["revision"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Two edits 2,900 lines apart: one atomic call, a small response.
+    let response = server.call(
+        "uni_edit_apply",
+        json!({"file": target, "expect_hash": revision, "edits": [
+            {"old": "fixture line 00010 with some padding text\n", "new": "first edit\n"},
+            {"old": "fixture line 02910 with some padding text\n", "new": "second edit\n"},
+        ]}),
+    );
+    assert_eq!(response["result"]["isError"], json!(false), "{response}");
+    let payload = &response["result"]["structuredContent"];
+    assert_eq!(payload["ok"], json!(true));
+    assert_eq!(payload["changed_range"]["line_start"], json!(11));
+    assert_eq!(payload["changed_range"]["line_end"], json!(2911));
+    assert_eq!(payload["changed_range"]["text_omitted"], json!(true));
+    assert!(payload["changed_range"].get("text").is_none());
+    assert_eq!(
+        payload["changed_ranges"],
+        json!([
+            {"line_start": 11, "line_end": 11},
+            {"line_start": 2911, "line_end": 2911},
+        ])
+    );
+    assert_eq!(
+        payload["successor_proof_omitted"]["reason"],
+        json!("changed_range_not_echoed")
+    );
+    let after = std::fs::read_to_string(workspace.file("big.txt")).unwrap();
+    assert!(after.contains("first edit\n") && after.contains("second edit\n"));
+
+    // One large replacement: written, not echoed.
+    let next = payload["revision"].as_str().unwrap().to_string();
+    let big_new: String = (0..200)
+        .map(|index| format!("inserted line {index:03}\n"))
+        .collect();
+    let response = server.call(
+        "uni_edit_replace",
+        json!({"file": target, "old": "first edit\n", "new": big_new, "expect_hash": next}),
+    );
+    assert_eq!(response["result"]["isError"], json!(false), "{response}");
+    let payload = &response["result"]["structuredContent"];
+    assert_eq!(payload["changed_range"]["text_omitted"], json!(true));
+    assert_eq!(payload["changed_range"]["line_start"], json!(11));
+    assert_eq!(payload["changed_range"]["line_end"], json!(210));
+    assert!(payload.get("changed_ranges").is_none());
+
+    // A small edit keeps its echoed text and its successor proof.
+    let next = payload["revision"].as_str().unwrap().to_string();
+    let response = server.call(
+        "uni_edit_replace",
+        json!({"file": target, "old": "second edit\n", "new": "tiny\n", "expect_hash": next}),
+    );
+    let payload = &response["result"]["structuredContent"];
+    assert_eq!(payload["changed_range"]["text"], json!("tiny\n"));
+    assert!(payload["successor_proof"].as_str().is_some());
 }

@@ -58,7 +58,7 @@ fn wp(workspace: &Workspace, name: &str) -> String {
 fn read_token(workspace: &Workspace, file: &str, lines: &str) -> String {
     let (payload, is_error) = workspace.call(
         "uni_edit_read",
-        json!({"file": wp(workspace, file), "lines": lines}),
+        json!({"file": wp(workspace, file), "lines": lines, "mint_token": true}),
     );
     assert!(!is_error, "{payload}");
     payload["selection_token"]
@@ -77,7 +77,7 @@ fn selection_token_emits_for_find_and_full_file() {
     .unwrap();
     let (payload, is_error) = workspace.call(
         "uni_edit_read",
-        json!({"file": wp(&workspace, "a.txt"), "find": "unique-anchor-here"}),
+        json!({"file": wp(&workspace, "a.txt"), "find": "unique-anchor-here", "mint_token": true}),
     );
     assert!(!is_error, "{payload}");
     let token = payload["selection_token"].as_str().expect("find token");
@@ -93,8 +93,10 @@ fn selection_token_emits_for_find_and_full_file() {
 
     let workspace = Workspace::new("full");
     std::fs::write(workspace.path.join("b.txt"), "only\n").unwrap();
-    let (payload, is_error) =
-        workspace.call("uni_edit_read", json!({"file": wp(&workspace, "b.txt")}));
+    let (payload, is_error) = workspace.call(
+        "uni_edit_read",
+        json!({"file": wp(&workspace, "b.txt"), "mint_token": true}),
+    );
     assert!(!is_error, "{payload}");
     let token = payload["selection_token"]
         .as_str()
@@ -139,8 +141,10 @@ fn full_file_token_replace_emits_consumable_successor_proof() {
     // ADR-0060 E4.4: complete full-file observation reuse emit + consume.
     let workspace = Workspace::new("full-reuse");
     std::fs::write(workspace.path.join("a.txt"), "one\ntwo\n").unwrap();
-    let (payload, is_error) =
-        workspace.call("uni_edit_read", json!({"file": wp(&workspace, "a.txt")}));
+    let (payload, is_error) = workspace.call(
+        "uni_edit_read",
+        json!({"file": wp(&workspace, "a.txt"), "mint_token": true}),
+    );
     assert!(!is_error, "{payload}");
     let token = payload["selection_token"]
         .as_str()

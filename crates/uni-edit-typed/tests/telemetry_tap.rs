@@ -115,7 +115,10 @@ fn boundary_tap_records_the_full_conversation_content_free() {
     );
     assert!(!error, "create must succeed: {created}");
 
-    let (read, error) = server.call("uni_edit_read", json!({"file": target_arg, "lines": "1-2"}));
+    let (read, error) = server.call(
+        "uni_edit_read",
+        json!({"file": target_arg, "lines": "1-2", "mint_token": true}),
+    );
     assert!(!error, "read must succeed: {read}");
     let revision = read["revision"].as_str().expect("revision").to_string();
     assert!(

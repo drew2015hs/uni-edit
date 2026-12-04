@@ -386,5 +386,11 @@ live status remains in the active register.
     file's state without a line scope; batch-internal reads are never
     truncated by the response budget; failures name the failing step.
     Field evidence in the 2026-12-04 Devin/Kiro session audit.
+- [x] Write results and read credentials are slim by default (A87, A88, ADR-0073)
+  - Complete 2026-12-05: the `changed_range` echo is capped at 2048 bytes
+    with per-edit `changed_ranges` above the cap, so scattered typed
+    `uni_edit_apply` edits and large replacements are written instead of
+    refused; the pre-write estimate measures the typed projection;
+    `uni_edit_read` mints selection tokens only on `mint_token: true`.
 
 Each checked item requires focused tests, relevant full regression, an ADR or ADR amendment, documentation/status updates, and a dedicated commit.

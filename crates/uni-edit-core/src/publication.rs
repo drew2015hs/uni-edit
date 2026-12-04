@@ -502,7 +502,11 @@ pub fn typed_result_estimate_bytes(
     candidate: &PreparedCandidate,
     extras: Option<&Map<String, Value>>,
 ) -> UeResult<usize> {
-    let mut payload = simulated_write_payload(candidate)?;
+    // Measure the projection the typed surface actually returns (ADR-0073):
+    // the full publication payload also carries the matched old text and the
+    // file profile, which never reach a typed response and made large but
+    // legal writes look oversized.
+    let mut payload = agent_write_view(&simulated_write_payload(candidate)?);
     if let Some(extras) = extras {
         for (key, value) in extras {
             payload.insert(key.clone(), value.clone());
@@ -552,6 +556,9 @@ pub fn agent_write_view(payload: &Map<String, Value>) -> Map<String, Value> {
     }
     if let Some(changed_range) = payload.get("changed_range") {
         result.insert("changed_range".to_string(), changed_range.clone());
+    }
+    if let Some(changed_ranges) = payload.get("changed_ranges") {
+        result.insert("changed_ranges".to_string(), changed_ranges.clone());
     }
     if let Some(successor_proof) = payload.get("successor_proof") {
         result.insert("successor_proof".to_string(), successor_proof.clone());
