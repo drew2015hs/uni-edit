@@ -104,5 +104,5 @@ configuration and no `.gitattributes`, so every tracked text file was CRLF
 in the working tree while `.uni-edit.toml` requires LF for `crates/**`,
 `tests/**`, `corpus/**` and `*.md`. uni-edit therefore refused to edit its
 own sources until the working tree was restored to index bytes with a
-clone-local `.git/info/attributes` (`* -text`). A committed
-`.gitattributes` is left as an owner decision.
+clone-local `.git/info/attributes` (`* -text`). The owner chose on
+2026-12-05 to commit the same rule as `.gitattributes` (A96, ADR-0079).

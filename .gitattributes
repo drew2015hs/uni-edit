@@ -1,0 +1,6 @@
+# Git never converts line endings in this repository. The working tree must
+# hold exactly the committed bytes on every host, including Windows hosts where
+# the system Git sets core.autocrlf=true: .uni-edit.toml pins LF for sources and
+# documents, and uni-edit refuses to edit a file whose newline profile breaks
+# its rule (ADR-0079).
+* -text

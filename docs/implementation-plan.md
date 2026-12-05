@@ -427,5 +427,10 @@ live status remains in the active register.
     recovery, large responses and sessions ending in an error;
     `scripts/host_session_audit.py` counts host-side effects per Devin
     session.
+- [x] Git never converts line endings in this repository (A96, ADR-0079)
+  - Complete 2026-12-05: a root `.gitattributes` with the single rule
+    `* -text` keeps working-tree bytes equal to the committed bytes on
+    hosts with `core.autocrlf=true`, so the repository's own LF rules hold
+    on a fresh Windows clone.
 
 Each checked item requires focused tests, relevant full regression, an ADR or ADR amendment, documentation/status updates, and a dedicated commit.
