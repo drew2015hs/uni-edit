@@ -49,6 +49,4 @@ the omitted context is actually required.
 
 Do not directly edit managed text files with native write tools or editor saves.
 
-The original agent guidance files for the 2026-06-25 workflow simplification are backed up in `docs/backups/agent-guidance-2026-06-25/`.
-
 If this repository's skills are installed, use `using-uni-edit` before touching files that may have encoding or newline constraints.

@@ -41,7 +41,7 @@ Rules:
 
 ## References
 
-- `docs/findings/2026-06-19-agent-workflow-friction.md` (F7, F9)
+- 2026-06-19 agent-workflow friction findings (F7, F9); the file was removed before publication (ADR-0023 amendment)
 - `skills/using-uni-edit/SKILL.md` (Locating text, Version bump)
 - `src/uni_edit/core.py`, `src/uni_edit/cli.py`
 - Session `session-d` (consumer-repo-a)

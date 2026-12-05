@@ -74,8 +74,6 @@ def markdown_files(root: Path) -> list[Path]:
     result: list[Path] = []
     for path in root.rglob("*.md"):
         relative = path.relative_to(root)
-        if relative.parts[:2] == ("docs", "backups"):
-            continue
         if any(part in ignored_parts or part.endswith(".egg-info") for part in relative.parts):
             continue
         result.append(path)
@@ -193,12 +191,11 @@ def check_lifecycle(root: Path, paths: list[Path]) -> list[str]:
     if plan_text.count(MIRROR_MARKER) != 1:
         errors.append(f"{IMPLEMENTATION_PLAN}: expected exactly one execution-mirror marker")
 
-    historical = sorted((root / "docs" / "checkpoints").glob("*.md"))
-    historical.extend(
+    historical = [
         path
         for path in sorted((root / "docs" / "findings").glob("*.md"))
         if path.relative_to(root) != ACTIVE_REGISTER
-    )
+    ]
     for path in historical:
         if ARCHIVED_MARKER not in path.read_text(encoding="utf-8"):
             errors.append(f"{path.relative_to(root)}: missing archived lifecycle marker")

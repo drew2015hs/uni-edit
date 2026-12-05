@@ -33,5 +33,5 @@ First consumer project: `consumer-repo-a/.claude/settings.local.json`.
 ## References
 
 - `docs/claude-code-permissions-template.md` (F11)
-- `docs/findings/2026-06-19-agent-workflow-friction.md` (F1, F11)
+- 2026-06-19 agent-workflow friction findings (F1, F11); the file was removed before publication (ADR-0023 amendment)
 - Session `session-d` (consumer-repo-a)

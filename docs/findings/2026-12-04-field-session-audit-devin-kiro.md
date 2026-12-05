@@ -7,7 +7,7 @@
 > the hosts' own local session stores (Devin `sessions.db`, Kiro
 > `sessions/*/messages.jsonl`) on one Windows x86_64 machine, 2026-11-30 to
 > 2026-12-04. Every failure below was reproduced against the installed
-> build of commit `94866d2` in a scratch directory. Follow-up work is
+> build of commit `c5f11e5` in a scratch directory. Follow-up work is
 > registered in the active register starting at A86; the first decision is
 > ADR-0072.
 
@@ -109,7 +109,7 @@ clone-local `.git/info/attributes` (`* -text`). The owner chose on
 
 ## Host confirmation (2026-12-05)
 
-The build of commit `d1761b9` was installed on the audited machine and the
+The build of commit `caf3c0c` was installed on the audited machine and the
 result-channel settings of ADR-0074 were applied: `UNI_EDIT_TYPED_LEGACY_TEXT`
 was removed from every host entry and the Devin entry gained
 `UNI_EDIT_TYPED_MAX_CONTENT_BYTES=8000`. The checks below were made by an

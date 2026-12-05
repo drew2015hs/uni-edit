@@ -381,7 +381,7 @@ switch is its own auditable commit.
 Outcome (2026-07-27): complete. ADR-0051 landed in bounded, auditable steps:
 native hook ownership; deterministic versioned archives, install, and rollback;
 a four-target native-host matrix with exact checksum assembly; and default
-runtime cutover in b102cd5. Artifact smoke installs into a fresh prefix,
+runtime cutover in af37df9. Artifact smoke installs into a fresh prefix,
 removes Python from child PATH, exercises managed read/write, all five adapters,
 and the real hook wrapper. The Python wheel exports only uni-edit-reference.
 Local aarch64 macOS certification passed the full Rust/Python suites and measured

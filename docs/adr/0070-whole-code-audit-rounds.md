@@ -54,7 +54,7 @@ A CLI `resolve_patch` subcommand remains deliberately unimplemented
 
 ## Consequences
 
-- Verified-by-use fixes: `6887745` (round 1), `5898f11` (round 2).
+- Verified-by-use fixes: `95445f0` (round 1), `3ad7d83` (round 2).
 - 332 workspace tests, clippy zero warnings, fmt clean, docs checks and
   analyzer self-test green after both rounds.
 - Open items registered, not fixed by policy: CLI parity for

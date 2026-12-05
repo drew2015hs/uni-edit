@@ -140,10 +140,6 @@ For related existing files under one real config root, use an explicit version
 before the first replacement. Stop on `partial_commit` and inspect each
 `recovery_required` path; the operation is atomic per path, not across paths.
 
-## Backup note
-
-The pre-change agent guidance files for the 2026-06-25 workflow simplification are stored under `docs/backups/agent-guidance-2026-06-25/`.
-
 ## Rule of thumb
 
 If a file might be legacy, mixed-encoding, BOM-sensitive, or line-ending-sensitive, route it through `uni-edit`. Default to `read --find` or focused line reads; escalate to full reads only when correctness needs broader context.

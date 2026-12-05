@@ -66,8 +66,8 @@
 ## Grill 2026-06-19
 
 Session `session-d`（consumer-repo-a）摩擦条目 F1–F18 已全部商讨。
-原 findings 和 checkpoint 已归档；其中已实现结论保留为历史证据，未完成
-能力不再形成独立 backlog。
+原 findings 和 checkpoint 已在公开发布前移出仓库（见 ADR-0023 修订）；已实现结论见
+ADR-0006 至 ADR-0009，未完成能力不再形成独立 backlog。
 
 ## 当前实现范围
 
@@ -187,7 +187,7 @@ S3.2/A30 继续等待真实消费者编码需求，不构成阶段阻塞：
 - [x] S4.7 native distribution and default cutover (A55)
   - Four checksummed native targets, Python-free archive/install/hook smoke,
     versioned rollback, an explicit reference CLI, exact checksum assembly, and
-    the fail-closed default cutover in b102cd5 are mandatory release evidence.
+    the fail-closed default cutover in af37df9 are mandatory release evidence.
 
 ## W: Windows native hardening
 

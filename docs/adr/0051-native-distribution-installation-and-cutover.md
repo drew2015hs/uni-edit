@@ -211,11 +211,11 @@ Completed (2026-07-27).
 
 The decision landed through the planned auditable boundaries:
 
-- 3edb2b6 accepted the native distribution and cutover contract;
-- 0249ba0 moved hook decisions into the Rust executable;
-- 25cd604 added deterministic archives, installers, rollback, and artifact smoke;
-- f0d255a made all four native targets and exact checksum assembly mandatory;
-- b102cd5 switched the default launcher, hooks, package entry point, and guidance.
+- 3fa5e87 accepted the native distribution and cutover contract;
+- 47b9c55 moved hook decisions into the Rust executable;
+- b336a0b added deterministic archives, installers, rollback, and artifact smoke;
+- bdea992 made all four native targets and exact checksum assembly mandatory;
+- af37df9 switched the default launcher, hooks, package entry point, and guidance.
 
 Final local certification passed locked Rust fmt, denied-warning clippy, all
 Rust tests and release build; all 80 cross-core corpus cases; 252 Python tests

@@ -97,3 +97,27 @@ machine-detectable.
 Deferred. The repository needs deterministic local-link and lifecycle checks,
 not rendering or CommonMark conformance, and the standard-library checker keeps
 the quality gate dependency-free.
+
+## Amendment (2026-12-05, publication)
+
+Before publication the repository dropped, from the tree and from history:
+
+- `docs/checkpoints/` and the 2026-06-19 agent-workflow friction findings,
+  which recorded sessions in private consumer repositories;
+- `docs/backups/`, frozen copies of superseded agent guidance;
+- the 2026-09-23 commit audit, which nothing referenced.
+
+This reverses "Delete old findings and checkpoints" for those files only. The
+decisions that followed from them remain recorded in ADR-0003 through ADR-0009.
+
+What changes for the rest of the documentation set:
+
+- The lifecycle classes are the active register, the implementation plan,
+  dated findings, and ADRs. There is no checkpoint or backup class, and
+  `scripts/docs_checks.py` no longer looks for those directories.
+- Consumer repositories and agent sessions named in the remaining documents
+  are placeholders: `consumer-repo-a`, `consumer-repo-b`, and `session-a` to
+  `session-d`.
+- References to the removed findings name the finding numbers instead of a
+  file path.
+- Commit hashes cited in documents refer to the published history.

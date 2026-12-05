@@ -170,8 +170,8 @@ apply v2 did.
   `UNI_EDIT_NATIVE_BIN`) ran 265 tests: 253 passed, 11 skipped, 1 failed. The
   failure, `test_session_start_is_minimal_and_points_to_on_demand_skill`,
   predates this change: the session-start hook output measures 1117 bytes
-  against a 1000-byte budget since the A83 prompt-layer commits (06f0ca6,
-  b3d3d53) grew `BOOTSTRAP.md` to 911 bytes, and this change touches neither
+  against a 1000-byte budget since the A83 prompt-layer commits (1264959,
+  6193f67) grew `BOOTSTRAP.md` to 911 bytes, and this change touches neither
   the hook nor the bootstrap.
 - Executed on Windows x86_64 only.
 

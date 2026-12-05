@@ -7,7 +7,7 @@ Accepted (2026-09-13)
 ## Context
 
 A full repair and cross-platform acceptance pass over E0–E7 (A68–A78, commits
-58914a3..c0154c3) found fifteen defects (F01–F15) plus contract-completion
+340ea0d..eae1c03) found fifteen defects (F01–F15) plus contract-completion
 gaps: the non-Windows build failed on cfg-visibility; transactional old/new
 edits bypassed revision validation; token/proof replacements re-located their
 targets by full-text search and corrupted overlapping repeated spans;

@@ -21,6 +21,6 @@ Add `uni-edit apply -` to read the JSON edit spec from stdin. Document as the pr
 
 ## References
 
-- `docs/findings/2026-06-19-agent-workflow-friction.md` (F2, F3, F10)
+- 2026-06-19 agent-workflow friction findings (F2, F3, F10); the file was removed before publication (ADR-0023 amendment)
 - ADR-0006 (layered allowlist)
 - `src/uni_edit/cli.py`, `src/uni_edit/core.py` (`apply_spec_text`)

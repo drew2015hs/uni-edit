@@ -49,7 +49,7 @@ choice. Existing wide repositories are not silently migrated.
 
 ## References
 
-- `docs/findings/2026-06-19-agent-workflow-friction.md` (F12)
+- 2026-06-19 agent-workflow friction findings (F12); the file was removed before publication (ADR-0023 amendment)
 - `docs/claude-code-integration.md` (strategy 1, managed-file flow)
 - ADR-0019
 - Session `session-d` (consumer-repo-a)
