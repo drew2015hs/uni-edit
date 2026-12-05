@@ -63,8 +63,14 @@ fn emitted_agent_continuation_resumes_on_the_native_host() {
         String::from_utf8_lossy(&second.stderr)
     );
     let second_payload: Value = serde_json::from_slice(&second.stdout).unwrap();
+    let next = first_payload["next_line"].as_u64().unwrap();
+    assert!(
+        next > 1 && next <= 100,
+        "the first page is partial; its size depends on the workspace path length (next={next})"
+    );
+    assert_eq!(second_payload["lines"][0]["number"], next);
     assert_eq!(
         second_payload["lines"][0]["text"].as_str().unwrap(),
-        format!("line-0003-{}\n", "x".repeat(80))
+        format!("line-{next:04}-{}\n", "x".repeat(80))
     );
 }

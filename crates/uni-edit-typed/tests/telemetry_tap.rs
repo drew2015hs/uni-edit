@@ -310,11 +310,9 @@ fn boundary_tap_records_the_full_conversation_content_free() {
     );
     // A95 (ADR-0078): an error event resolves the requested path the way a
     // success reports it, instead of logging the raw argument.
-    assert!(
-        calls[5]["path"]
-            .as_str()
-            .unwrap()
-            .ends_with(target_arg.as_str()),
+    assert_eq!(
+        std::fs::canonicalize(calls[5]["path"].as_str().unwrap()).unwrap(),
+        std::fs::canonicalize(&target).unwrap(),
         "error events log the resolved requested path"
     );
     // Proof lifecycle: the digest emitted by the hash-bound write is the
