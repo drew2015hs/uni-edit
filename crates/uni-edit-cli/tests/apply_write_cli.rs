@@ -54,7 +54,7 @@ impl Workspace {
             .spawn()
             .unwrap();
         if let Some(stdin) = stdin {
-            child.stdin.take().unwrap().write_all(stdin).unwrap();
+            write_stdin_tolerating_early_exit(&mut child, stdin);
         }
         child.wait_with_output().unwrap()
     }
@@ -63,6 +63,16 @@ impl Workspace {
 impl Drop for Workspace {
     fn drop(&mut self) {
         fs::remove_dir_all(&self.path).unwrap();
+    }
+}
+
+fn write_stdin_tolerating_early_exit(child: &mut std::process::Child, bytes: &[u8]) {
+    if let Err(error) = child.stdin.take().unwrap().write_all(bytes) {
+        assert_eq!(
+            error.kind(),
+            std::io::ErrorKind::BrokenPipe,
+            "writing the child's stdin failed: {error}"
+        );
     }
 }
 

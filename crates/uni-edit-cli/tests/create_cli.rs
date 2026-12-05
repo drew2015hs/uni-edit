@@ -35,6 +35,16 @@ impl Drop for Workspace {
     }
 }
 
+fn write_stdin_tolerating_early_exit(child: &mut std::process::Child, bytes: &[u8]) {
+    if let Err(error) = child.stdin.take().unwrap().write_all(bytes) {
+        assert_eq!(
+            error.kind(),
+            std::io::ErrorKind::BrokenPipe,
+            "writing the child's stdin failed: {error}"
+        );
+    }
+}
+
 fn run(workspace: &Workspace, args: &[&str], stdin: Option<&[u8]>) -> (u8, String, String) {
     let mut command = Command::new(BINARY);
     command
@@ -48,8 +58,8 @@ fn run(workspace: &Workspace, args: &[&str], stdin: Option<&[u8]>) -> (u8, Strin
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = command.spawn().unwrap();
-    if let (Some(data), Some(handle)) = (stdin, child.stdin.as_mut()) {
-        handle.write_all(data).unwrap();
+    if let Some(data) = stdin {
+        write_stdin_tolerating_early_exit(&mut child, data);
     }
     let output = child.wait_with_output().unwrap();
     (

@@ -36,6 +36,16 @@ impl Drop for Workspace {
     }
 }
 
+fn write_stdin_tolerating_early_exit(child: &mut std::process::Child, bytes: &[u8]) {
+    if let Err(error) = child.stdin.take().unwrap().write_all(bytes) {
+        assert_eq!(
+            error.kind(),
+            std::io::ErrorKind::BrokenPipe,
+            "writing the child's stdin failed: {error}"
+        );
+    }
+}
+
 struct MalformedCase {
     label: &'static str,
     args: &'static [&'static str],
@@ -110,7 +120,7 @@ fn malformed_binary_inputs_never_expose_panic_or_traceback_diagnostics() {
         }
         let mut child = command.spawn().unwrap();
         if let Some(stdin) = case.stdin {
-            child.stdin.take().unwrap().write_all(stdin).unwrap();
+            write_stdin_tolerating_early_exit(&mut child, stdin);
         }
         let output = child.wait_with_output().unwrap();
 

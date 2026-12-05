@@ -50,6 +50,16 @@ impl Drop for Workspace {
     }
 }
 
+fn write_stdin_tolerating_early_exit(child: &mut std::process::Child, bytes: &[u8]) {
+    if let Err(error) = child.stdin.take().unwrap().write_all(bytes) {
+        assert_eq!(
+            error.kind(),
+            std::io::ErrorKind::BrokenPipe,
+            "writing the child's stdin failed: {error}"
+        );
+    }
+}
+
 struct Step {
     argv: Vec<String>,
     stdin: Option<Vec<u8>>,
@@ -78,7 +88,7 @@ fn run_step(workspace: &Workspace, step: &Step) -> Call {
         .stderr(Stdio::piped());
     let mut child = command.spawn().unwrap();
     if let Some(stdin) = &step.stdin {
-        child.stdin.as_mut().unwrap().write_all(stdin).unwrap();
+        write_stdin_tolerating_early_exit(&mut child, stdin);
     }
     let output = child.wait_with_output().unwrap();
     let elapsed = start.elapsed();
@@ -692,7 +702,7 @@ fn additive_write_fields_carry_valid_bound_proofs() {
             .stderr(Stdio::piped());
         let mut child = command.spawn().unwrap();
         if let Some(bytes) = stdin {
-            child.stdin.as_mut().unwrap().write_all(bytes).unwrap();
+            write_stdin_tolerating_early_exit(&mut child, bytes);
         }
         let output = child.wait_with_output().unwrap();
         assert!(
