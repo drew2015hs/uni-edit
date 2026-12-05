@@ -3,8 +3,10 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 import os
+import platform
 import shutil
 import subprocess
+import tarfile
 import tempfile
 import unittest
 from unittest import mock
@@ -380,6 +382,124 @@ class PosixInstallerTests(unittest.TestCase):
             )
             self.assertNotEqual(rollback.returncode, 0)
             self.assertIn("incomplete", rollback.stderr)
+
+
+@unittest.skipIf(os.name == "nt", "POSIX bootstrap contract")
+@unittest.skipUnless(shutil.which("curl"), "curl reads the file:// mirror")
+class PosixBootstrapTests(unittest.TestCase):
+    VERSION = "9.9.9"
+
+    def host_target(self) -> str:
+        kernel = {"Linux": "-linux-", "Darwin": "-apple-darwin"}.get(platform.system())
+        arch = {
+            "x86_64": "x86_64",
+            "amd64": "x86_64",
+            "arm64": "aarch64",
+            "aarch64": "aarch64",
+        }.get(platform.machine().lower())
+        targets = [
+            target
+            for target in package_native.SUPPORTED_TARGETS
+            if kernel and arch and target.startswith(f"{arch}-") and kernel in target
+        ]
+        if len(targets) != 1:
+            raise unittest.SkipTest(
+                f"no native archive for {platform.system()}/{platform.machine()}"
+            )
+        return targets[0]
+
+    def make_mirror(self, root: Path) -> Path:
+        target = self.host_target()
+        payload = PosixInstallerTests.make_payload(
+            self, root, version=self.VERSION, target=target
+        )
+        mirror = root / "mirror"
+        mirror.mkdir()
+        archive = mirror / package_native.archive_filename(self.VERSION, target)
+        with tarfile.open(archive, "w:gz") as bundle:
+            bundle.add(payload, arcname=package_native.archive_stem(self.VERSION, target))
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        (mirror / f"{archive.name}.sha256").write_text(
+            f"{digest}  {archive.name}\n",
+            encoding="ascii",
+        )
+        return mirror
+
+    def run_bootstrap(
+        self,
+        root: Path,
+        *arguments: str,
+    ) -> subprocess.CompletedProcess[str]:
+        home = root / "home"
+        home.mkdir(exist_ok=True)
+        environment = {
+            **os.environ,
+            "HOME": str(home),
+            "SHELL": "/bin/bash",
+            "TMPDIR": str(root),
+            "UNI_EDIT_BASE_URL": (root / "mirror").as_uri(),
+        }
+        for name in ("UNI_EDIT_VERSION", "UNI_EDIT_PREFIX", "UNI_EDIT_REPO"):
+            environment.pop(name, None)
+        return subprocess.run(
+            [
+                "/bin/sh",
+                str(ROOT / "packaging" / "bootstrap.sh"),
+                "--version",
+                f"v{self.VERSION}",
+                "--prefix",
+                str(root / "prefix"),
+                *arguments,
+            ],
+            check=False,
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            start_new_session=True,
+            env=environment,
+        )
+
+    def test_install_without_a_terminal_succeeds_and_leaves_the_profile_alone(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="uni-edit-posix-bootstrap-") as temp_dir:
+            root = Path(temp_dir)
+            self.make_mirror(root)
+
+            completed = self.run_bootstrap(root)
+
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            self.assertNotIn("/dev/tty", completed.stderr)
+            self.assertIn("Checksum verified.", completed.stdout)
+            self.assertIn("PATH was not modified.", completed.stdout)
+            self.assertIn(f"uni-edit installed: payload {self.VERSION}", completed.stdout)
+            self.assertEqual(list((root / "home").iterdir()), [])
+
+    def test_yes_adds_the_bin_directory_to_the_profile_once(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="uni-edit-posix-bootstrap-") as temp_dir:
+            root = Path(temp_dir)
+            self.make_mirror(root)
+
+            first = self.run_bootstrap(root, "--yes")
+            second = self.run_bootstrap(root, "--yes")
+
+            self.assertEqual(first.returncode, 0, first.stderr)
+            self.assertEqual(second.returncode, 0, second.stderr)
+            self.assertIn("PATH updated in", first.stdout)
+            export_line = f'export PATH="{root / "prefix" / "bin"}:$PATH"'
+            profile = (root / "home" / ".bashrc").read_text(encoding="utf-8")
+            self.assertEqual(profile.count(export_line), 1)
+
+    def test_a_download_that_fails_its_checksum_is_not_installed(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="uni-edit-posix-bootstrap-") as temp_dir:
+            root = Path(temp_dir)
+            mirror = self.make_mirror(root)
+            archive = next(mirror.glob("*.tar.gz"))
+            archive.write_bytes(archive.read_bytes() + b"tampered")
+
+            completed = self.run_bootstrap(root)
+
+            self.assertNotEqual(completed.returncode, 0)
+            self.assertIn("checksum verification failed", completed.stderr)
+            self.assertFalse((root / "prefix").exists())
 
 
 # A97 (ADR-0051 amendment): the installer runs under PowerShell 7 and under

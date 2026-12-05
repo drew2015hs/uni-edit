@@ -188,7 +188,7 @@ configure_path() {
   profile=$(profile_file)
   answer=$modify_path
   if [ "$answer" = ask ]; then
-    if [ -r /dev/tty ] && [ -w /dev/tty ]; then
+    if (exec </dev/tty >/dev/tty) 2>/dev/null; then
       printf 'Add %s to PATH in %s? [Y/n] ' "$bin_dir" "$profile" >/dev/tty
       read -r reply </dev/tty || reply=
       case "$reply" in
