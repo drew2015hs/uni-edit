@@ -52,10 +52,14 @@ a host that loads no skill still has it.
 ## Consequences
 
 - The core skill is under 7 KB, less than a third of its former size. The
-  size at which the audited host stops inlining a skill was not measured, so
-  delivery there remains to be confirmed after reinstalling.
+  size at which the audited host stops inlining a skill was not measured.
+  After its installed copy was refreshed on 2026-12-05, that host returned
+  the 6,433-byte core inline instead of a pointer
+  ([host confirmation](../findings/2026-12-04-field-session-audit-devin-kiro.md#host-confirmation-2026-12-05)).
 - Skill text is not enforced by a test beyond the files' presence and the
   bootstrap byte budget; its accuracy depends on review when the tool
   surface changes.
-- Copies of the skill already installed into host directories are not
-  updated by this change; they are refreshed by reinstalling.
+- Copies of the skill that were placed in a host's own skill directory are
+  not updated by this change, and reinstalling the archive refreshes only
+  `<prefix>/share/uni-edit/skills`. Copy the files from there into the host
+  directory again.

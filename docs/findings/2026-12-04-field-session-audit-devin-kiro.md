@@ -106,3 +106,26 @@ in the working tree while `.uni-edit.toml` requires LF for `crates/**`,
 own sources until the working tree was restored to index bytes with a
 clone-local `.git/info/attributes` (`* -text`). The owner chose on
 2026-12-05 to commit the same rule as `.gitattributes` (A96, ADR-0079).
+
+## Host confirmation (2026-12-05)
+
+The build of commit `d1761b9` was installed on the audited machine and the
+result-channel settings of ADR-0074 were applied: `UNI_EDIT_TYPED_LEGACY_TEXT`
+was removed from every host entry and the Devin entry gained
+`UNI_EDIT_TYPED_MAX_CONTENT_BYTES=8000`. The checks below were made by an
+agent inside one Devin session, through the host's own MCP path. They are
+one session on one host, not a usage study. Kiro and the other hosts were
+not run.
+
+| Check | In the audit | With the new build |
+|---|---|---|
+| `uni_edit_doctor` | no channel information | `result_channel` is `text` with `max_content_bytes` 8000 |
+| Tool listing | cut before `uni_edit_batch` | the six edit-path tools arrive before the host's cut |
+| Read of 600 lines (23.6 KB) | cut by the host near 9.7 K characters, the rest spilled to a file | a 7,618-byte page of 146 lines with its continuation on the first line; the continuation call returned the next page; the host cut nothing |
+| Batch of a full read, two replaces 1,090 lines apart (the second chained to the first) and a verify, on a 121 KB GBK/CRLF file | `successor_proof_stale` | `ok: true` in one call; the file still decodes as GBK, keeps its 1,200 CRLF line endings, and differs in those two lines only |
+| `uni_edit_apply` with two edits 1,130 lines apart | `response_too_large` | `ok: true` with one `changed_ranges` entry per edit |
+| GBK file with one UTF-8 line | `encoding_detection_failed` with no location | the error names line 201 and the encoding the rest of the file has |
+| Write with a stale `expect_hash` | not observed | `hash_mismatch` with a `next_action`; the host still appends its tool listing after the error text |
+| `using-uni-edit` skill | a 492-character pointer | the 6,433-byte core, inline |
+
+The Devin hook wiring (ADR-0077) was not exercised.
