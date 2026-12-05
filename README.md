@@ -25,6 +25,8 @@ uni-edit --version
 ```
 
 > 不放心管道进 shell？先把脚本下载下来看一眼再运行，或走[手动/离线安装](#手动离线安装)。
+>
+> Linux x64 归档目前需要 glibc 2.39 或更新版本（例如 Ubuntu 24.04），更早的发行版见[手动/离线安装](#手动离线安装)里的说明。
 
 ## 第一次使用
 
@@ -80,6 +82,11 @@ AI Agent 编辑文件时有一个典型的失败模式：
 | macOS Apple Silicon | `aarch64-apple-darwin` | `.tar.gz` |
 | macOS Intel | `x86_64-apple-darwin` | `.tar.gz` |
 | Windows x64 | `x86_64-pc-windows-msvc` | `.zip` |
+
+Linux x64 归档里的二进制需要 glibc 2.39 或更新版本（例如 Ubuntu 24.04）。在 Ubuntu 22.04、
+Debian 12、Rocky Linux 9、Amazon Linux 2023 以及更早的系统上，它会报
+`GLIBC_2.39 not found`，一行安装命令也会在最后一步失败；这些系统目前需要
+[从源码构建](#从源码开发)。
 
 从同一 release 下载目标归档、对应 `.sha256` sidecar 和 `SHA256SUMS`，校验后安装。
 

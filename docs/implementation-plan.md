@@ -455,5 +455,6 @@ live status remains in the active register.
 - [x] `bootstrap.sh` finishes in a shell without a terminal (A101, ADR-0051)
   - Complete 2026-12-05: the PATH question is asked only when `/dev/tty`
     can be opened, and the POSIX bootstrap script has its first tests.
+- [ ] The Linux archive runs on glibc older than 2.39 (A102)
 
 Each checked item requires focused tests, relevant full regression, an ADR or ADR amendment, documentation/status updates, and a dedicated commit.

@@ -21,6 +21,7 @@ ALLOWED_ADR_STATUSES = {
 ALLOWED_ISSUE_STATUSES = {"accepted", "done", "in_progress", "open"}
 EXPECTED_OPEN_ISSUES = {
     "A30",
+    "A102",
 }
 EXPECTED_IN_PROGRESS_ISSUES: set[str] = set()
 CURRENT_DOCS = (
@@ -207,7 +208,7 @@ def check_active_register(root: Path) -> list[str]:
     register_text = (root / ACTIVE_REGISTER).read_text(encoding="utf-8")
     rows = list(ISSUE_ROW.finditer(register_text))
     statuses = {match.group("issue"): match.group("status") for match in rows}
-    expected_issues = {f"A{number:02d}" for number in range(1, 102)}
+    expected_issues = {f"A{number:02d}" for number in range(1, 103)}
     if set(statuses) != expected_issues:
         missing = sorted(expected_issues - set(statuses))
         extra = sorted(set(statuses) - expected_issues)
@@ -288,6 +289,7 @@ def check_active_register(root: Path) -> list[str]:
     unchecked = re.findall(r"^- \[ ] (?P<item>.+)$", plan_text, re.MULTILINE)
     expected_unchecked = {
         "S3.2 additional encodings with consumer fixtures (A30)",
+        "The Linux archive runs on glibc older than 2.39 (A102)",
     }
     if set(unchecked) != expected_unchecked:
         errors.append(
