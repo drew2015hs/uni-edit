@@ -382,7 +382,12 @@ class PosixInstallerTests(unittest.TestCase):
             self.assertIn("incomplete", rollback.stderr)
 
 
-@unittest.skipUnless(shutil.which("pwsh"), "PowerShell is not installed")
+# A97 (ADR-0051 amendment): the installer runs under PowerShell 7 and under
+# Windows PowerShell 5.1, the shell a stock Windows has and the README names.
+POWERSHELLS = tuple(name for name in ("pwsh", "powershell") if shutil.which(name))
+
+
+@unittest.skipUnless(POWERSHELLS, "PowerShell is not installed")
 class PowerShellInstallerTests(unittest.TestCase):
     def make_payload(self, root: Path, *, version: str) -> Path:
         payload = root / f"windows-{version}"
@@ -404,14 +409,17 @@ class PowerShellInstallerTests(unittest.TestCase):
 
     def run_installer(
         self,
+        shell: str,
         payload: Path,
         prefix: Path,
         *arguments: str,
     ) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             [
-                shutil.which("pwsh") or "pwsh",
+                shutil.which(shell) or shell,
                 "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
                 "-File",
                 str(payload / "install.ps1"),
                 "-Prefix",
@@ -421,25 +429,27 @@ class PowerShellInstallerTests(unittest.TestCase):
             check=False,
             capture_output=True,
             text=True,
+            errors="replace",
         )
 
-    def test_staged_copy_upgrade_and_rollback(self) -> None:
+    def staged_copy_upgrade_and_rollback(self, shell: str) -> None:
         with tempfile.TemporaryDirectory(prefix="uni-edit-powershell-install-") as temp_dir:
             root = Path(temp_dir)
             prefix = root / "prefix"
             first = self.make_payload(root, version="1.0.0")
             second = self.make_payload(root, version="1.1.0")
 
-            installed = self.run_installer(first, prefix)
+            installed = self.run_installer(shell, first, prefix)
             self.assertEqual(installed.returncode, 0, installed.stderr)
             stable = prefix / "bin" / "uni-edit.exe"
             self.assertEqual(stable.read_bytes(), b"binary-1.0.0\n")
 
-            upgraded = self.run_installer(second, prefix)
+            upgraded = self.run_installer(shell, second, prefix)
             self.assertEqual(upgraded.returncode, 0, upgraded.stderr)
             self.assertEqual(stable.read_bytes(), b"binary-1.1.0\n")
 
             rolled_back = self.run_installer(
+                shell,
                 second,
                 prefix,
                 "-Rollback",
@@ -451,6 +461,112 @@ class PowerShellInstallerTests(unittest.TestCase):
                 (prefix / "share" / "uni-edit" / "MARKER").read_text(encoding="ascii"),
                 "1.0.0\n",
             )
+
+    def test_staged_copy_upgrade_and_rollback(self) -> None:
+        for shell in POWERSHELLS:
+            with self.subTest(shell=shell):
+                self.staged_copy_upgrade_and_rollback(shell)
+
+    def test_relative_prefix_is_rejected_before_anything_is_written(self) -> None:
+        for shell in POWERSHELLS:
+            with (
+                self.subTest(shell=shell),
+                tempfile.TemporaryDirectory(prefix="uni-edit-powershell-prefix-") as temp_dir,
+            ):
+                root = Path(temp_dir)
+                payload = self.make_payload(root, version="1.0.0")
+                rejected = subprocess.run(
+                    [
+                        shutil.which(shell) or shell,
+                        "-NoProfile",
+                        "-ExecutionPolicy",
+                        "Bypass",
+                        "-File",
+                        str(payload / "install.ps1"),
+                        "-Prefix",
+                        "relative-prefix",
+                    ],
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                    errors="replace",
+                    cwd=root,
+                )
+                self.assertNotEqual(rejected.returncode, 0)
+                self.assertIn("-Prefix must be an absolute path", rejected.stderr)
+                self.assertFalse((root / "relative-prefix").exists())
+
+    def upgrade_while_the_previous_server_is_running(self, shell: str) -> None:
+        with tempfile.TemporaryDirectory(prefix="uni-edit-powershell-running-") as temp_dir:
+            root = Path(temp_dir)
+            prefix = root / "prefix"
+            first = self.make_payload(root, version="1.0.0")
+            # A real image, so the stable server path is a running executable.
+            shutil.copyfile(
+                Path(os.environ["SystemRoot"]) / "System32" / "cmd.exe",
+                first / "bin" / "uni-edit-mcp.exe",
+            )
+            second = self.make_payload(root, version="1.1.0")
+            third = self.make_payload(root, version="1.2.0")
+            bin_dir = prefix / "bin"
+            stable_mcp = bin_dir / "uni-edit-mcp.exe"
+
+            installed = self.run_installer(shell, first, prefix)
+            self.assertEqual(installed.returncode, 0, installed.stderr)
+            server = subprocess.Popen(
+                [str(stable_mcp)],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            try:
+                upgraded = self.run_installer(shell, second, prefix)
+                output = upgraded.stdout + upgraded.stderr
+                self.assertEqual(upgraded.returncode, 0, output)
+                self.assertIn("uni-edit 1.1.0-x86_64-pc-windows-msvc selected", output)
+                self.assertEqual(stable_mcp.read_bytes(), b"mcp-1.1.0\n")
+                self.assertEqual((bin_dir / "uni-edit.exe").read_bytes(), b"binary-1.1.0\n")
+                self.assertEqual(
+                    (prefix / "share" / "uni-edit" / "MARKER").read_text(encoding="ascii"),
+                    "1.1.0\n",
+                )
+                self.assertEqual(
+                    (prefix / "lib" / "uni-edit" / "CURRENT").read_text(encoding="ascii").strip(),
+                    "1.1.0-x86_64-pc-windows-msvc",
+                )
+                # Windows cannot delete the running image; only that one copy
+                # stays, and the installer says why.
+                left = sorted(path.name for path in bin_dir.iterdir() if path.suffix == ".backup")
+                self.assertEqual(len(left), 1, left)
+                self.assertTrue(left[0].startswith(".uni-edit-mcp."), left)
+                self.assertIn(left[0], upgraded.stderr)
+                self.assertIn("still in use", upgraded.stderr)
+                self.assertIn("restart their uni-edit server", upgraded.stderr)
+                self.assertEqual(
+                    [path.name for path in (prefix / "share").iterdir()],
+                    ["uni-edit"],
+                )
+            finally:
+                if server.stdin is not None:
+                    server.stdin.close()
+                server.kill()
+                server.wait(timeout=30)
+
+            # With the old server gone, the next run removes its copy.
+            again = self.run_installer(shell, third, prefix)
+            self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+            self.assertNotIn("still in use", again.stdout + again.stderr)
+            self.assertEqual(
+                sorted(path.name for path in bin_dir.iterdir()),
+                ["uni-edit-mcp.exe", "uni-edit.exe"],
+            )
+            self.assertEqual(stable_mcp.read_bytes(), b"mcp-1.2.0\n")
+
+    @unittest.skipUnless(os.name == "nt", "only Windows locks the file of a running image")
+    def test_upgrade_completes_while_the_previous_server_is_running(self) -> None:
+        for shell in POWERSHELLS:
+            with self.subTest(shell=shell):
+                self.upgrade_while_the_previous_server_is_running(shell)
 
 
 if __name__ == "__main__":

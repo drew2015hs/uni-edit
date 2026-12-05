@@ -112,6 +112,40 @@ function Remove-ExactPath([string]$Path) {
     }
 }
 
+# Scratch and backup paths are removed when possible and reported when not.
+# Windows lets the installer rename a running executable but not delete it, so
+# the copy of a server that a host still runs outlives the switch.
+function Remove-Leftover([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) {
+        return $true
+    }
+    try {
+        Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction Stop
+        return $true
+    }
+    catch {
+        return $false
+    }
+}
+
+# Notes for the operator are plain stderr lines. Write-Warning is localized
+# and word-wrapped by Windows PowerShell 5.1, which splits long paths.
+function Write-Notice([string]$Message) {
+    [Console]::Error.WriteLine("uni-edit installer: warning: $Message")
+}
+
+# Backups that an earlier run had to leave because their process was running.
+function Remove-StaleBackups([string]$Directory, [string]$NamePattern) {
+    if (-not (Test-Path -LiteralPath $Directory -PathType Container)) {
+        return
+    }
+    foreach ($entry in Get-ChildItem -LiteralPath $Directory -Force) {
+        if ($entry.Name -match $NamePattern) {
+            Remove-Leftover $entry.FullName | Out-Null
+        }
+    }
+}
+
 function Switch-Payload([string]$Identifier) {
     Validate-Payload $Identifier
     Ensure-ManagedStablePaths
@@ -125,6 +159,8 @@ function Switch-Payload([string]$Identifier) {
     [IO.Directory]::CreateDirectory($binDir) | Out-Null
     [IO.Directory]::CreateDirectory($shareDir) | Out-Null
     [IO.Directory]::CreateDirectory($VersionsRoot) | Out-Null
+    Remove-StaleBackups $binDir '^\.uni-edit(-mcp)?\.[0-9]+-[0-9a-f]{32}\.backup$'
+    Remove-StaleBackups $shareDir '^\.uni-edit\.[0-9]+-[0-9a-f]{32}\.backup$'
 
     $token = "$PID-$([Guid]::NewGuid().ToString('N'))"
     $tempBin = Join-Path $binDir ".uni-edit.$token.tmp"
@@ -141,6 +177,7 @@ function Switch-Payload([string]$Identifier) {
     $publishedBin = $false
     $publishedMcp = $false
     $publishedShare = $false
+    $inUse = @()
 
     try {
         Copy-Item -LiteralPath $sourceBin -Destination $tempBin
@@ -200,12 +237,22 @@ function Switch-Payload([string]$Identifier) {
         throw
     }
     finally {
-        foreach ($path in @($tempBin, $tempMcp, $tempShare, $backupBin, $backupMcp, $backupShare, $tempCurrent)) {
-            Remove-ExactPath $path
+        foreach ($path in @($tempBin, $tempMcp, $tempShare, $tempCurrent, $backupBin, $backupMcp, $backupShare)) {
+            if (-not (Remove-Leftover $path)) {
+                $inUse += $path
+            }
         }
     }
 
+    # The switch is complete here. A copy that could not be deleted is not a
+    # failure: name it and say what the operator has to do.
     Write-Output "uni-edit $Identifier selected at $StableBin"
+    foreach ($path in $inUse) {
+        Write-Notice "$path is still in use by a running process and was left in place; the next install or rollback removes it."
+    }
+    if ($inUse -contains $backupMcp) {
+        Write-Notice "MCP hosts that are running keep the previous build until they restart their uni-edit server."
+    }
 }
 
 function Install-Payload {
@@ -290,7 +337,17 @@ if ($Help) {
     exit 0
 }
 
-if (-not [IO.Path]::IsPathFullyQualified($Prefix)) {
+# [IO.Path]::IsPathFullyQualified exists in PowerShell 7 but not in Windows
+# PowerShell 5.1, which runs only on Windows: there a fully qualified path
+# starts with a drive and a separator or with a UNC or device prefix.
+function Test-FullyQualifiedPath([string]$Path) {
+    if ([IO.Path].GetMethod("IsPathFullyQualified", [Type[]]@([string]))) {
+        return [IO.Path]::IsPathFullyQualified($Path)
+    }
+    return ($Path -match '^[A-Za-z]:[\\/]') -or ($Path -match '^[\\/]{2}[^\\/]')
+}
+
+if (-not (Test-FullyQualifiedPath $Prefix)) {
     Fail "-Prefix must be an absolute path: $Prefix"
 }
 if ([IO.Path]::GetFullPath($Prefix) -eq [IO.Path]::GetPathRoot([IO.Path]::GetFullPath($Prefix))) {

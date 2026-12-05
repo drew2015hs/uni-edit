@@ -115,6 +115,11 @@ cd uni-edit-<version>-x86_64-pc-windows-msvc
 .\install.ps1 -Rollback <version-target>
 ```
 
+升级时不需要先关闭 MCP 宿主：正在运行的 `uni-edit-mcp` 会继续使用旧版本，直到宿主
+重启该服务。Windows 上安装器完成切换后会在 stderr 提示这一点，并留下一个仍被占用的
+旧文件副本，下次安装或回滚时自动清除。`install.ps1` 在 Windows PowerShell 5.1 和
+PowerShell 7 下都能运行。
+
 ### 从源码开发
 
 仓库根目录的 `./uni-edit` 是 fail-closed Rust 开发入口；它只运行显式、release

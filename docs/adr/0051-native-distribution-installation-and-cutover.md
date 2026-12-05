@@ -2,7 +2,8 @@
 
 ## Status
 
-Accepted (2026-07-27)
+Accepted (2026-07-27; amended 2026-12-05 for A97, the Windows installer
+under a running host and under Windows PowerShell 5.1)
 
 ## Context
 
@@ -260,3 +261,62 @@ when they can pass the same gate.
 - ADR-0043 (native doctor and install layout evidence)
 - ADR-0050 (native release certification gate)
 - `docs/rust-full-core-roadmap.md`
+
+## Amendment (2026-12-05, A97)
+
+Reinstalling on the machine of the 2026-12-04 field audit
+([findings](../findings/2026-12-04-field-session-audit-devin-kiro.md)) showed
+two defects in the Windows installer. Neither was covered by the installer
+tests: the unit tests ran `install.ps1` only under PowerShell 7 (`pwsh`), the
+archive smoke prefers `pwsh`, and both install into a prefix that no process
+is using.
+
+- **An upgrade under a running host reported failure after it had
+  succeeded.** An MCP host keeps `bin\uni-edit-mcp.exe` running. Windows lets
+  the installer rename a running executable but not delete it. The switch
+  published the new binary, typed server, adapter bundle and `CURRENT`, and
+  the cleanup that followed failed on the renamed copy. The installer exited
+  1 with an access-denied error, never printed that the new payload was
+  selected, and left a second copy of the adapter bundle in `share`.
+- **The installer did not run under Windows PowerShell 5.1.** It called
+  `[IO.Path]::IsPathFullyQualified`, which .NET Framework does not have, and
+  stopped before doing anything. The README's bootstrap line and manual
+  instructions use `powershell`, the only PowerShell on a stock Windows.
+
+Decision:
+
+- A switch is complete once the stable binary, typed server, adapter bundle
+  and `CURRENT` are published. Scratch and backup paths are then removed
+  where possible. A path that is still in use stays in place, is named in a
+  warning on stderr, and is removed by the next install or rollback. The
+  exit code is 0. When the typed server's copy is the one in use, the
+  installer adds that running MCP hosts keep the previous build until they
+  restart their uni-edit server.
+- A failed switch still restores the previous stable entry and exits
+  non-zero with the original error. Cleanup can no longer replace that error
+  with its own.
+- `install.ps1` supports Windows PowerShell 5.1 and PowerShell 7. The
+  absolute-prefix check uses the .NET method where it exists and the
+  equivalent drive, UNC or device-path test otherwise.
+- Operator notes are plain stderr lines. Windows PowerShell 5.1 localizes
+  and word-wraps `Write-Warning`, which split the leftover path across
+  lines.
+
+Evidence on Windows x86_64 with PowerShell 7.7.0 and Windows PowerShell 5.1:
+`tests/test_native_package.py` runs every PowerShell installer test under
+each installed shell. The tests cover install, upgrade and rollback; an
+upgrade while the stable typed server is a running process, followed by a
+run that removes its copy once the process has exited; and rejection of a
+relative prefix. Without the change every 5.1 run fails at the missing
+method, and the running-server upgrade exits 1 under PowerShell 7. The same
+sequence was repeated with a real archive and the real `uni-edit-mcp.exe`.
+
+Not covered:
+
+- `bootstrap.ps1` parses under Windows PowerShell 5.1, but its download path
+  was not run there because it needs a published release.
+- An archive whose `<version>-<target>` identifier is already installed is
+  selected as installed without comparing its bytes with the archive
+  ("reinstalling the same payload is idempotent"). A rebuilt archive with an
+  unchanged version therefore does not replace the installed payload. Both
+  installers behave this way and neither was changed.

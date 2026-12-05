@@ -46,6 +46,11 @@ If the CLI is missing, offer three options in one question:
 
 Then run the chosen path yourself and verify with `uni-edit --version`.
 
+An upgrade uses the same paths and does not need the hosts closed. A host
+that is running keeps its old server process until it restarts its uni-edit
+server; say so in one line. On Windows the installer prints that warning
+itself and exits 0.
+
 ## Step 2 - wire the MCP host (one decision)
 
 Ask which hosts to configure (the current one is usually enough). For each

@@ -432,5 +432,11 @@ live status remains in the active register.
     `* -text` keeps working-tree bytes equal to the committed bytes on
     hosts with `core.autocrlf=true`, so the repository's own LF rules hold
     on a fresh Windows clone.
+- [x] The Windows installer upgrades under a running host and runs under Windows PowerShell 5.1 (A97, ADR-0051)
+  - Complete 2026-12-05: a completed switch exits 0 and names a copy that a
+    running server still holds instead of failing on it, and the next run
+    removes that copy; `install.ps1` no longer needs a .NET method that
+    Windows PowerShell 5.1 lacks; the installer tests run under every
+    installed PowerShell.
 
 Each checked item requires focused tests, relevant full regression, an ADR or ADR amendment, documentation/status updates, and a dedicated commit.
