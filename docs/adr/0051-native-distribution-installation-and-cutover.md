@@ -3,7 +3,8 @@
 ## Status
 
 Accepted (2026-07-27; amended 2026-12-05 for A97, the Windows installer
-under a running host and under Windows PowerShell 5.1)
+under a running host and under Windows PowerShell 5.1, and for A101, the
+bootstrap script without a terminal)
 
 ## Context
 
@@ -326,3 +327,29 @@ Not covered:
 The archive layout gains `THIRD-PARTY-LICENSES.txt` next to `LICENSE`: the
 license notices of the crates the binaries link. The installers leave it in
 the extracted archive, as they do `LICENSE` and `README.md`.
+
+## Amendment (2026-12-05, A101)
+
+`packaging/bootstrap.sh` and `packaging/bootstrap.ps1` are the install
+commands the README gives. They resolve the latest release, download the
+archive for the host and its `.sha256` sidecar, verify the checksum and run
+the installer inside the archive. Only the bootstrap contacts the network.
+Neither script had a test, and no decision recorded them.
+
+Running the README command on hosted runners after v0.1.0 was published
+showed a defect in `bootstrap.sh`. It asked the PATH question whenever
+`/dev/tty` passed the `-r` and `-w` tests. The device node passes them
+without a controlling terminal, and opening it then fails, so in a
+non-interactive shell whose PATH lacks the bin directory the script
+installed the archive and then exited non-zero.
+
+- `bootstrap.sh` asks the PATH question only when it can open `/dev/tty`.
+  Otherwise it prints the PATH line and leaves the profile alone, as
+  `--no-modify-path` does.
+- `tests/test_native_package.py` runs `bootstrap.sh` against a `file://`
+  mirror in a session without a terminal, with `--yes` twice, and with an
+  archive that fails its checksum. The archive name comes from
+  `package_native`, so the test also fails when the script asks for a name
+  that packaging does not produce.
+
+`bootstrap.ps1` still has no automated test.

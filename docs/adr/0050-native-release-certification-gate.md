@@ -2,7 +2,8 @@
 
 ## Status
 
-Accepted (2026-07-27; amended 2026-12-05 for A99, the first hosted runs)
+Accepted (2026-07-27; amended 2026-12-05 for A99 and A100, the first hosted
+runs)
 
 ## Context
 
@@ -172,3 +173,17 @@ Hosted run 47503548491 then passed every job: quality, native product on all
 four targets, reference package smoke on three hosts, the reference package
 build and native release assembly. The `release` job runs only for a version
 tag and was not part of that run.
+
+## Amendment (2026-12-05, A100)
+
+The v0.1.0 tag run failed once on Linux and passed when the job was rerun:
+`argument_and_stdin_failures_are_structured_and_leave_files_untouched`
+panicked with `BrokenPipe`. Five CLI test helpers wrote the stdin payload
+after spawning the child and unwrapped the result. A child that rejects its
+arguments exits without reading stdin; when it exits before the helper
+writes, the write fails. The binary-level tests of this ADR pass stdin to
+exactly such invocations.
+
+The helpers now accept `BrokenPipe` from that write and fail on any other
+error. The hook and typed-server tests are unchanged: those children read
+stdin to the end before they exit.

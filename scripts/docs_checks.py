@@ -46,7 +46,7 @@ ADR_FILENAME = re.compile(r"^(?P<number>[0-9]{4})-.+\.md$")
 ADR_REFERENCE = re.compile(r"\bADR-(?P<number>[0-9]{4})\b")
 MARKDOWN_LINK = re.compile(r"!?\[[^\]]*]\((?P<target>[^)]+)\)")
 ISSUE_ROW = re.compile(
-    r"^\|\s*(?P<issue>A[0-9]{2})\s*\|\s*P[0-9]\s*\|"
+    r"^\|\s*(?P<issue>A[0-9]{2,3})\s*\|\s*P[0-9]\s*\|"
     r"\s*(?P<status>[a-z_]+)\s*\|",
     re.MULTILINE,
 )
@@ -207,7 +207,7 @@ def check_active_register(root: Path) -> list[str]:
     register_text = (root / ACTIVE_REGISTER).read_text(encoding="utf-8")
     rows = list(ISSUE_ROW.finditer(register_text))
     statuses = {match.group("issue"): match.group("status") for match in rows}
-    expected_issues = {f"A{number:02d}" for number in range(1, 100)}
+    expected_issues = {f"A{number:02d}" for number in range(1, 102)}
     if set(statuses) != expected_issues:
         missing = sorted(expected_issues - set(statuses))
         extra = sorted(set(statuses) - expected_issues)
