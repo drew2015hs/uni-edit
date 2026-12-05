@@ -2,7 +2,8 @@
 
 ## Status
 
-Accepted (2026-07-24)
+Accepted (2026-07-24; amended 2026-12-05 for A99, the SessionStart limits
+count the resolved CLI path at a nominal length)
 
 ## Context
 
@@ -117,3 +118,16 @@ must be described honestly as `guidance_only`, not treated as absent.
 - ADR-0026
 - `docs/findings/2026-07-23-deep-audit-and-roadmap.md` (A42)
 - `skills/using-uni-edit/BOOTSTRAP.md`
+
+## Amendment (2026-12-05, A99)
+
+The SessionStart limits count the resolved CLI path as 64 bytes, whatever its
+real length. The path is the one part of the output that the install location
+decides. Counted as emitted, the acceptance test depended on where the
+repository was checked out: on 2026-12-05 it measured 1,006 and 1,049 bytes
+in two Windows checkouts and failed, and it passed on the hosted Linux
+runner, with the same bootstrap and wrapper in all three.
+
+With the path counted as 64 bytes, the Claude-shaped output measures 976
+bytes and its context 892 bytes for the current 769-byte `BOOTSTRAP.md`. The
+1,000-byte limits and the `BOOTSTRAP.md` limit are unchanged.

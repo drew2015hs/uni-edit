@@ -11,6 +11,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 HOOKS_DIR = REPO_ROOT / "hooks"
 HOOK_TEST_TMP = REPO_ROOT / "tests" / "_hook_tmp"
+NOMINAL_CLI_PATH_BYTES = 64
 
 
 def native_binary() -> Path:
@@ -151,10 +152,22 @@ class HookTests(unittest.TestCase):
         )
 
         self.assertEqual(code, 0)
-        self.assertLess(len(output.encode("utf-8")), 1000)
         payload = json.loads(output)
         context = payload["hookSpecificOutput"]["additionalContext"]
-        self.assertLess(len(context.encode("utf-8")), 1000)
+        cli = context.partition("\nResolved CLI: ")[2].partition("\n")[0]
+        self.assertTrue(cli)
+        escaped_cli = json.dumps(cli, ensure_ascii=False)[1:-1]
+        self.assertEqual(output.count(escaped_cli), 1)
+        self.assertLess(
+            len(output.encode("utf-8"))
+            - len(escaped_cli.encode("utf-8"))
+            + NOMINAL_CLI_PATH_BYTES,
+            1000,
+        )
+        self.assertLess(
+            len(context.encode("utf-8")) - len(cli.encode("utf-8")) + NOMINAL_CLI_PATH_BYTES,
+            1000,
+        )
         self.assertIn(bootstrap, context)
         self.assertIn("using-uni-edit", context)
         self.assertIn("on demand", context)

@@ -438,5 +438,15 @@ live status remains in the active register.
     removes that copy; `install.ps1` no longer needs a .NET method that
     Windows PowerShell 5.1 lacks; the installer tests run under every
     installed PowerShell.
+- [x] Native archives carry third-party license notices (A98, ADR-0080)
+  - Complete 2026-12-05: `THIRD-PARTY-LICENSES.txt` is generated from the
+    locked dependency graph, committed, checked in the quality job and
+    carried by every native archive next to `LICENSE`; the three crates
+    declare `license = "MIT"`.
+- [x] The certification gate passes on hosted runners (A99, ADR-0050)
+  - Complete 2026-12-05: two Rust tests and the SessionStart budget test no
+    longer depend on the checkout or temporary directory path, every CI job
+    that runs cargo installs the toolchain file's components up front, and
+    a hosted run passed every job on all four targets.
 
 Each checked item requires focused tests, relevant full regression, an ADR or ADR amendment, documentation/status updates, and a dedicated commit.

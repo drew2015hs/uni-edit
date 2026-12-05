@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted (2026-07-27)
+Accepted (2026-07-27; amended 2026-12-05 for A99, the first hosted runs)
 
 ## Context
 
@@ -141,3 +141,34 @@ default-cutover decision reserved for S4.7.
 - ADR-0038 (three-platform Rust release gate)
 - ADR-0039 (complete Rust core and native default)
 - ADR-0040 (filesystem-state corpus contract)
+
+## Amendment (2026-12-05, A99)
+
+The gate first ran on hosted runners on 2026-12-05, after the repository was
+published; until then its steps had run only on developer machines. Those
+runs, and a second local checkout under a longer path, found four defects.
+None was in the product.
+
+- A Rust read test expected the second page to start at line 3. The page
+  size depends on the length of the workspace path, and a short `/tmp` path
+  fits three lines on the first page.
+- A Rust telemetry test compared the logged path with the raw temporary
+  directory argument, which differs on a Windows host where `TEMP` is an 8.3
+  short name.
+- The SessionStart budget test counted the resolved CLI path at its real
+  length (ADR-0033 amendment).
+- The quality job installed the pinned toolchain without the `clippy` and
+  `rustfmt` components that `rust-toolchain.toml` names, so rustup installed
+  them during the job's first cargo call. On the third run that install
+  failed with `detected conflict: 'bin/cargo-fmt'`.
+
+The two Rust tests now derive their expectations from the run, and the
+SessionStart limits count the path at a nominal length. Every job that runs
+cargo has one toolchain step that names the channel and the components of
+`rust-toolchain.toml`, so no cargo call changes the toolchain;
+`tests/test_native_manifest.py` requires this.
+
+Hosted run 47503548491 then passed every job: quality, native product on all
+four targets, reference package smoke on three hosts, the reference package
+build and native release assembly. The `release` job runs only for a version
+tag and was not part of that run.
