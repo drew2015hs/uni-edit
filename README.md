@@ -352,3 +352,6 @@ AST 感知编辑、批量写入的跨进程持久恢复、plugin 清单内自动
 ## License
 
 [MIT](LICENSE)
+
+原生归档另附 [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt)：二进制静态链接的 Rust 依赖的许可声明，由
+`python scripts/third_party_licenses.py --write` 从 `crates/Cargo.lock` 生成。

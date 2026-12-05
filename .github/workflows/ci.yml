@@ -29,6 +29,8 @@ jobs:
         run: python scripts/docs_checks.py
       - name: Repository ownership checks
         run: python scripts/ownership_checks.py
+      - name: Third-party license notices
+        run: python scripts/third_party_licenses.py
       - name: Unit tests
         env:
           UNI_EDIT_NATIVE_BIN: crates/target/debug/uni-edit-rs

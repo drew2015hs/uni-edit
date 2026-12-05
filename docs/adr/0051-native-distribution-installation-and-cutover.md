@@ -320,3 +320,9 @@ Not covered:
   ("reinstalling the same payload is idempotent"). A rebuilt archive with an
   unchanged version therefore does not replace the installed payload. Both
   installers behave this way and neither was changed.
+
+## Amendment (2026-12-05, ADR-0080)
+
+The archive layout gains `THIRD-PARTY-LICENSES.txt` next to `LICENSE`: the
+license notices of the crates the binaries link. The installers leave it in
+the extracted archive, as they do `LICENSE` and `README.md`.

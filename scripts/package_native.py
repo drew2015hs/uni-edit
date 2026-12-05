@@ -163,6 +163,10 @@ def runtime_entries(
         "VERSION": ArchiveEntry(f"{version}\n".encode(), 0o644),
         "TARGET": ArchiveEntry(f"{target}\n".encode(), 0o644),
         "LICENSE": ArchiveEntry((root / "LICENSE").read_bytes(), 0o644),
+        "THIRD-PARTY-LICENSES.txt": ArchiveEntry(
+            (root / "THIRD-PARTY-LICENSES.txt").read_bytes(),
+            0o644,
+        ),
         "README.md": ArchiveEntry((root / "README.md").read_bytes(), 0o644),
         "install.sh": ArchiveEntry((root / "packaging" / "install.sh").read_bytes(), 0o755),
         "install.ps1": ArchiveEntry(
@@ -326,6 +330,7 @@ def expected_paths(version: str, target: str) -> tuple[set[str], dict[str, int]]
         "VERSION": 0o644,
         "TARGET": 0o644,
         "LICENSE": 0o644,
+        "THIRD-PARTY-LICENSES.txt": 0o644,
         "README.md": 0o644,
         "install.sh": 0o755,
         "install.ps1": 0o644,
