@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import cast
 import re
 import tempfile
+import tomllib
 import unittest
 from unittest import mock
 
@@ -12,6 +13,7 @@ from scripts import native_manifest, package_native
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
+TOOLCHAIN = ROOT / "rust-toolchain.toml"
 
 
 class NativeManifestTests(unittest.TestCase):
@@ -165,6 +167,34 @@ class NativeWorkflowContractTests(unittest.TestCase):
         self.assertIn("python scripts/native_manifest.py --dist dist/native", workflow)
         self.assertIn("dist/native/*", workflow)
         self.assertIn("native-release:", workflow)
+
+    def test_cargo_jobs_install_the_components_the_toolchain_file_names(self) -> None:
+        pinned = tomllib.loads(TOOLCHAIN.read_text(encoding="utf-8"))["toolchain"]
+        body = WORKFLOW.read_text(encoding="utf-8").split("\njobs:\n", 1)[1]
+        parts = re.split(r"^  ([A-Za-z0-9_-]+):\s*$", body, flags=re.MULTILINE)
+        jobs = dict(zip(parts[1::2], parts[2::2], strict=True))
+
+        cargo_jobs = set()
+        for name, block in jobs.items():
+            steps = re.findall(
+                r"^      - uses: dtolnay/rust-toolchain@(\S+)\n((?:        .*\n)*)",
+                block,
+                flags=re.MULTILINE,
+            )
+            for channel, options in steps:
+                components = re.search(r"^ +components: (.+)$", options, flags=re.MULTILINE)
+                self.assertEqual(channel, pinned["channel"], name)
+                self.assertEqual(
+                    set(re.split(r"[,\s]+", components.group(1).strip())) if components else set(),
+                    set(pinned["components"]),
+                    f"{name}: the toolchain step must install exactly the components "
+                    "rust-toolchain.toml names, or rustup installs them during the "
+                    "first cargo call",
+                )
+            if re.search(r"^ +(?:run: )?cargo ", block, flags=re.MULTILINE):
+                cargo_jobs.add(name)
+                self.assertEqual(len(steps), 1, f"{name} runs cargo without a toolchain step")
+        self.assertLessEqual({"quality", "native-product"}, cargo_jobs)
 
 
 if __name__ == "__main__":

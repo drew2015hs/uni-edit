@@ -17,6 +17,8 @@ jobs:
           python-version: "3.12"
           cache: pip
       - uses: dtolnay/rust-toolchain@1.94.1
+        with:
+          components: rustfmt, clippy
       - name: Install quality tools
         run: python -m pip install --disable-pip-version-check -e "./reference/python[quality]"
       - name: Build native hook test binary
