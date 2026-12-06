@@ -151,7 +151,11 @@ class CorpusTests(unittest.TestCase):
 
 class RustCorpusTests(unittest.TestCase):
     def test_rust_core_matches_native_corpus(self) -> None:
-        if not RUST_BINARY.exists():
+        explicit = os.environ.get("UNI_EDIT_NATIVE_BIN")
+        binary = Path(explicit).resolve() if explicit else RUST_BINARY
+        if explicit and not binary.is_file():
+            self.fail(f"UNI_EDIT_NATIVE_BIN does not exist: {binary}")
+        if not binary.exists():
             if shutil.which("cargo") is None:
                 if os.environ.get("UNI_EDIT_REQUIRE_RUST") == "1":
                     self.fail("Rust corpus gate requires cargo or a prebuilt release binary")
@@ -168,7 +172,7 @@ class RustCorpusTests(unittest.TestCase):
             sys.executable,
             str(ROOT / "corpus" / "runner.py"),
             "--cli",
-            str(RUST_BINARY),
+            str(binary),
         ]
         for case_name in RUST_NATIVE_CASES:
             command.extend(["--only", case_name])

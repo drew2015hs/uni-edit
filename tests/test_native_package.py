@@ -23,7 +23,8 @@ class NativePackageTests(unittest.TestCase):
         self.assertEqual(
             set(package_native.SUPPORTED_TARGETS),
             {
-                "x86_64-unknown-linux-gnu",
+                "x86_64-unknown-linux-musl",
+                "aarch64-unknown-linux-musl",
                 "aarch64-apple-darwin",
                 "x86_64-apple-darwin",
                 "x86_64-pc-windows-msvc",
@@ -243,7 +244,7 @@ class NativePackageTests(unittest.TestCase):
                 package_native.validate_archive(
                     wrong,
                     version=version,
-                    target="x86_64-unknown-linux-gnu",
+                    target="x86_64-unknown-linux-musl",
                 )
             with self.assertRaises(package_native.NativePackageError):
                 package_native.target_contract("aarch64-pc-windows-msvc")
@@ -258,7 +259,7 @@ class NativePackageTests(unittest.TestCase):
                 package_native.validate_binary(
                     binary,
                     version,
-                    "x86_64-unknown-linux-gnu",
+                    "x86_64-unknown-linux-musl",
                 )
 
 
@@ -269,7 +270,7 @@ class PosixInstallerTests(unittest.TestCase):
         root: Path,
         *,
         version: str,
-        target: str = "x86_64-unknown-linux-gnu",
+        target: str = "x86_64-unknown-linux-musl",
     ) -> Path:
         payload = root / f"archive-{version}"
         (payload / "bin").mkdir(parents=True)
@@ -337,14 +338,14 @@ class PosixInstallerTests(unittest.TestCase):
             )
             listed = self.run_installer(second, prefix, "--list")
             self.assertEqual(listed.returncode, 0, listed.stderr)
-            self.assertIn("  1.0.0-x86_64-unknown-linux-gnu", listed.stdout)
-            self.assertIn("* 1.1.0-x86_64-unknown-linux-gnu", listed.stdout)
+            self.assertIn("  1.0.0-x86_64-unknown-linux-musl", listed.stdout)
+            self.assertIn("* 1.1.0-x86_64-unknown-linux-musl", listed.stdout)
 
             rolled_back = self.run_installer(
                 second,
                 prefix,
                 "--rollback",
-                "1.0.0-x86_64-unknown-linux-gnu",
+                "1.0.0-x86_64-unknown-linux-musl",
             )
             self.assertEqual(rolled_back.returncode, 0, rolled_back.stderr)
             self.assertEqual(
@@ -372,7 +373,7 @@ class PosixInstallerTests(unittest.TestCase):
             self.assertIn("refusing to replace unrelated path", collision.stderr)
             self.assertEqual(stable.read_text(encoding="ascii"), "unrelated\n")
 
-            incomplete_id = "0.9.0-x86_64-unknown-linux-gnu"
+            incomplete_id = "0.9.0-x86_64-unknown-linux-musl"
             (prefix / "lib" / "uni-edit" / incomplete_id).mkdir(parents=True)
             rollback = self.run_installer(
                 payload,
@@ -408,16 +409,27 @@ class PosixBootstrapTests(unittest.TestCase):
             )
         return targets[0]
 
-    def make_mirror(self, root: Path) -> Path:
-        target = self.host_target()
-        payload = PosixInstallerTests.make_payload(
-            self, root, version=self.VERSION, target=target
-        )
+    def make_mirror(
+        self,
+        root: Path,
+        *,
+        version: str = VERSION,
+        published_target: str | None = None,
+    ) -> Path:
+        if published_target is None:
+            target = self.host_target()
+            stem = package_native.archive_stem(version, target)
+            name = package_native.archive_filename(version, target)
+        else:
+            target = published_target
+            stem = f"uni-edit-{version}-{target}"
+            name = f"{stem}.tar.gz"
+        payload = PosixInstallerTests.make_payload(self, root, version=version, target=target)
         mirror = root / "mirror"
         mirror.mkdir()
-        archive = mirror / package_native.archive_filename(self.VERSION, target)
+        archive = mirror / name
         with tarfile.open(archive, "w:gz") as bundle:
-            bundle.add(payload, arcname=package_native.archive_stem(self.VERSION, target))
+            bundle.add(payload, arcname=stem)
         digest = hashlib.sha256(archive.read_bytes()).hexdigest()
         (mirror / f"{archive.name}.sha256").write_text(
             f"{digest}  {archive.name}\n",
@@ -429,6 +441,7 @@ class PosixBootstrapTests(unittest.TestCase):
         self,
         root: Path,
         *arguments: str,
+        version: str = VERSION,
     ) -> subprocess.CompletedProcess[str]:
         home = root / "home"
         home.mkdir(exist_ok=True)
@@ -446,7 +459,7 @@ class PosixBootstrapTests(unittest.TestCase):
                 "/bin/sh",
                 str(ROOT / "packaging" / "bootstrap.sh"),
                 "--version",
-                f"v{self.VERSION}",
+                f"v{version}",
                 "--prefix",
                 str(root / "prefix"),
                 *arguments,
@@ -500,6 +513,24 @@ class PosixBootstrapTests(unittest.TestCase):
             self.assertNotEqual(completed.returncode, 0)
             self.assertIn("checksum verification failed", completed.stderr)
             self.assertFalse((root / "prefix").exists())
+
+    def test_version_0_1_0_on_linux_x64_installs_the_archive_published_under_the_gnu_name(
+        self,
+    ) -> None:
+        if self.host_target() != "x86_64-unknown-linux-musl":
+            self.skipTest("only the Linux x64 archive of 0.1.0 has another name")
+        with tempfile.TemporaryDirectory(prefix="uni-edit-posix-bootstrap-") as temp_dir:
+            root = Path(temp_dir)
+            self.make_mirror(root, version="0.1.0", published_target="x86_64-unknown-linux-gnu")
+
+            completed = self.run_bootstrap(root, version="0.1.0")
+
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            self.assertIn(
+                "Downloading uni-edit-0.1.0-x86_64-unknown-linux-gnu.tar.gz (v0.1.0)",
+                completed.stdout,
+            )
+            self.assertIn("uni-edit installed: payload 0.1.0", completed.stdout)
 
 
 # A97 (ADR-0051 amendment): the installer runs under PowerShell 7 and under

@@ -94,6 +94,15 @@ fn assert_resolved_path(payload: &Value, expected: &str) {
 
 fn cli_binary() -> PathBuf {
     let mut candidates = Vec::new();
+    if let Some(profile_dir) = std::env::current_exe()
+        .ok()
+        .as_deref()
+        .and_then(Path::parent)
+        .and_then(Path::parent)
+    {
+        candidates.push(profile_dir.join("uni-edit-rs.exe"));
+        candidates.push(profile_dir.join("uni-edit-rs"));
+    }
     if let Ok(target_dir) = std::env::var("CARGO_TARGET_DIR") {
         let root = PathBuf::from(&target_dir);
         if root.is_absolute() {

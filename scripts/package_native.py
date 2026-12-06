@@ -38,7 +38,8 @@ class Target:
 SUPPORTED_TARGETS: dict[str, Target] = {
     target.triple: target
     for target in (
-        Target("x86_64-unknown-linux-gnu", ".tar.gz", ""),
+        Target("x86_64-unknown-linux-musl", ".tar.gz", ""),
+        Target("aarch64-unknown-linux-musl", ".tar.gz", ""),
         Target("aarch64-apple-darwin", ".tar.gz", ""),
         Target("x86_64-apple-darwin", ".tar.gz", ""),
         Target("x86_64-pc-windows-msvc", ".zip", ".exe"),

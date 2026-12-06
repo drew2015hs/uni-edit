@@ -109,7 +109,8 @@ detect_target() {
   case "$os" in
     Linux)
       case "$arch" in
-        x86_64|amd64) printf 'x86_64-unknown-linux-gnu\n' ;;
+        x86_64|amd64) printf 'x86_64-unknown-linux-musl\n' ;;
+        aarch64|arm64) printf 'aarch64-unknown-linux-musl\n' ;;
         *) fail "no prebuilt archive for Linux/$arch; see the README source build section" ;;
       esac
       ;;
@@ -126,6 +127,13 @@ detect_target() {
     *)
       fail "unsupported platform: $os/$arch"
       ;;
+  esac
+}
+
+published_target() {
+  case "$1:$2" in
+    0.1.0:x86_64-unknown-linux-musl) printf 'x86_64-unknown-linux-gnu\n' ;;
+    *) printf '%s\n' "$2" ;;
   esac
 }
 
@@ -224,6 +232,7 @@ case "$version" in
   *) version=v$version ;;
 esac
 bare_version=${version#v}
+target=$(published_target "$bare_version" "$target")
 archive_name=uni-edit-$bare_version-$target.tar.gz
 base_url=${UNI_EDIT_BASE_URL:-https://github.com/$repo/releases/download/$version}
 

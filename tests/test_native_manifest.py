@@ -67,7 +67,7 @@ class NativeManifestTests(unittest.TestCase):
             )
             artifacts = cast(list[object], written["artifacts"])
             self.assertIsInstance(artifacts, list)
-            self.assertEqual(len(artifacts), 4)
+            self.assertEqual(len(artifacts), len(package_native.SUPPORTED_TARGETS))
 
     def test_missing_or_unexpected_artifacts_are_release_blockers(self) -> None:
         with tempfile.TemporaryDirectory(prefix="uni-edit-native-manifest-") as temp_dir:
@@ -154,8 +154,17 @@ class NativeWorkflowContractTests(unittest.TestCase):
         self.assertEqual(targets, set(package_native.SUPPORTED_TARGETS))
         self.assertEqual(
             runners,
-            {"ubuntu-24.04", "macos-15", "macos-15-intel", "windows-2025"},
+            {"ubuntu-24.04", "ubuntu-24.04-arm", "macos-15", "macos-15-intel", "windows-2025"},
         )
+        self.assertIn("CARGO_BUILD_TARGET: ${{ matrix.target }}", workflow)
+        self.assertIn("targets: ${{ matrix.target }}", workflow)
+        binaries = dict(
+            re.findall(r"^\s+target: (\S+)\n\s+binary: (\S+)$", workflow, flags=re.MULTILINE)
+        )
+        self.assertEqual(set(binaries), set(package_native.SUPPORTED_TARGETS))
+        for target, binary in binaries.items():
+            suffix = package_native.SUPPORTED_TARGETS[target].executable_suffix
+            self.assertEqual(binary, f"crates/target/{target}/release/uni-edit-rs{suffix}")
         self.assertNotIn("continue-on-error:", workflow)
         self.assertIn("python scripts/package_native.py", workflow)
         self.assertIn("python scripts/native_archive_smoke.py", workflow)
