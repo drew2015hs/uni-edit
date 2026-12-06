@@ -1,252 +1,158 @@
 # uni-edit
 
-> 面向 AI Agent 的字节保真文件编辑工具 —— 在混合编码（GBK / UTF-16 / BOM / CRLF）的仓库里，让 AI 改一行代码时不再悄悄毁掉整个文件。
+> Byte-preserving file editing for AI coding agents. Change one line of a GBK, UTF-16, BOM or CRLF file, and every other byte stays the same.
 
-![Rust](https://img.shields.io/badge/Rust-native%20default-orange) ![Platforms](https://img.shields.io/badge/native-Linux%20%7C%20macOS%20%7C%20Windows-blue) ![License](https://img.shields.io/badge/License-MIT-green)
+[![CI](https://github.com/drew2015hs/uni-edit/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/drew2015hs/uni-edit/actions/workflows/ci.yml) [![Release](https://img.shields.io/github/v/release/drew2015hs/uni-edit)](https://github.com/drew2015hs/uni-edit/releases/latest) [![License: MIT](https://img.shields.io/badge/License-MIT-green)](LICENSE) ![Platforms](https://img.shields.io/badge/prebuilt-Linux%20%7C%20macOS%20%7C%20Windows-blue)
 
-## 30 秒安装
+**English** | [简体中文](README.zh-CN.md)
 
-macOS / Linux（自动识别平台、下载并校验官方归档、按需配置 PATH）：
+![One-line edit of a GBK source file, with and without uni-edit](docs/assets/demo.svg)
+
+AI coding agents edit a file by reading it as text and writing the whole file back. When
+the file is not plain UTF-8 with LF line endings, that write can re-encode it: GBK comments
+turn into U+FFFD, a BOM disappears, CRLF becomes LF. The diff fills with lines nobody meant
+to change, and text replaced by U+FFFD cannot be recovered from the file.
+
+uni-edit is a Rust CLI and an MCP server that agents use for those edits instead:
+
+- The agent reads and writes ordinary UTF-8 text.
+- The file keeps its encoding, BOM and line endings.
+- Every write names the revision it was based on, is checked in memory before it touches
+  the file, and is verified after.
+
+## Install
+
+macOS and Linux:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/drew2015hs/uni-edit/main/packaging/bootstrap.sh | sh
 ```
 
-Windows PowerShell：
+Windows (PowerShell):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/drew2015hs/uni-edit/main/packaging/bootstrap.ps1 | iex"
 ```
 
-装好即用，无需 Python、无需 Rust 工具链：
+The script downloads the release archive for your platform, verifies its SHA-256, and
+installs two binaries: `uni-edit` (the CLI) and `uni-edit-mcp` (the MCP server). Neither
+needs Python or a Rust toolchain. Archives are prebuilt for Linux x64 and arm64 (static,
+no glibc requirement), macOS Apple Silicon and Intel, and Windows x64.
+
+To read the script before running it, to install from a mirror, or to roll back, see
+[Installation details](#installation-details).
+
+## Try it
 
 ```bash
-uni-edit --version
+# A GBK file with CRLF line endings: the comment "// 中文注释" and one line of code
+printf '// \xd6\xd0\xce\xc4\xd7\xa2\xca\xcd\r\nint value = 1;\r\n' > legacy.c
+
+uni-edit inspect legacy.c
+#   encoding: gbk (gbk)
+#   newline: crlf
+
+uni-edit read legacy.c --find 'int value = 1;' --agent
+#   {"revision":"2c3add00...","risks":["encoding:gbk","newline:crlf","unmanaged"],
+#    "lines":[{"number":1,"text":"// 中文注释\r\n"},{"number":2,"text":"int value = 1;\r\n"}], ...}
+
+uni-edit replace legacy.c --old 'int value = 1;' --new 'int value = 2;' \
+  --expect-hash REVISION_FROM_READ --agent
+#   {"ok":true,"changed":true,"revision":"ad47a15a...","matches":1, ...}
 ```
 
-> 不放心管道进 shell？先把脚本下载下来看一眼再运行，或走[手动/离线安装](#手动离线安装)。
->
-> Linux x64 归档目前需要 glibc 2.39 或更新版本（例如 Ubuntu 24.04），更早的发行版见[手动/离线安装](#手动离线安装)里的说明。
+The file is still GBK with CRLF line endings, and one line changed. A write that names an
+old revision fails with `hash_mismatch` and leaves the file alone.
 
-## 第一次使用
+## Use it from your agent
 
-进入你的仓库，让 uni-edit 找出有编码风险的文件并生成保护规则：
+### MCP server
+
+`uni-edit-mcp` is a stdio MCP server. Add it to any MCP host:
+
+```json
+{
+  "mcpServers": {
+    "uni-edit": { "command": "uni-edit-mcp" }
+  }
+}
+```
+
+In Claude Code the same entry is one command:
+
+```bash
+claude mcp add --scope user uni-edit -- uni-edit-mcp
+```
+
+- If the host does not inherit your `PATH`, give the absolute path:
+  `~/.local/bin/uni-edit-mcp`, or `%LOCALAPPDATA%\Programs\uni-edit\bin\uni-edit-mcp.exe`
+  on Windows.
+- The server provides 12 tools: `uni_edit_read`, `uni_edit_replace`, `uni_edit_patch`,
+  `uni_edit_apply`, `uni_edit_batch`, `uni_edit_create`, `uni_edit_preview`,
+  `uni_edit_resolve_patch`, `uni_edit_diff`, `uni_edit_verify`, `uni_edit_explain` and
+  `uni_edit_doctor`. Its `initialize` instructions carry the workflow, so an agent can use
+  the tools without loading a skill.
+- File paths passed to the tools must be absolute. The server never resolves a path
+  against its own working directory.
+- `uni_edit_batch` runs a read and one or more writes in a single call. Every step is
+  checked in memory first, so a failing step writes nothing.
+- Hosts that cut long tool results, or programs that read `structuredContent`, can tune
+  the result format with two environment variables. See
+  [the integration guide](docs/claude-code-integration.md) (in Chinese).
+
+### Claude Code plugin
+
+The plugin adds hooks and a skill. With a reviewed `.uni-edit.toml` in the repository, the
+hooks stop the built-in `Edit` and `Write` tools from touching managed files and verify
+changed files after each write. Install the binaries first, then:
+
+```bash
+claude plugin marketplace add drew2015hs/uni-edit
+claude plugin install uni-edit@uni-edit-dev --scope project
+uni-edit doctor --adapter claude --agent
+```
+
+The same plugin, matched to the installed binary version, is also in the install prefix:
+`~/.local/share/uni-edit`, or `%LOCALAPPDATA%\Programs\uni-edit\share\uni-edit` on
+Windows. Details are in [.claude/INSTALL.md](.claude/INSTALL.md).
+
+### Other hosts
+
+| Host | What it gets | Setup |
+|---|---|---|
+| Cursor | Guidance injected at session start | `.cursor-plugin/plugin.json` and `hooks/hooks-cursor.json` in the install prefix |
+| OpenCode | A plugin that injects guidance and registers the skill | [.opencode/INSTALL.md](.opencode/INSTALL.md) |
+| Codex | The `using-uni-edit` skill and `AGENTS.md` policy | [.codex/INSTALL.md](.codex/INSTALL.md) |
+| Gemini CLI | `GEMINI.md`, which imports the shared guidance | `GEMINI.md` in the install prefix |
+
+Only the Claude Code plugin enforces anything. The other adapters are guidance, and
+`uni-edit doctor --adapter NAME` reports which of the two a host actually has.
+
+### Let the agent set it up
+
+The repository ships two [Agent Skills](skills/): `using-uni-edit` teaches the edit
+workflow, and `uni-edit-setup` lets an agent install the binaries, write the MCP entry and
+propose a policy for the current repository. It asks before each change and never turns
+on telemetry without a yes. Tell your agent:
+
+```text
+Install and configure uni-edit on this machine, following the uni-edit-setup skill in https://github.com/drew2015hs/uni-edit
+```
+
+## Protect a repository
+
+uni-edit works on any file without configuration. A `.uni-edit.toml` adds a policy: which
+paths are managed, and which encoding and line endings each must keep.
 
 ```bash
 cd your-repo
-uni-edit init --scan                                    # 只生成 .uni-edit.proposed.toml 提案，不改任何文件
-uni-edit config check --config .uni-edit.proposed.toml  # 校验提案
-mv .uni-edit.proposed.toml .uni-edit.toml               # 人工确认后激活
+uni-edit init --scan                                    # writes .uni-edit.proposed.toml and changes nothing else
+uni-edit config check --config .uni-edit.proposed.toml  # validate the proposal
+mv .uni-edit.proposed.toml .uni-edit.toml               # activate it after review
 ```
 
-之后通过 uni-edit 读写文件，编码、BOM、换行就不会再被悄悄改坏。AI Agent
-宿主（Claude Code 等）可再花一分钟接入自动护栏，见 [Agent 集成](#agent-集成)。
-
-## 它解决什么问题
-
-AI Agent 编辑文件时有一个典型的失败模式：
-
-1. Agent 只想改一行；
-2. 它的原生编辑工具会重写整个文件；
-3. 保存路径悄悄把 `gbk` 变成 `utf-8`、丢掉 BOM、把 `CRLF` 统一成 `LF`。
-
-结果是：diff 里出现成百上千行"没人改过"的变更，遗留系统的构建直接损坏。
-
-`uni-edit` 把这三件事分开处理：
-
-- **Agent 看到的**：统一的 UTF-8 文本视图；
-- **文件保持的**：原始字节画像（编码、BOM、换行风格）；
-- **写回走的**：唯一受控的 CLI，写前候选校验 + 写后自动验证。
-
-## 核心特性
-
-- **字节保真**：支持 `ascii` / `utf-8` / `utf-8+BOM` / `utf-16-le` / `utf-16-be` / `gbk`，编码检测带证据链，UTF-8/GBK 歧义时拒写并要求显式规则
-- **乐观并发**：每次读返回全文件 `revision`（SHA-256），写操作必须携带 `expect_hash`，文件被外部修改立即失败
-- **两步工作流**：一次聚焦读 + 一次验证写，为 Agent 的 token 成本专门优化
-- **精确输出预算**：`--agent` 模式按最终 compact JSON 字节/token 精确计量，超限按整行边界截断并发续读 token
-- **零模糊补丁**：`patch` 是严格 unified diff（无 offset 搜索、无 fuzz），坐标不符即拒绝
-- **策略即配置**：`.uni-edit.toml` 按 glob 定义每类路径的编码/换行/托管策略，首条匹配生效
-- **原生交付**：Rust 实现全部读写、诊断与 hook 能力；Python 仅保留为显式 maintainer reference，80/80 录制式黄金夹具逐字节锁定双实现契约
-
-## 手动/离线安装
-
-一行命令不可用（离线环境、内网镜像、审计要求）时，从 Release 页面手动安装。
-`bootstrap.sh` 也支持 `UNI_EDIT_BASE_URL` 指向内网镜像目录（此时需显式
-`--version`）与 `--no-modify-path` 保持 shell profile 不被触碰。
-
-用户侧不需要 Python。发行版提供四个经过原生主机安装认证的归档：
-
-| 平台 | Target | 归档 |
-|---|---|---|
-| Linux x64 | `x86_64-unknown-linux-gnu` | `.tar.gz` |
-| macOS Apple Silicon | `aarch64-apple-darwin` | `.tar.gz` |
-| macOS Intel | `x86_64-apple-darwin` | `.tar.gz` |
-| Windows x64 | `x86_64-pc-windows-msvc` | `.zip` |
-
-Linux x64 归档里的二进制需要 glibc 2.39 或更新版本（例如 Ubuntu 24.04）。在 Ubuntu 22.04、
-Debian 12、Rocky Linux 9、Amazon Linux 2023 以及更早的系统上，它会报
-`GLIBC_2.39 not found`，一行安装命令也会在最后一步失败；这些系统目前需要
-[从源码构建](#从源码开发)。
-
-从同一 release 下载目标归档、对应 `.sha256` sidecar 和 `SHA256SUMS`，校验后安装。
-
-POSIX：
-
-```bash
-tar -xzf uni-edit-<version>-<target>.tar.gz
-cd uni-edit-<version>-<target>
-./install.sh                         # 默认前缀 $HOME/.local
-export PATH="${HOME}/.local/bin:${PATH}"
-uni-edit --version
-```
-
-Windows PowerShell：
-
-```powershell
-Expand-Archive uni-edit-<version>-x86_64-pc-windows-msvc.zip
-cd uni-edit-<version>-x86_64-pc-windows-msvc
-.\install.ps1                       # 默认 %LOCALAPPDATA%\Programs\uni-edit
-& "$env:LOCALAPPDATA\Programs\uni-edit\bin\uni-edit.exe" --version
-# 安装器不会修改 PATH；如需直接运行 uni-edit.exe，请自行将上述 bin 目录加入 PATH。
-```
-
-安装器保留不可变旧版本，不联网、不改 shell profile。可离线列出并显式回滚：
-
-```bash
-./install.sh --list
-./install.sh --rollback <version-target>
-```
-
-```powershell
-.\install.ps1 -List
-.\install.ps1 -Rollback <version-target>
-```
-
-升级时不需要先关闭 MCP 宿主：正在运行的 `uni-edit-mcp` 会继续使用旧版本，直到宿主
-重启该服务。Windows 上安装器完成切换后会在 stderr 提示这一点，并留下一个仍被占用的
-旧文件副本，下次安装或回滚时自动清除。`install.ps1` 在 Windows PowerShell 5.1 和
-PowerShell 7 下都能运行。
-
-### 从源码开发
-
-仓库根目录的 `./uni-edit` 是 fail-closed Rust 开发入口；它只运行显式、release
-或 debug 原生二进制，缺失时提示构建，绝不自动调用 Cargo 或降级到 Python：
-
-```bash
-cargo build --manifest-path crates/Cargo.toml --release --locked
-./uni-edit --version
-```
-
-贡献者需要 Python 参考实现、质量和发布工具时：
-
-```bash
-python3 -m pip install -e ".[quality,release]"
-uni-edit-reference --version
-```
-
-`uni-edit-reference` 仅用于差分、夹具录制和维护诊断，不是用户侧运行时。
-
-## 快速开始
-
-仓库初始化见上文[第一次使用](#第一次使用)。
-
-### 标准两步编辑
-
-第一步：聚焦读，拿到内容和 `revision`：
-
-```bash
-./uni-edit read path/to/file --lines 10-20 --agent
-```
-
-第二步：带着 `revision` 写回（三选一）：
-
-```bash
-# 结构化编辑（JSON spec）
-./uni-edit apply - --agent <<'EOF'
-{"file":"path/to/file","expect_hash":"REVISION_FROM_READ","edits":[{"type":"replace","old":"before\n","new":"after\n"}]}
-EOF
-
-# 已知位置的 unified diff（省去 JSON 转义）
-./uni-edit patch path/to/file - --expect-hash REVISION_FROM_READ --agent <<'PATCH'
-@@ -10 +10 @@
--before
-+after
-PATCH
-
-# 单处文本替换
-./uni-edit replace path/to/file --old 'before' --new 'after' \
-  --expect-hash REVISION_FROM_READ --agent
-```
-
-`ok: true` 的结果已通过候选校验与写后验证，无需追加检查。
-
-### 只知道锚点文本时
-
-```bash
-./uni-edit read path/to/file --find 'literal anchor' --agent
-```
-
-搜索精确、区分大小写、不做正则。零匹配报 `target_not_found`；多处匹配报
-`ambiguous_match` 并列出候选位置，要求 `--occurrence N`，绝不默默选第一个。
-
-### 新建文件
-
-不要先用原生工具创建占位文件，一次独占创建并验证：
-
-```bash
-./uni-edit create path/to/new.txt --content-file - --agent <<'EOF'
-new content
-EOF
-```
-
-### 诊断
-
-```bash
-./uni-edit inspect path/to/file --json    # 完整字节画像（编码证据、BOM、换行分布）
-./uni-edit explain path/to/file --json    # 生效规则 + 风险 + 建议动作
-./uni-edit verify --changed --agent       # 检查 Git 变更文件是否仍然字节干净
-./uni-edit doctor --adapter claude --agent # 检查运行时与 Agent 适配器状态
-```
-
-## 命令总览
-
-| 命令 | 作用 | 关键点 |
-|---|---|---|
-| `read` | UTF-8 文本视图 | `--lines` / `--find` / `--continue`；`--agent` 带精确输出预算与续读 token |
-| `inspect` | 文件字节画像 | SHA-256、编码候选与置信度、BOM、换行分布 |
-| `create` | 独占新建 | 目标已存在任何目录项即 `path_exists`，绝不覆盖 |
-| `replace` | 单处文本替换 | 多处匹配默认失败；内联 `--old`/`--new` 只适合单行短片段 |
-| `patch` | 严格 unified diff | 零 fuzz；命令行 FILE 是唯一目标，补丁头不参与寻址 |
-| `apply` / `preview` | 结构化编辑 / 干跑 | v1 单文件多编辑；v2 同根多文件批量，全量预检后逐文件原子提交 |
-| `diff` | 与 Git 基线比较 | 需要 Git；非 Git 目录报 `not_git_repository`。双方都经策略解码，换行/BOM/编码变化以画像变更呈现 |
-| `verify` | 字节健康检查 | `verify FILE` 只做单文件画像校验（编码/换行/BOM 是否符合规则），不需要 Git；`verify --changed` 才依赖 Git，对比 checkout 过滤后的 HEAD/index 画像，非 Git 目录报 `not_git_repository` |
-| `uni_edit_resolve_patch`（typed 工具） | 有界补丁修复 | 只能修行号偏移不超过 `RESOLVER_WINDOW_LINES = 10` 行、窗口不超过 `RESOLVER_WINDOW_BYTES = 8192` 字节的补丁；删除行与上下文行必须与文件内容整行逐字相等，内容记错一个字符就救不了。内容不确定时先用 `uni_edit_read` 的 `find` 定向读取，再重写 hunk |
-| `init --scan` | 生成策略提案 | 只为检测到的风险文件写精确规则，其余留人工审阅注释 |
-| `config check` | 校验配置 | 严格 schema + 不可达规则检测 |
-| `explain` | 解释单路径决策 | 根、规则、画像、风险、建议 |
-| `policy` | 托管状态 | `managed` / `unmanaged` / `policy_error` |
-| `doctor` | 环境自检 | 适配器能力如实分级：`hard_guardrail` / `guidance_only` / `unavailable` |
-
-三种输出模式：默认人类可读；`--json` 详细诊断；`--agent` 单行 compact JSON（为
-Agent 上下文成本优化）。错误统一带 `error` 代码与可执行的 `next_action`。
-
-### Agent 读预算与续读
-
-`read --agent` 默认限制最终 compact 输出 ≤ 64 KiB 与 ≤ 8192 估算 token（对
-ASCII ≈ 字节/4，对中日韩 ≈ 每字 1 token），按完整行边界截断。截断响应附带
-`truncated` / `next_line` / `continuation`，直接续读，无需重建任何状态：
-
-```bash
-uni-edit read --continue TOKEN --agent
-```
-
-`uec2` 续读 token 绑定规范路径、字节 revision、剩余范围、生效策略与原始限额；
-文件或策略发生漂移即失败关闭，回到一次全新聚焦读。它可重放、无状态，但不是
-密钥或授权凭证。
-
-## 配置
-
-默认配置文件为 `.uni-edit.toml`，规则按声明顺序首条匹配生效：
+The scan writes one exact rule for each file it found at risk and leaves everything else
+unmanaged. Rules are matched in order, first match wins:
 
 ```toml
 [defaults]
@@ -261,104 +167,169 @@ newline = "require-crlf"
 managed = true
 ```
 
-换行策略语义是显式的：
+- `preserve` adjusts only inserted or replaced text to the file's dominant line ending and
+  leaves untouched lines as they are.
+- `require-lf`, `require-crlf` and `require-cr` refuse an edit unless the whole file
+  already complies.
+- `migrate-lf`, `migrate-crlf` and `migrate-cr` normalize the whole file on the next write.
 
-- `preserve`：只把插入/替换片段调整为文件主导风格，未触碰的行一律保持原样；
-- `require-lf` / `require-crlf` / `require-cr`：要求现有整文件已合规，否则拒绝本次局部编辑；
-- `migrate-lf` / `migrate-crlf` / `migrate-cr`：在下一次写入时刻意规范化整个候选。
+For a managed path the `expect_hash` requirement cannot be switched off, and a path inside
+the configuration cannot escape the project root, symlinks included.
 
-托管状态在解码前就由路径决定；配置内路径无法逃逸项目根（含符号链接），托管
-路径的 `expect_hash` 要求无法关闭。
+`uni-edit verify --changed` checks every file Git reports as changed. Without any
+configuration it still reports a file that no longer decodes, changed encoding, or gained
+U+FFFD against its Git baseline, as in the figure above.
 
-## Agent 集成
+## How a write works
 
-本仓库自带多层适配：
+1. **Read.** `read` returns the text as UTF-8 and the file's `revision`, the SHA-256 of
+   its bytes. `--lines` and `--find` return a small window, sized for an agent's context.
+2. **Write.** `replace`, `patch`, `apply` and `create` build the complete candidate file
+   in memory, in the file's own encoding, BOM and line endings. The candidate must decode
+   back to the intended text and pass the policy before the target is touched.
+3. **Publish.** The file is replaced atomically, read back and verified. A result with
+   `ok: true` has passed both checks.
 
-所有适配器资产与 native binary 由同一个版本化 payload 发布；Claude 的 enforcing
-hooks 直接调用 Rust，其他宿主只声明自身实际具备的引导能力。
+When something is uncertain, the write fails with an error code and a `next_action`:
 
-| 宿主 | 形态 | 能力 |
+- an old revision gives `hash_mismatch`;
+- an anchor that occurs more than once gives `ambiguous_match` with the candidate
+  positions, never the first match;
+- a file that decodes as both UTF-8 and GBK is refused until a rule names its encoding;
+- `create` on an existing path gives `path_exists`.
+
+The limits of this model are stated, not hidden:
+
+- Concurrent modification is detected by a user-space compare-then-replace. It narrows the
+  race window and cannot remove it.
+- Hard-linked files and files with platform flags are refused, because replacing them
+  would change what they are.
+- A batch `apply` over several files checks all of them first and then commits file by
+  file. It is not a transaction across files; a failure in the middle lists the paths that
+  need recovery ([ADR-0032](docs/adr/0032-all-preflight-batch-apply.md)).
+- The shell hook recognizes `sed -i`, redirections and similar commands by heuristics. It
+  is a guardrail, not a sandbox.
+
+## Commands
+
+| Command | Purpose | Notes |
 |---|---|---|
-| Claude Code | 插件（hooks + skill） | 硬护栏：拦截原生写 + 写后验证 |
-| Cursor | SessionStart 注入 | 引导 |
-| OpenCode | 插件（`.opencode/plugins/uni-edit.js`） | 引导 |
-| Gemini / Codex / 通用 | `GEMINI.md` / `AGENTS.md` 策略文件 | 引导 |
+| `read` | UTF-8 view of a file | `--lines`, `--find`, `--continue`; `--agent` has an exact output budget and a continuation token |
+| `inspect` | Byte profile | SHA-256, encoding candidates and confidence, BOM, line-ending counts |
+| `create` | Create a new file | Fails with `path_exists` if anything is already there |
+| `replace` | Replace one text fragment | Fails on repeated matches unless `--occurrence N` is given |
+| `patch` | Apply a strict unified diff | No fuzz, no offset search; the file argument is the only target |
+| `apply`, `preview` | Structured edits, and a dry run | One file with several edits, or several files checked together |
+| `diff` | Decoded diff against the Git baseline | Encoding, BOM and line-ending changes are reported as profile changes |
+| `verify` | Byte-health check | `verify FILE` checks one file against its rule; `verify --changed` checks Git's changed files |
+| `init --scan` | Propose a policy | Exact rules for the files found at risk |
+| `config check` | Validate a configuration | Strict schema, unreachable rules reported |
+| `explain`, `policy` | Why a path is treated as it is | Root, rule, profile, risks, suggested action |
+| `doctor` | Environment check | Reports each adapter as `hard_guardrail`, `guidance_only` or `unavailable` |
 
-共享引导文本只有一份（`skills/using-uni-edit/BOOTSTRAP.md`，<1KB），完整技能
-按需加载。`doctor --adapter NAME` 会如实报告当前宿主拿到的是硬护栏还是仅引导，
-一个适配器的文件从不为另一个适配器的能力作证（见
-[ADR-0033](docs/adr/0033-shared-adapter-bootstrap-and-honest-diagnostics.md)）。
+Every command prints readable text by default, detailed JSON with `--json`, and one line
+of compact JSON with `--agent`. Errors carry an `error` code and a `next_action`.
 
-Claude Code 首次安装见 [.claude/INSTALL.md](.claude/INSTALL.md)；改动本仓库
-CLI/hooks/skill 后的刷新清单见 [docs/claude-code-integration.md](docs/claude-code-integration.md)。
+`read --agent` limits its output to 64 KiB and about 8192 tokens and cuts on a line
+boundary. A cut response carries a `continuation` token; `uni-edit read --continue TOKEN
+--agent` resumes without rebuilding any state, and fails if the file or the policy changed
+in between.
 
-## 写安全边界
+## How it is tested
 
-每个写命令（`create` / `replace` / `patch` / `apply`）都在内存中先构建**完整候选**：
-必须通过往返解码、文本安全、编码、BOM、换行策略检查后才会触碰目标；失败返回
-结构化错误，绝不覆盖现有目录项。
+- The CLI's JSON output is its interface ([docs/cli-json-contract.md](docs/cli-json-contract.md)).
+  81 recorded cases in `corpus/` freeze it. The Rust binary must pass them on every
+  platform, and an independent Python reference implementation is checked against the 55
+  cases that both implement.
+- CI builds and tests five targets on matching hosts: Linux x64 and arm64, macOS arm64 and
+  Intel, Windows x64. Each job runs the Rust tests, the recorded cases, an install of the
+  packaged archive in an environment without Python, and the install command from this
+  README without a terminal.
+- A release is published only from artifacts that passed those jobs.
 
-- 现有文件写入采用快照 + 原子替换 + 写后重载验证，观察到并发修改报
-  `concurrent_modification`（用户态 compare-then-replace，缩小但不能消灭竞态窗口）；
-- 硬链接文件与带平台 flags 的文件拒绝替换（替换会改变其语义）；
-- v2 批量 apply 先全量预检再逐文件原子提交，非跨文件事务；中途失败按条件回滚，
-  外部变更保留并列入 `recovery_required`（见 [ADR-0032](docs/adr/0032-all-preflight-batch-apply.md)）。
+The Rust CLI starts in a few milliseconds. Medians on macOS:
 
-Bash hook 是防御性护栏而非 shell 解析器：对 `sed -i`、重定向、混合命令等按启发式
-拦截，配合最小权限与写后验证使用，不应把 hook 放行当作命令安全的证明。
-
-## 原生核心、参考实现与性能
-
-CLI 的 JSON 输出就是 ABI（见 [docs/cli-json-contract.md](docs/cli-json-contract.md)）。
-行为由 80 个录制式黄金夹具（`corpus/`）冻结，其中 27 个富写入夹具会核对完整
-文件树、原始 stdin、模式与链接；任何实现只要给出可执行路径就能被
-`corpus/runner.py` 通过纯 subprocess 验证，纯转换另由五组共享向量锁定。
-
-用户默认入口现为 `crates/` 产出的纯 Rust CLI；Python 实现只以
-`uni-edit-reference` 作为独立行为 oracle。两者共同通过 80/80 黄金夹具，Rust
-原生覆盖全部命令、编码/换行引擎、安全写入状态机和 adapter hook。四个受支持
-target 均在匹配原生主机上完成构建、安装、无 Python hook 与性能认证：
-
-| 场景（macOS，中位数） | Python reference | Rust 默认 CLI | 原生工具参照 |
+| Scenario | Rust CLI | Python reference | Plain tool, for scale |
 |---|---:|---:|---:|
-| `inspect`（GBK 小文件） | 88.8 ms | 5.5 ms | `cat` 2.4 ms |
-| `read --lines`（230KB） | 109.3 ms | 3.6 ms | `sed -n` 3.0 ms |
-| `read --find`（230KB） | 98.9 ms | 4.3 ms | `grep -n` 4.8 ms |
-| `read --agent` 截断分页（5MB） | 1311.9 ms | 45.8 ms | `cat` 6.2 ms |
-| `read --find`（5MB，近末尾） | 1442.9 ms | 28.9 ms | `grep -n` 51.1 ms |
+| `inspect`, small GBK file | 5.5 ms | 88.8 ms | `cat` 2.4 ms |
+| `read --lines`, 230 KB | 3.6 ms | 109.3 ms | `sed -n` 3.0 ms |
+| `read --find`, 230 KB | 4.3 ms | 98.9 ms | `grep -n` 4.8 ms |
+| `read --agent` with paging, 5 MB | 45.8 ms | 1311.9 ms | `cat` 6.2 ms |
+| `read --find` near the end, 5 MB | 28.9 ms | 1442.9 ms | `grep -n` 51.1 ms |
 
-Rust 默认 CLI 的启动开销与 `cat` 同级（约 2.7 ms），搜索场景反超 `grep`；且每次调用
-都附带编码检测、SHA-256 revision、换行分析与 JSON 计量这些原生工具不做的保障。
+## Installation details
 
-## 开发
+| Platform | Target | Archive |
+|---|---|---|
+| Linux x64 | `x86_64-unknown-linux-musl` | `.tar.gz` |
+| Linux arm64 | `aarch64-unknown-linux-musl` | `.tar.gz` |
+| macOS Apple Silicon | `aarch64-apple-darwin` | `.tar.gz` |
+| macOS Intel | `x86_64-apple-darwin` | `.tar.gz` |
+| Windows x64 | `x86_64-pc-windows-msvc` | `.zip` |
+
+The Linux binaries are statically linked and run on glibc and musl distributions alike.
+
+**Options of the install script.** `bootstrap.sh` accepts `--version vX.Y.Z`,
+`--prefix DIR`, `--yes` (add the `bin` directory to `PATH` without asking) and
+`--no-modify-path`. `bootstrap.ps1` accepts `-Version`, `-Prefix`, `-Yes` and
+`-NoModifyPath` when run from a file. Both read `UNI_EDIT_VERSION` and `UNI_EDIT_PREFIX`.
+Without a terminal, neither script changes `PATH`; it prints the line to add.
+
+**Mirror.** Set `UNI_EDIT_BASE_URL` to a directory that holds the archives and their
+`.sha256` files, together with an explicit version. The scripts then never contact GitHub.
+
+**Manual install.** Download the archive for your target, its `.sha256` file and
+`SHA256SUMS` from the [release page](https://github.com/drew2015hs/uni-edit/releases/latest),
+check the hash, and run the installer inside the archive:
 
 ```bash
-python -m ruff check .            # 静态检查
-python -m mypy src scripts/package_native.py scripts/native_archive_smoke.py scripts/native_manifest.py
-python scripts/docs_checks.py     # 文档不变量
-python -m unittest discover -v    # 全量测试（含 corpus 双核差分）
-python scripts/release_checks.py  # 版本一致性
-cargo fmt --manifest-path crates/Cargo.toml --all -- --check
-cargo clippy --manifest-path crates/Cargo.toml --all-targets --locked -- -D warnings
-cargo test --manifest-path crates/Cargo.toml --locked
+tar -xzf uni-edit-<version>-<target>.tar.gz
+cd uni-edit-<version>-<target>
+./install.sh                         # default prefix: $HOME/.local
 ```
 
-- `reference/python/src/uni_edit/__init__.py` 是唯一版本源，`package.json`、插件清单与
-  `crates/uni-edit-core/Cargo.toml` 是受检镜像；Rust 工具链由 `rust-toolchain.toml` 固定；
-- CI 在 Linux x64、macOS arm64、macOS Intel、Windows x64 上强制执行 Rust
-  fmt、clippy、单元/差分测试、release 构建、归档安装和无 Python adapter/hook
-  冒烟；汇总 job 校验完整四目标集合并生成 `SHA256SUMS`，标签发布只消费认证产物；
-- 设计文档见 [docs/architecture.md](docs/architecture.md)，决策记录见
-  [docs/adr/](docs/adr/)，文档地图与生命周期见 [docs/README.md](docs/README.md)。
+```powershell
+Expand-Archive uni-edit-<version>-x86_64-pc-windows-msvc.zip
+cd uni-edit-<version>-x86_64-pc-windows-msvc
+.\install.ps1                        # default prefix: %LOCALAPPDATA%\Programs\uni-edit
+```
 
-## 尚未实现
+The installer works offline, never edits a shell profile, and keeps earlier versions:
 
-AST 感知编辑、批量写入的跨进程持久恢复、plugin 清单内自动挂载 MCP server（`uni-edit-mcp`
-本身已落地，由宿主自行配置），以及发行签名/平台 notarization。
+```bash
+./install.sh --list
+./install.sh --rollback <version>-<target>
+```
+
+An upgrade does not need the MCP host closed. A running `uni-edit-mcp` keeps serving the
+old version until the host restarts it.
+
+## Not implemented yet
+
+- Encodings beyond ASCII, UTF-8 (with or without BOM), UTF-16 LE/BE and GBK. GB18030,
+  Big5, Shift-JIS and legacy Western code pages are not supported.
+- Syntax-aware edits.
+- Durable recovery of a batch write across processes.
+- Mounting the MCP server from the plugin manifests; each host is configured as above.
+- Signed or notarized release binaries.
+
+## Development
+
+```bash
+cargo build --manifest-path crates/Cargo.toml --locked
+cargo test --manifest-path crates/Cargo.toml --locked
+python -m pip install -e "./reference/python[quality,release]"
+python -m unittest discover -v
+python scripts/docs_checks.py
+```
+
+[CONTRIBUTING.md](CONTRIBUTING.md) has the full list of checks and the editing rule this
+repository applies to itself. The design is in [docs/architecture.md](docs/architecture.md),
+every decision is recorded under [docs/adr/](docs/adr/), and [docs/README.md](docs/README.md)
+maps the rest.
 
 ## License
 
-[MIT](LICENSE)
-
-原生归档另附 [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt)：二进制静态链接的 Rust 依赖的许可声明，由
-`python scripts/third_party_licenses.py --write` 从 `crates/Cargo.lock` 生成。
+[MIT](LICENSE). The release archives also carry
+[THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt), the notices of the libraries linked
+into the binaries.

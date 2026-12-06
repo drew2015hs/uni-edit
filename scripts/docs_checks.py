@@ -26,6 +26,7 @@ EXPECTED_OPEN_ISSUES = {
 EXPECTED_IN_PROGRESS_ISSUES: set[str] = set()
 CURRENT_DOCS = (
     Path("README.md"),
+    Path("README.zh-CN.md"),
     Path("CONTEXT.md"),
     Path(".claude/INSTALL.md"),
     Path("docs/README.md"),

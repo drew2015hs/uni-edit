@@ -39,8 +39,8 @@ continue with only the missing steps.
 
 If the CLI is missing, offer three options in one question:
 
-1. run the official bootstrap (recommended; one command, see README
-   "30 秒安装" for the exact curl/PowerShell line for this platform);
+1. run the official bootstrap (recommended; one command, see the README
+   section "Install" for the exact curl/PowerShell line for this platform);
 2. download the script first for review, then run it;
 3. offline/manual archive from the Releases page.
 

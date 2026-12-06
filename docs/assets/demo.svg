@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="576" viewBox="0 0 900 576" role="img" aria-labelledby="title desc">
+  <title id="title">One-line edit of a GBK source file, with and without uni-edit</title>
+  <desc id="desc">An edit tool that reads a GBK file as UTF-8 rewrites six lines and replaces the Chinese comments with U+FFFD. The same edit through uni-edit changes one line and keeps the encoding and line endings.</desc>
+  <rect x="0.5" y="0.5" width="899" height="575" rx="10" fill="#0d1117" stroke="#30363d"/>
+  <circle cx="24" cy="22" r="6" fill="#ff5f56"/>
+  <circle cx="44" cy="22" r="6" fill="#ffbd2e"/>
+  <circle cx="64" cy="22" r="6" fill="#27c93f"/>
+  <text x="450" y="27" text-anchor="middle" font-family='ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace' font-size="13" fill="#8b949e">one-line edit of a GBK + CRLF source file</text>
+  <g font-family='ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace' font-size="13">
+  <text x="28" y="62" xml:space="preserve"><tspan fill="#8b949e"># src/serial_config.cpp is GBK with CRLF line endings; line 1, decoded:</tspan></text>
+  <text x="28" y="82" xml:space="preserve"><tspan fill="#8b949e">$ </tspan><tspan fill="#c9d1d9">uni-edit read src/serial_config.cpp --lines 1-1</tspan></text>
+  <text x="28" y="102" xml:space="preserve"><tspan fill="#c9d1d9">1:// &#x4E32;&#x53E3;&#x914D;&#x7F6E;&#xFF1A;&#x6CE2;&#x7279;&#x7387;&#x4E0E;&#x8D85;&#x65F6;</tspan></text>
+  <text x="28" y="134" font-size="14" font-weight="600" fill="#f85149">&#x2717; an edit tool that treats the file as UTF-8: one line changed, six rewritten, comments lost</text>
+  <text x="28" y="160" xml:space="preserve"><tspan fill="#8b949e"># an edit tool decodes the file as UTF-8, changes "timeout = 30" to "timeout = 60", saves</tspan></text>
+  <text x="28" y="180" xml:space="preserve"><tspan fill="#8b949e">$ </tspan><tspan fill="#c9d1d9">git diff --stat</tspan></text>
+  <text x="28" y="200" xml:space="preserve"><tspan fill="#c9d1d9"> src/serial_config.cpp | 12 </tspan><tspan fill="#3fb950">++++++</tspan><tspan fill="#f85149">------</tspan></text>
+  <text x="28" y="220" xml:space="preserve"><tspan fill="#c9d1d9"> 1 file changed, 6 insertions(+), 6 deletions(-)</tspan></text>
+  <text x="28" y="240" xml:space="preserve"><tspan fill="#8b949e">$ </tspan><tspan fill="#c9d1d9">uni-edit read src/serial_config.cpp --lines 1-1</tspan></text>
+  <text x="28" y="260" xml:space="preserve"><tspan fill="#c9d1d9">1:// </tspan><tspan fill="#f85149">&#xFFFD;&#xFFFD;&#xFFFD;&#xFFFD;&#xFFFD;&#xFFFD;&#xFFFD;&#xE3;&#xFFFD;&#xFFFD;&#xFFFD;&#xFFFD;&#xFFFD;&#xFFFD;&#xFFFD;&#xFFFD;&#x2B1;</tspan></text>
+  <text x="28" y="280" xml:space="preserve"><tspan fill="#8b949e">$ </tspan><tspan fill="#c9d1d9">uni-edit verify --changed</tspan></text>
+  <text x="28" y="300" xml:space="preserve"><tspan fill="#d29922">issue[src/serial_config.cpp]: Git baseline (HEAD) encoding changed: gbk -&gt; utf-8</tspan></text>
+  <text x="28" y="320" xml:space="preserve"><tspan fill="#d29922">issue[src/serial_config.cpp]: 44 replacement character(s) (U+FFFD) appeared since the Git</tspan></text>
+  <text x="28" y="340" xml:space="preserve"><tspan fill="#d29922">    baseline (HEAD); text was lost in a wrong-encoding save</tspan></text>
+  <text x="28" y="372" font-size="14" font-weight="600" fill="#3fb950">&#x2713; the same edit through uni-edit: one line changed, the file is still GBK + CRLF</text>
+  <text x="28" y="398" xml:space="preserve"><tspan fill="#8b949e">$ </tspan><tspan fill="#c9d1d9">uni-edit read src/serial_config.cpp --find 'int timeout = 30;' --agent</tspan></text>
+  <text x="28" y="418" xml:space="preserve"><tspan fill="#c9d1d9">{"revision":"860bdcc3&#x2026;","risks":["encoding:gbk","newline:crlf","unmanaged"],"matches":1,&#x2026;}</tspan></text>
+  <text x="28" y="438" xml:space="preserve"><tspan fill="#8b949e">$ </tspan><tspan fill="#c9d1d9">uni-edit replace src/serial_config.cpp --old 'int timeout = 30;' \</tspan></text>
+  <text x="28" y="458" xml:space="preserve"><tspan fill="#c9d1d9">      --new 'int timeout = 60;' --expect-hash 860bdcc3&#x2026; --agent</tspan></text>
+  <text x="28" y="478" xml:space="preserve"><tspan fill="#c9d1d9">{"ok":true,"changed":true,"revision":"2ee0e46c&#x2026;","matches":1,&#x2026;}</tspan></text>
+  <text x="28" y="498" xml:space="preserve"><tspan fill="#8b949e">$ </tspan><tspan fill="#c9d1d9">git diff --stat</tspan></text>
+  <text x="28" y="518" xml:space="preserve"><tspan fill="#c9d1d9"> src/serial_config.cpp | 2 </tspan><tspan fill="#3fb950">+</tspan><tspan fill="#f85149">-</tspan></text>
+  <text x="28" y="538" xml:space="preserve"><tspan fill="#c9d1d9"> 1 file changed, 1 insertion(+), 1 deletion(-)</tspan></text>
+  </g>
+</svg>
