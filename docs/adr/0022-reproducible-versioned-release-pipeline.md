@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted (2026-07-24)
+Accepted (2026-07-24; amended 2026-12-06 for the build-backend pins, A106)
 
 ## Context
 
@@ -88,3 +88,21 @@ package namespace and public-release intent have not been established.
 
 Rejected. S3.0.2 builds twice with a fixed epoch and compares artifact names
 and SHA-256 hashes before release.
+
+## Amendment (2026-12-06, A106)
+
+The pinned build backend was `setuptools==69.5.1` with `wheel==0.43.0`. Those
+versions are affected by five published advisories (GHSA-cx63-2mw6-8hw5,
+GHSA-5rjg-fvgr-3xxf, GHSA-h35f-9h28-mq5c, GHSA-xmj3-9gf7-h52w for setuptools;
+GHSA-8rrh-rw8j-w5fx for wheel). The vulnerable paths - easy_install downloads,
+`PackageIndex`, the `wheel unpack` command line - are not used here: the
+backend builds the reference package in an isolated environment and its output
+is a test oracle, not the product. The pins still appear in the dependency
+graph that every visitor's security tooling reports.
+
+The pins are now `setuptools==84.2.1` and `wheel==0.48.0`. The project
+metadata did not change: setuptools 84 accepts the `license` table form and
+the MIT classifier, the wheel metadata still carries `License-File: LICENSE`,
+and the license text moved from the wheel root into
+`<dist-info>/licenses/LICENSE`, which the member checks already match by
+suffix. A local double build with a fixed epoch produced identical hashes.

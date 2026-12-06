@@ -468,6 +468,9 @@ live status remains in the active register.
     on `Get-FileHash` or on `Expand-Archive`, accepts a mirror, and
     `scripts/bootstrap_smoke.py` runs the README command without a terminal
     on all five targets.
+- [x] The reference package builds with a patched build backend (A106, ADR-0022)
+  - Complete 2026-12-06: `setuptools==84.2.1` and `wheel==0.48.0` replace the
+    versions named by five advisories; builds stay reproducible.
 - [ ] A write to the active configuration file reports its completed write as completed (A105)
 
 Each checked item requires focused tests, relevant full regression, an ADR or ADR amendment, documentation/status updates, and a dedicated commit.
