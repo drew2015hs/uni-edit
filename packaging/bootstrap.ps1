@@ -66,13 +66,22 @@ try {
 
     $SidecarLine = (Get-Content -LiteralPath $SidecarPath -TotalCount 1)
     $Expected = ($SidecarLine -split '\s+')[0].ToLowerInvariant()
-    $Actual = (Get-FileHash -LiteralPath $ArchivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $Sha256 = [Security.Cryptography.SHA256]::Create()
+    $Stream = [IO.File]::OpenRead($ArchivePath)
+    try {
+        $Actual = ([BitConverter]::ToString($Sha256.ComputeHash($Stream)) -replace '-', '').ToLowerInvariant()
+    }
+    finally {
+        $Stream.Dispose()
+        $Sha256.Dispose()
+    }
     if ($Expected -ne $Actual) {
         Fail "checksum verification failed for $ArchiveName"
     }
     Write-Host "Checksum verified."
 
-    Expand-Archive -LiteralPath $ArchivePath -DestinationPath $WorkDir
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [IO.Compression.ZipFile]::ExtractToDirectory($ArchivePath, $WorkDir)
     $PayloadDir = Join-Path $WorkDir "uni-edit-$BareVersion-$Target"
     $InnerInstaller = Join-Path $PayloadDir "install.ps1"
     if (-not (Test-Path -LiteralPath $InnerInstaller -PathType Leaf)) {
