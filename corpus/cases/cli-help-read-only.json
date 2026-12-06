@@ -61,7 +61,7 @@
     "--version"
    ],
    "exit": 0,
-   "stdout": "uni-edit 0.1.0\n",
+   "stdout": "uni-edit 0.1.1\n",
    "stderr": ""
   }
  ],

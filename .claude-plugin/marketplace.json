@@ -8,7 +8,7 @@
     {
       "name": "uni-edit",
       "description": "Byte-preserving editing policy and skills for mixed-encoding repositories",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "source": "./",
       "author": {
         "name": "Frank"
