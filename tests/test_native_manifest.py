@@ -168,6 +168,7 @@ class NativeWorkflowContractTests(unittest.TestCase):
         self.assertNotIn("continue-on-error:", workflow)
         self.assertIn("python scripts/package_native.py", workflow)
         self.assertIn("python scripts/native_archive_smoke.py", workflow)
+        self.assertIn("python scripts/bootstrap_smoke.py", workflow)
         self.assertIn("name: native-${{ matrix.target }}", workflow)
         self.assertIn("name: native-release-distributions", workflow)
         self.assertIn("pattern: native-*", workflow)

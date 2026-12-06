@@ -36,7 +36,11 @@ if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") {
     Fail "no prebuilt archive for Windows ARM64; see the README source build section"
 }
 
+$Mirror = $env:UNI_EDIT_BASE_URL
 if (-not $Version) {
+    if ($Mirror) {
+        Fail "UNI_EDIT_BASE_URL requires -Version or UNI_EDIT_VERSION"
+    }
     $latest = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest" `
         -Headers @{ "Accept" = "application/vnd.github+json" }
     $Version = $latest.tag_name
@@ -49,7 +53,7 @@ if ($Version -notmatch '^v') {
 }
 $BareVersion = $Version.TrimStart("v")
 $ArchiveName = "uni-edit-$BareVersion-$Target.zip"
-$BaseUrl = "https://github.com/$Repo/releases/download/$Version"
+$BaseUrl = if ($Mirror) { $Mirror.TrimEnd("/") } else { "https://github.com/$Repo/releases/download/$Version" }
 
 $WorkDir = Join-Path ([IO.Path]::GetTempPath()) ("uni-edit-bootstrap-" + [IO.Path]::GetRandomFileName())
 New-Item -ItemType Directory -Path $WorkDir | Out-Null
@@ -57,8 +61,8 @@ try {
     Write-Host "Downloading $ArchiveName ($Version) ..."
     $ArchivePath = Join-Path $WorkDir $ArchiveName
     $SidecarPath = "$ArchivePath.sha256"
-    Invoke-WebRequest -Uri "$BaseUrl/$ArchiveName" -OutFile $ArchivePath
-    Invoke-WebRequest -Uri "$BaseUrl/$ArchiveName.sha256" -OutFile $SidecarPath
+    Invoke-WebRequest -UseBasicParsing -Uri "$BaseUrl/$ArchiveName" -OutFile $ArchivePath
+    Invoke-WebRequest -UseBasicParsing -Uri "$BaseUrl/$ArchiveName.sha256" -OutFile $SidecarPath
 
     $SidecarLine = (Get-Content -LiteralPath $SidecarPath -TotalCount 1)
     $Expected = ($SidecarLine -split '\s+')[0].ToLowerInvariant()
@@ -85,8 +89,14 @@ try {
             $Answer = "yes"
         }
         elseif (-not $NoModifyPath) {
-            $Reply = Read-Host "Add $BinDir to the user PATH? [Y/n]"
-            if ($Reply -notmatch '^(n|no)$') {
+            $Reply = $null
+            try {
+                $Reply = Read-Host "Add $BinDir to the user PATH? [Y/n]"
+            }
+            catch {
+                $Reply = $null
+            }
+            if ($null -ne $Reply -and $Reply -notmatch '^(n|no)$') {
                 $Answer = "yes"
             }
         }

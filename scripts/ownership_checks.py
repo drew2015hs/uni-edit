@@ -60,6 +60,7 @@ PRODUCT_SCAN_FILES = (
     "scripts/package_native.py",
     "scripts/native_smoke.py",
     "scripts/native_archive_smoke.py",
+    "scripts/bootstrap_smoke.py",
     "scripts/native_manifest.py",
     "scripts/install-cli-path.sh",
     "package.json",
