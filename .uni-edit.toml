@@ -41,6 +41,11 @@ glob = "THIRD-PARTY-LICENSES.txt"
 encoding = "utf-8"
 newline = "lf"
 
+[[rules]]
+glob = "packaging/licenses/**"
+encoding = "utf-8"
+newline = "lf"
+
 # Add explicit rules for legacy areas where auto-detection is not enough.
 #
 # [[rules]]

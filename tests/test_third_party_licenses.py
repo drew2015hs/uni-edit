@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 from typing import Any
@@ -87,9 +88,47 @@ class ThirdPartyLicensesTests(unittest.TestCase):
             self.assertNotIn("\r", rendered)
             self.assertEqual(rendered, third_party_licenses.render(packages))
 
+    def test_toolchain_components_carry_the_notices_kept_in_the_repository(self) -> None:
+        pinned = tomllib.loads((ROOT / "rust-toolchain.toml").read_text(encoding="utf-8"))
+        channel = pinned["toolchain"]["channel"]
+        components = third_party_licenses.toolchain_components()
+
+        self.assertEqual(
+            [(entry["name"], entry["version"]) for entry in components],
+            [
+                ("Rust standard library", channel),
+                ("musl libc", third_party_licenses.MUSL_VERSIONS[channel]),
+            ],
+        )
+        rendered = third_party_licenses.render([], components)
+        self.assertIn(
+            f"Rust standard library {channel} | MIT OR Apache-2.0\n"
+            "    https://github.com/rust-lang/rust\n"
+            "    linked into every binary\n",
+            rendered,
+        )
+        self.assertIn("    linked into the Linux binaries\n", rendered)
+        self.assertIn(f"    Rust standard library {channel} (LICENSE-MIT)\n", rendered)
+        self.assertIn("Copyright (c) The Rust Project Contributors\n", rendered)
+        self.assertIn("(COPYRIGHT)\n", rendered)
+        self.assertIn("Copyright \u00a9 2005-2020 Rich Felker, et al.\n", rendered)
+        self.assertNotIn("Toolchain components", third_party_licenses.render([]))
+
+    def test_an_unrecorded_toolchain_fails_instead_of_naming_a_musl_version(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / "rust-toolchain.toml").write_text(
+                '[toolchain]\nchannel = "9.9.9"\n', encoding="utf-8"
+            )
+            with self.assertRaisesRegex(
+                third_party_licenses.ThirdPartyLicenseError, "no recorded musl version"
+            ):
+                third_party_licenses.toolchain_components(root)
+
     def test_native_archives_carry_the_committed_notices(self) -> None:
         notices = (ROOT / "THIRD-PARTY-LICENSES.txt").read_text(encoding="utf-8")
         self.assertTrue(notices.startswith("Third-party license notices for uni-edit\n"))
+        self.assertIn("\nToolchain components\n", notices)
         version = package_native.repository_version(ROOT)
         for target in package_native.SUPPORTED_TARGETS:
             paths, modes = package_native.expected_paths(version, target)
