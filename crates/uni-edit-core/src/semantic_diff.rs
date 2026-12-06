@@ -24,19 +24,16 @@ pub fn semantic_diff(
     ensure_semantic_text_safe(&loaded)?;
 
     let root = git::find_root(runner, &path)?;
-    let relative = path
-        .strip_prefix(&root)
-        .map(Path::to_path_buf)
-        .map_err(|_| {
-            UniEditError::new(
-                "path_outside_root",
-                format!(
-                    "path is outside Git root {}: {}",
-                    crate::config::display_path(&root),
-                    crate::config::display_path(&path)
-                ),
-            )
-        })?;
+    let relative = path.strip_prefix(&root).map(git::tree_path).map_err(|_| {
+        UniEditError::new(
+            "path_outside_root",
+            format!(
+                "path is outside Git root {}: {}",
+                crate::config::display_path(&root),
+                crate::config::display_path(&path)
+            ),
+        )
+    })?;
     let changed_paths = git::collect_changed_files(runner, &root)?;
     let head_relative = changed_paths
         .iter()

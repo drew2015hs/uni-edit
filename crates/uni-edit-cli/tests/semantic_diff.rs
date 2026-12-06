@@ -133,6 +133,25 @@ fn legacy_text_diff_and_newline_only_change_match_the_decoded_contract() {
 }
 
 #[test]
+fn a_tracked_file_in_a_subdirectory_is_compared_with_its_baseline() {
+    let workspace = GitWorkspace::new();
+    workspace.managed_config("utf-8");
+    let path = workspace.write("src/nested/module.txt", b"alpha\nbeta\n");
+    workspace.commit_all();
+
+    fs::write(&path, b"alpha\nBETA\n").unwrap();
+    let changed = diff(&workspace, "src/nested/module.txt", 120);
+    assert_eq!(changed["baseline_source"], "HEAD");
+    assert_eq!(changed["relative_path"], "src/nested/module.txt");
+    assert_eq!(changed["baseline_path"], "src/nested/module.txt");
+    assert_eq!(changed["profile_changes"], serde_json::json!([]));
+    assert_eq!(
+        changed["diff"],
+        "--- a/src/nested/module.txt\n+++ b/src/nested/module.txt\n@@ -1,2 +1,2 @@\n alpha\n-beta\n+BETA"
+    );
+}
+
+#[test]
 fn untracked_index_and_staged_rename_baselines_report_true_sources() {
     let untracked = GitWorkspace::new();
     untracked.managed_config("utf-8");

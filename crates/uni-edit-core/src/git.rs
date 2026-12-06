@@ -144,6 +144,17 @@ pub fn read_baseline(
     Ok(None)
 }
 
+pub fn tree_path(relative: &Path) -> PathBuf {
+    let mut name = OsString::new();
+    for component in relative.components() {
+        if !name.is_empty() {
+            name.push("/");
+        }
+        name.push(component.as_os_str());
+    }
+    PathBuf::from(name)
+}
+
 pub fn path_display(path: &Path) -> String {
     #[cfg(unix)]
     {
@@ -352,6 +363,19 @@ mod tests {
                     head_relative: Some(PathBuf::from("source")),
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn tree_paths_use_forward_slashes_on_every_platform() {
+        let native = Path::new("src").join("nested").join("module.txt");
+        assert_eq!(
+            tree_path(&native).as_os_str(),
+            OsStr::new("src/nested/module.txt")
+        );
+        assert_eq!(
+            tree_path(Path::new("plain.txt")),
+            PathBuf::from("plain.txt")
         );
     }
 
