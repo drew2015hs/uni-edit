@@ -2,7 +2,8 @@
 
 ## Status
 
-Accepted (2026-12-05) - implemented (A98)
+Accepted (2026-12-05; amended 2026-12-06 for the toolchain components,
+ADR-0081) - implemented (A98)
 
 ## Context
 
@@ -62,3 +63,26 @@ the archive bytes would depend on them.
 
 Rejected. The MIT and BSD terms require the copyright notice itself, which
 differs per package.
+
+## Amendment (2026-12-06, ADR-0081)
+
+The notices generated from `Cargo.lock` cover the crates of the workspace's
+dependency graph. Two libraries reach the binaries another way: the Rust
+compiler links the Rust standard library into every binary, and the static
+Linux binaries of ADR-0081 also contain musl libc. Both are under the MIT
+license, which requires its notice to accompany copies.
+
+`THIRD-PARTY-LICENSES.txt` lists them as toolchain components after the
+packages, with their license texts among the others. The texts are kept in
+`packaging/licenses`: `LICENSE-MIT` from the Rust 1.94.1 tag, and
+`COPYRIGHT` from the musl 1.2.5 release, the version that Rust 1.94.1 builds
+its musl targets with. `.uni-edit.toml` pins that directory to UTF-8 and LF.
+
+The generator reads the Rust version from `rust-toolchain.toml` and takes
+the musl version from a table keyed by it. It fails for a Rust version that
+the table does not contain, so a toolchain update cannot keep naming the old
+musl version.
+
+The notices of the libraries that the standard library itself bundles are
+not reproduced. They are in `COPYRIGHT-library.html` of the Rust
+distribution.

@@ -13,7 +13,8 @@ This directory separates current product truth from historical evidence.
 | [ADRs](adr/) | Durable decisions. Every ADR has an explicit status and records an outcome, amendment, or superseding ADR when later work changes its scheduling or defaults. |
 | Dated [findings](findings/) other than the active register | Archived historical evidence. Time-bound "open", "next", and phase language is context, not current work. |
 
-The root [README](../README.md) is the user-facing product entry point.
+The root [README](../README.md) is the user-facing product entry point; its
+Chinese edition is [README.zh-CN.md](../README.zh-CN.md) (ADR-0082).
 `CONTEXT.md` defines shared terminology, while repository and adapter policy
 files define agent behavior.
 

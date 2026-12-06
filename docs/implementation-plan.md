@@ -455,6 +455,19 @@ live status remains in the active register.
 - [x] `bootstrap.sh` finishes in a shell without a terminal (A101, ADR-0051)
   - Complete 2026-12-05: the PATH question is asked only when `/dev/tty`
     can be opened, and the POSIX bootstrap script has its first tests.
-- [ ] The Linux archive runs on glibc older than 2.39 (A102)
+- [x] The Linux archives are static, and every archive is built for the triple it names (A102, ADR-0081)
+  - Complete 2026-12-06: `x86_64-unknown-linux-musl` and
+    `aarch64-unknown-linux-musl` replace the gnu archive, every CI row sets
+    `CARGO_BUILD_TARGET` to its own triple, and the notices of the Rust
+    standard library and musl libc travel with the archives.
+- [x] `diff` compares a tracked file in a subdirectory with its baseline on Windows (A103, ADR-0042)
+  - Complete 2026-12-06: the path used in Git object names is built with
+    forward slashes on every platform.
+- [x] `bootstrap.ps1` finishes when PowerShell cannot prompt, and CI installs every archive through its bootstrap script (A104, ADR-0051)
+  - Complete 2026-12-06: the Windows script no longer depends on a prompt,
+    on `Get-FileHash` or on `Expand-Archive`, accepts a mirror, and
+    `scripts/bootstrap_smoke.py` runs the README command without a terminal
+    on all five targets.
+- [ ] A write to the active configuration file reports its completed write as completed (A105)
 
 Each checked item requires focused tests, relevant full regression, an ADR or ADR amendment, documentation/status updates, and a dedicated commit.

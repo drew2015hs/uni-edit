@@ -2,7 +2,8 @@
 
 ## Status
 
-Accepted (2026-07-27)
+Accepted (2026-07-27; amended 2026-12-06 for A103, Git object names on
+Windows)
 
 ## Context
 
@@ -103,3 +104,20 @@ where the product is intended to reduce editing risk.
 - ADR-0040 (three-layer contract strategy)
 - ADR-0041 (native library and exact-argv Git boundary)
 - `docs/rust-full-core-roadmap.md`
+
+## Amendment (2026-12-06, A103)
+
+On Windows the Rust diff reported every tracked file below the repository
+root as untracked and printed the whole file as added. The path relative to
+the Git root came from the file system, with backslashes, and was used in the
+object names `HEAD:<path>` and `:<path>`. Git resolves those names only with
+forward slashes, so the baseline was never found. A file in the root has no
+separator, and every diff test and recorded case used a root file.
+
+`git::tree_path` now builds the relative path with forward slashes on every
+platform. `relative_path`, `baseline_path` and the labels of the diff
+therefore use Git's spelling on Windows as well. `verify --changed` was not
+affected: it takes its paths from Git output.
+
+The Python reference was not checked for the same defect on Windows, and no
+recorded case uses a nested path.

@@ -4,7 +4,9 @@
 
 Accepted (2026-07-27; amended 2026-12-05 for A97, the Windows installer
 under a running host and under Windows PowerShell 5.1, and for A101, the
-bootstrap script without a terminal)
+bootstrap script without a terminal; amended 2026-12-06 for A104, the
+Windows bootstrap script and the bootstrap smoke; the target table is
+replaced by ADR-0081)
 
 ## Context
 
@@ -353,3 +355,46 @@ installed the archive and then exited non-zero.
   that packaging does not produce.
 
 `bootstrap.ps1` still has no automated test.
+
+## Amendment (2026-12-06, A104 and ADR-0081)
+
+**Targets.** ADR-0081 replaces `x86_64-unknown-linux-gnu` with the static
+targets `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`. The
+rule that every target is certified on a matching native host is unchanged.
+
+**`bootstrap.ps1`.** Running the README command for Windows on hosted
+runners, and then through the smoke described below, showed three defects.
+
+- Under `powershell -NonInteractive` the script installed the archive and
+  then exited 1, because `Read-Host` throws there. A prompt that cannot be
+  shown, or that ends without an answer, now means "do not modify PATH"; the
+  script prints the directory to add, as `bootstrap.sh` does without a
+  terminal.
+- A Windows PowerShell 5.1 process that is started below PowerShell 7 through
+  another program inherits PowerShell 7's module path, where the commands
+  that Windows PowerShell defines as script functions are not found. The
+  script failed there with `The term 'Get-FileHash' is not recognized`. An
+  agent host started from a PowerShell 7 terminal runs the README command in
+  that position. The script now computes the SHA-256 and extracts the zip
+  with .NET calls. The inner `install.ps1` uses compiled cmdlets only.
+- The script had no counterpart of `UNI_EDIT_BASE_URL`. It now accepts the
+  variable with the meaning it has in `bootstrap.sh`: the archives are taken
+  from that directory, a version must be given, and GitHub is not contacted.
+
+Downloads also pass `-UseBasicParsing`. Windows PowerShell 5.1 otherwise
+needs the Internet Explorer engine, which is not initialized on a machine
+where Internet Explorer has never been started. That failure was not
+reproduced here; the flag has no effect on PowerShell 7.
+
+**Bootstrap smoke.** `scripts/bootstrap_smoke.py` serves the packaged
+archive, its checksum sidecar and the host's bootstrap script from a local
+mirror. It fetches the script and pipes it into the shell without a terminal,
+the way the README commands do, with `UNI_EDIT_BASE_URL`, `UNI_EDIT_VERSION`
+and `UNI_EDIT_PREFIX` set, and then starts both installed binaries. It fails
+when the command exits non-zero, when a shell profile or the user PATH was
+changed without a question, or when an installed binary does not report the
+packaged version. Every native-product job runs it after the archive
+certification. On Windows it runs under Windows PowerShell and PowerShell 7,
+each with and without `-NonInteractive`.
+
+An interactive answer to the PATH question is still untested.
