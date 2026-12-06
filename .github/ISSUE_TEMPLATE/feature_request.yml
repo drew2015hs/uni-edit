@@ -1,0 +1,16 @@
+name: Feature request
+description: Something uni-edit cannot do yet
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What you were trying to do, and what happened with the current version. A real file or session is worth more than a description.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would help
+      description: The behavior you would like. For a new encoding, name it and say how the files are produced.

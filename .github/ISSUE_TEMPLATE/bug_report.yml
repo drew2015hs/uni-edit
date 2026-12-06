@@ -1,0 +1,25 @@
+name: Bug report
+description: A command or tool call that did the wrong thing
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: The exact command or tool call, its output, and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: profile
+    attributes:
+      label: File profile
+      description: Output of `uni-edit inspect FILE --json` for the file involved. It contains no file text; remove any path you do not want to share.
+      render: json
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Output of `uni-edit --version` and `uni-edit doctor --json`, the operating system, and the agent host if one is involved.
+      render: text
+    validations:
+      required: true
